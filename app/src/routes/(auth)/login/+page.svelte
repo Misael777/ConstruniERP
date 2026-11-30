@@ -143,7 +143,8 @@
 					// No impide entrar: solo queda sin huella, pero se avisa (antes fallaba en silencio).
 					console.error('[Login] No se pudo activar la huella:', err);
 					const msg = String((err as any)?.message ?? err ?? '').toLowerCase();
-					if (!msg.includes('cancel')) toast.error('No se pudo activar la huella. Inténtalo de nuevo la próxima vez.');
+					// Se muestra el motivo real para poder diagnosticarlo desde la captura del usuario.
+					if (!msg.includes('cancel')) toast.error(`No se pudo activar la huella. Inténtalo de nuevo la próxima vez. (${String((err as any)?.message ?? err).slice(0, 120)})`);
 				}
 				activarHuellaPendiente = false;
 			}

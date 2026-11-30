@@ -1,10 +1,11 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "mobile-biometric",
-  "description": "Ticket #112: ingreso con huella digital (tauri-plugin-biometric, solo Android/iOS).",
+  "description": "Ticket #112: ingreso con huella digital (tauri-plugin-biometric, solo Android/iOS). biometric:default NO incluye biometric_cipher (cifrar la llave con la huella): sin allow-biometric-cipher la activación fallaba siempre (30/11/2026).",
   "platforms": ["android", "iOS"],
   "windows": ["main"],
   "permissions": [
-    "biometric:default"
+    "biometric:default",
+    "biometric:allow-biometric-cipher"
   ]
 }
