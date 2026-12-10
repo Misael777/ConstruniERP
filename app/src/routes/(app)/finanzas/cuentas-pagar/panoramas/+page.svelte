@@ -1,14 +1,16 @@
 <script lang="ts">
 	import SelectConSaldo from '$lib/shared/components/SelectConSaldo.svelte';
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, untrack } from 'svelte';
 	import { clientesState, suscribirClientes, opcionesClientes } from '$lib/stores/clientes.svelte';
 	import { goto } from '$app/navigation';
 	import { dndzone } from 'svelte-dnd-action';
 	import { supabase } from '$lib/supabaseClient';
+	import IconoCuenta from '$lib/components/ui/IconoCuenta.svelte';
+	import { getIconosCuentasPagar, type iconoCuentaPagar } from '$lib/modules/cuentas-pagar/services/cuentasPagar.service';
 	import { hasPermiso } from '$lib/stores/permisos.svelte';
 	import { toast } from '$lib/stores/toast';
 	import { formatCurrency, type FieldOption } from '$lib/shared/fieldConfig';
-	import { ArrowLeft, Package, GripVertical, MoreVertical, Loader2, Download, Plus, Info, Lightbulb, DollarSign, TrendingDown, CreditCard, Wallet, Target, Clock, AlertTriangle, Users, LayoutGrid, CalendarDays, Layers, Search, X, ChevronDown, ChevronUp, Briefcase, HardHat, Building2, Ellipsis } from '@lucide/svelte';
+	import { ArrowLeft, GripVertical, MoreVertical, Loader2, Download, Plus, Info, Lightbulb, DollarSign, TrendingDown, CreditCard, Wallet, Target, Clock, AlertTriangle, Users, LayoutGrid, CalendarDays, Layers, Search, X, ChevronDown, ChevronUp, Briefcase, HardHat, Building2, Ellipsis } from '@lucide/svelte';
 	import {
 		getPagosPendientes,
 		getPanoramaItems,
@@ -109,6 +111,16 @@
 	let loadError = $state('');
 
 	let bandeja = $state<PagoPendienteItem[]>([]);
+	// Ticket #150: ícono/imagen de cada tarjeta (logo del proveedor, foto del trabajador o imagen del proyecto), mismo
+	// criterio que el listado de Cuentas por Pagar. Se piden solo los que faltan.
+	let iconos = $state<Map<number, ReturnType<typeof iconoCuentaPagar>>>(new Map());
+	$effect(() => {
+		const ids = [...bandeja, ...panorama1, ...panorama2].map((i) => i.id_cuenta_pagar).filter((id) => id && !untrack(() => iconos.has(id)));
+		if (!ids.length) return;
+		getIconosCuentasPagar(supabase, ids)
+			.then((m) => (iconos = new Map([...untrack(() => iconos), ...m])))
+			.catch(() => {});
+	});
 	let panorama1 = $state<PagoPendienteItem[]>([]);
 	let panorama2 = $state<PagoPendienteItem[]>([]);
 	/** Panorama 0 ("Panorama Actual") — TODAS las cuentas de la cartera, sin filtrar por
@@ -997,9 +1009,7 @@
 									<GripVertical size={14} />
 								{/if}
 							</button>
-							<div class="w-8 h-8 rounded-lg bg-slate-100 text-slate-500 flex items-center justify-center shrink-0">
-								<Package size={16} />
-							</div>
+							<IconoCuenta {...(iconos.get(item.id_cuenta_pagar) ?? { tipo: 'proveedor', imagen: null })} alt={item.proveedorNombre} />
 							<div class="flex-1 min-w-0">
 								<p class="text-sm font-bold text-slate-800 truncate">{item.proveedorNombre}</p>
 								<p class="text-xs text-slate-500 truncate">Producto: {item.producto ?? '—'}</p>
@@ -1124,6 +1134,7 @@
 									>
 										<MoreVertical size={14} />
 									</button>
+									<IconoCuenta {...(iconos.get(item.id_cuenta_pagar) ?? { tipo: 'proveedor', imagen: null })} alt={item.proveedorNombre} />
 									<div class="flex-1 min-w-0">
 										<p class="text-sm font-bold text-slate-800 truncate">{item.proveedorNombre}</p>
 										<p class="text-xs text-slate-500 truncate">Producto: {item.producto ?? '—'}</p>

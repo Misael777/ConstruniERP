@@ -8,7 +8,8 @@
  * el cálculo; un feriado sin ajuste reconoce la jornada.
  *
  * Pago por DÍA o MEDIO DÍA (ticket #132, 21/11/2026: "nosotros no pagamos por horas"; antes era por hora exacta):
- * S/ por día = monto_pago ÷ días calendario del periodo (diaria 1, semanal 7, quincenal 15, mensual 30). Cada día vale
+ * S/ por día = monto_pago ÷ días laborables del periodo (ticket #165: semanal con 6 días ÷ 6; con 7, ÷ 7; quincenal ÷ 15 y
+ * mensual ÷ 30 con 7 días, proporcional con 6). Cada día vale
  * 1 si las horas reconocidas superan la mitad de su jornada, ½ si hay horas pero no pasan la mitad, y 0 sin horas
  * (ver fraccionDia). Pago del día = fracción × S/ por día. Total = suma + bonos. La jornada es el promedio de los días
  * de su horario (sin horario o libre, 8 h); "Medio día" en la edición reconoce justo la mitad → ½ día.
@@ -22,7 +23,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { calcularAsistencia, sumarDias, diaSemana, reloj, duracion, type Marca, type DiaAsistencia } from './asistencia.service';
 import { minutosDelDia, esLibre, type Horario } from '$lib/modules/personal/services/horarios.service';
-import { nombreCompleto, type Personal } from '$lib/modules/personal/services/personal.service';
+import { nombreCompleto, diasLaborables, type Personal } from '$lib/modules/personal/services/personal.service';
 import { nombreCentro } from './huelleros.service';
 
 const LIMA_MS = 5 * 3_600_000;
@@ -165,15 +166,33 @@ export interface FilaTareo {
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
 /** Minutos de la jornada del trabajador: promedio de sus días programados; sin horario fijo, 8 h. */
+/** Ticket #159: el trabajador marcó en el huellero (o tiene un día ajustado con horas) en el periodo. */
+export function marcoAsistencia(f: Pick<FilaTareo, 'dias'>): boolean {
+	return f.dias.some((d) => (d.asistencia?.marcas.length ?? 0) > 0 || (d.ajuste != null && d.minutos > 0));
+}
+
+/** Ticket #159: primero los que marcaron asistencia y al final los que no (cada grupo conserva su orden);
+ * con `soloAsistieron` deja solo a los que marcaron. */
+export function ordenarPorAsistencia<T>(lista: T[], filaDe: (x: T) => Pick<FilaTareo, 'dias'>, soloAsistieron = false): T[] {
+	const con: T[] = [];
+	const sin: T[] = [];
+	for (const x of lista) (marcoAsistencia(filaDe(x)) ? con : sin).push(x);
+	return soloAsistieron ? con : [...con, ...sin];
+}
+
 export function jornadaMinutos(horario: Pick<Horario, 'horario_dia' | 'tipo'> | null): number {
 	if (!horario || esLibre(horario) || !horario.horario_dia.length) return JORNADA_POR_DEFECTO_MIN;
 	const total = horario.horario_dia.reduce((t, d) => t + minutosDelDia(d), 0);
 	return Math.round(total / horario.horario_dia.length) || JORNADA_POR_DEFECTO_MIN;
 }
 
-export function tarifas(p: Pick<Personal, 'monto_pago' | 'periodicidad_pago'>, jornadaMin: number) {
+export function tarifas(p: Pick<Personal, 'monto_pago' | 'periodicidad_pago' | 'dias_laborables'>, jornadaMin: number) {
 	const monto = Number(p.monto_pago ?? 0);
-	const tarifaDia = monto > 0 ? monto / (DIAS_PERIODO[p.periodicidad_pago ?? ''] ?? 30) : 0;
+	// Ticket #165: el periodo se reparte entre sus días LABORABLES (semanal con 6 días = monto ÷ 6, así quien trabaja de
+	// lunes a sábado recibe la semana completa). Quincenal/mensual con 7 días quedan como antes (÷ 15 / ÷ 30).
+	const dias = diasLaborables(p.periodicidad_pago, p.dias_laborables) ?? 7;
+	const diasPeriodo = (DIAS_PERIODO[p.periodicidad_pago ?? ''] ?? 30) * (p.periodicidad_pago === 'diaria' ? 1 : dias / 7);
+	const tarifaDia = monto > 0 ? monto / diasPeriodo : 0;
 	return { tarifaDia, tarifaHora: jornadaMin > 0 ? tarifaDia / (jornadaMin / 60) : 0 };
 }
 

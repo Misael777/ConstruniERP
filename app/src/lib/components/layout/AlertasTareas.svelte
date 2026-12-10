@@ -197,7 +197,7 @@
 												<span class={`text-[11px] leading-tight ${v.urgente ? 'font-semibold text-rose-600' : 'text-slate-500'}`}>{v.texto}</span>
 												<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 												<span onclick={(e) => e.stopPropagation()}>
-													<DelegarTarea compacto responsable={a.responsable} delegada={!!a.delegadoPor} onDelegar={(p) => delegar(a, p)} />
+													<DelegarTarea compacto responsable={a.responsable} delegada={!!a.delegadoPor} delegadoPor={a.delegadoPor} onDelegar={(p) => delegar(a, p)} />
 												</span>
 											</div>
 											<ChevronRight size={14} class="shrink-0 self-center text-slate-400" />

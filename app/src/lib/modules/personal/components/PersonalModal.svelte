@@ -25,7 +25,6 @@
 		REGIMENES_ANTERIORES,
 		CARGOS_SUGERIDOS,
 		CARGOS_POR_AREA,
-		CATEGORIAS,
 		CARGOS_REFERENTE,
 		VINCULOS,
 		TAMANOS_EMPRESA,
@@ -46,6 +45,7 @@
 		getRemuneraciones,
 		guardarRemuneraciones,
 		remuneracionVigente,
+		periodicidadConDias,
 		NIVELES_APTITUD,
 		type RemuneracionHistorial,
 		type CargoHistorial,
@@ -58,6 +58,7 @@
 	import { reportarDiagnostico } from '$lib/shared/auditoria';
 	import { cargarFotoUsuario } from '$lib/stores/permisos.svelte';
 	import { borrarArchivosDriveHuerfanos } from '$lib/shared/borrarArchivosDrive';
+	import { uploadProjectDocument } from '$lib/shared/uploadProjectDocument';
 	import { toDriveThumbnailUrl } from '$lib/shared/drivePreview';
 	import { esTelefono } from '$lib/shared/accesoRapido';
 	import { EMPRESA_NOMBRE } from '$lib/shared/empresaConstantes';
@@ -130,6 +131,8 @@
 		consentimiento_fecha: null,
 		id_empleado: null,
 		foto_url: null,
+		dni_url: null,
+		certiadulto_url: null,
 		referente_nombre: '',
 		referente_cargo: null,
 		id_jefe_inmediato: null,
@@ -143,12 +146,6 @@
 
 	let form = $state<DatosPersonal>({ ...VACIO });
 
-	/** Si la ficha tiene una categoría antigua (sin especialidad), se muestra igual para no perderla sin querer. */
-	const opcionesCategoria = $derived(
-		form.categoria && !CATEGORIAS.some((c) => c.value === form.categoria)
-			? [...CATEGORIAS, { value: form.categoria, label: `${etiquetaCategoria(form.categoria)} (anterior, elige la especialidad)`, grupo: 'Anterior' }]
-			: CATEGORIAS
-	);
 	let errores = $state<Record<string, string>>({});
 	let guardando = $state(false);
 	let huellerosElegidos = $state<number[]>([]);
@@ -183,6 +180,8 @@
 		}
 		form = base;
 		errores = {};
+		dniNuevo = null;
+		certNuevo = null;
 		huellerosElegidos = (personal?.personal_huellero ?? []).map((v) => v.id_dispositivo);
 		quitarFotoNueva();
 		obrasElegidas = personal ? obrasDe(personal) : [];
@@ -335,6 +334,7 @@
 		const v = remuneracionVigente(remuneraciones, hoyIso());
 		if (v) {
 			form.periodicidad_pago = v.periodicidad as DatosPersonal['periodicidad_pago'];
+			if (v.dias_laborables !== undefined) form.dias_laborables = v.dias_laborables;
 			form.monto_pago = v.monto;
 			form.monto_pago_desde = v.fecha_inicio;
 		}
@@ -425,6 +425,35 @@
 		form.foto_url = null;
 	}
 
+	// Ticket #158: DNI (PDF o imagen) y Certiadulto / Certijoven (PDF) adjuntos. Se suben a Drive al pulsar Guardar.
+	let dniNuevo = $state<File | null>(null);
+	let certNuevo = $state<File | null>(null);
+	/** Certijoven si tiene menos de 28 años, Certiadulto si no (es el mismo certificado). */
+	const nombreCert = $derived.by(() => {
+		if (!form.fecha_nacimiento) return 'Certiadulto / Certijoven';
+		const n = new Date(`${form.fecha_nacimiento}T12:00:00`);
+		const h = new Date();
+		const edad = h.getFullYear() - n.getFullYear() - (h.getMonth() < n.getMonth() || (h.getMonth() === n.getMonth() && h.getDate() < n.getDate()) ? 1 : 0);
+		return edad < 28 ? 'Certijoven' : 'Certiadulto';
+	});
+	function elegirDocumento(e: Event, cual: 'dni' | 'cert') {
+		const input = e.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		input.value = '';
+		if (!file) return;
+		const esPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+		const esImagen = file.type.startsWith('image/') || /\.(jpe?g|png)$/i.test(file.name);
+		if (cual === 'cert' && !esPdf) return void toast.error(`El ${nombreCert} va en PDF.`);
+		if (cual === 'dni' && !esPdf && !esImagen) return void toast.error('El DNI va en PDF o en imagen (JPG o PNG).');
+		if (file.size > 15 * 1024 * 1024) return void toast.error('El archivo pesa más de 15 MB.');
+		if (cual === 'dni') dniNuevo = file;
+		else certNuevo = file;
+	}
+	async function subirDocumentoPersonal(file: File, tipo: string): Promise<string> {
+		const { url } = await uploadProjectDocument(file, { type: 'documento', documentType: tipo, documentName: (form.numero_documento ?? '').trim() || 'sin-doc', projectName: 'Personal' });
+		return url;
+	}
+
 	// Obras o áreas (varias, a pedido del usuario 16/11/2026; personal_obra). La principal es form.id_centro_costo:
 	// a ella se carga su costo en la planilla y por ella se agrupa la lista. Al agregar una obra se suman sus
 	// huelleros; al quitarla, se quitan los de esa obra.
@@ -495,6 +524,7 @@
 		// Ticket #144: la remuneración vigente del historial es la que rige en la ficha (tareo y planilla).
 		if (remuneraciones && remuVigente) {
 			form.periodicidad_pago = remuVigente.periodicidad as DatosPersonal['periodicidad_pago'];
+			if (remuVigente.dias_laborables !== undefined) form.dias_laborables = remuVigente.dias_laborables;
 			form.monto_pago = remuVigente.monto;
 			form.monto_pago_desde = remuVigente.fecha_inicio;
 		}
@@ -549,6 +579,18 @@
 					return;
 				}
 			}
+			// Ticket #158: DNI y Certiadulto / Certijoven adjuntos.
+			for (const [nuevo, campo, tipo] of [[dniNuevo, 'dni_url', 'DNI'], [certNuevo, 'certiadulto_url', 'Certiadulto']] as const) {
+				if (!nuevo) continue;
+				try {
+					datos[campo] = await subirDocumentoPersonal(nuevo, tipo);
+				} catch (err) {
+					toast.error(`No se pudo subir el ${tipo === 'DNI' ? 'DNI' : nombreCert}. ${describeError(err)}`);
+					return;
+				}
+			}
+			// Base sin la migración 20261207110000: si la ficha nunca tuvo esos adjuntos, no se envían los campos.
+			for (const campo of ['dni_url', 'certiadulto_url'] as const) if (!datos[campo] && !personal?.[campo]) delete (datos as Partial<DatosPersonal>)[campo];
 			// Al editar, horario, usuario del ERP, consentimiento y huelleros se configuran en Asistencia → Configuración:
 			// no se envían para no pisar lo que se cambió ahí. En un alta van los huelleros de su obra o área.
 			if (personal) for (const k of ['id_horario', 'id_empleado', 'consentimiento_biometrico', 'consentimiento_fecha'] as const) delete (datos as Partial<DatosPersonal>)[k];
@@ -572,6 +614,10 @@
 			const idGuardado = await guardarPersonal(supabase, personal?.id_personal ?? null, datos, !personal || cambioDeObra ? huellerosElegidos : null, obrasFinal);
 			// Ticket #123: la foto reemplazada o quitada se borra también de Drive.
 			if (fotoAnterior && datos.foto_url !== fotoAnterior) void borrarArchivosDriveHuerfanos(supabase, [fotoAnterior]);
+			for (const campo of ['dni_url', 'certiadulto_url'] as const) {
+				const antes = personal?.[campo] ?? null;
+				if (antes && datos[campo] !== antes) void borrarArchivosDriveHuerfanos(supabase, [antes]);
+			}
 			const todasAptitudes = [...new Map([...aptitudesDeCargos(cargos, hoyIso()), ...aptitudes].map((a) => [a.trim().toLowerCase(), a.trim()])).values()].filter(Boolean);
 			if (todasAptitudes.join('|') !== (personal?.aptitudes ?? []).join('|')) {
 				const { error: eApt } = await supabase.from('personal').update({ aptitudes: todasAptitudes }).eq('id_personal', idGuardado);
@@ -845,6 +891,31 @@
 								<input id="numero_documento" bind:value={form.numero_documento} maxlength="12" inputmode={form.tipo_documento === 'DNI' ? 'numeric' : 'text'} class={inputClase('numero_documento')} />
 							{/snippet}
 							{@render campo('numero_documento', 'Número de documento', true, ctlDoc)}
+							<!-- Ticket #158: documentos adjuntos del trabajador. -->
+							<div class="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
+								{#each [{ cual: 'dni' as const, titulo: 'DNI', ayuda: 'PDF o imagen (JPG o PNG)', accept: 'application/pdf,image/*', nuevo: dniNuevo, url: form.dni_url, campo: 'dni_url' as const }, { cual: 'cert' as const, titulo: nombreCert, ayuda: 'PDF', accept: 'application/pdf', nuevo: certNuevo, url: form.certiadulto_url, campo: 'certiadulto_url' as const }] as d (d.cual)}
+									<div class="flex items-center gap-3 rounded-xl border border-slate-200 px-3 py-2 min-w-0">
+										<i class={`fas ${d.cual === 'dni' ? 'fa-id-card' : 'fa-file-shield'} text-lg ${d.nuevo || d.url ? 'text-emerald-600' : 'text-slate-300'}`}></i>
+										<div class="flex-1 min-w-0">
+											<p class="text-xs font-semibold text-slate-700">{d.titulo}</p>
+											{#if d.nuevo}
+												<p class="text-[11px] text-emerald-700 truncate" title={d.nuevo.name}>✓ {d.nuevo.name} · se guarda al pulsar Guardar cambios</p>
+											{:else if d.url}
+												<a href={d.url} target="_blank" rel="noopener noreferrer" class="text-[11px] font-semibold text-blue-600 hover:underline">Ver adjunto</a>
+											{:else}
+												<p class="text-[11px] text-slate-400">Sin adjuntar · {d.ayuda}</p>
+											{/if}
+										</div>
+										<label class={`cursor-pointer shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 text-xs font-semibold hover:bg-blue-100 ${guardando ? 'opacity-50 pointer-events-none' : ''}`}>
+											<input type="file" accept={d.accept} class="hidden" onchange={(e) => elegirDocumento(e, d.cual)} disabled={guardando} />
+											<i class="fas fa-paperclip"></i> {d.nuevo || d.url ? 'Cambiar' : 'Adjuntar'}
+										</label>
+										{#if d.nuevo || d.url}
+											<button type="button" onclick={() => (d.cual === 'dni' ? (dniNuevo = null) : (certNuevo = null), (form[d.campo] = d.nuevo ? form[d.campo] : null))} disabled={guardando} title="Quitar" aria-label={`Quitar ${d.titulo}`} class="shrink-0 w-7 h-7 rounded-full text-rose-500 hover:bg-rose-50 disabled:opacity-50"><i class="fas fa-trash-alt text-xs"></i></button>
+										{/if}
+									</div>
+								{/each}
+							</div>
 							{#snippet ctlNombres()}<input id="nombres" bind:value={form.nombres} maxlength="100" class={inputClase('nombres')} />{/snippet}
 							{@render campo('nombres', 'Nombres', true, ctlNombres)}
 							{#snippet ctlApellidos()}<input id="apellidos" bind:value={form.apellidos} maxlength="100" class={inputClase('apellidos')} />{/snippet}
@@ -924,12 +995,8 @@
 								<SelectConSaldo id="empleador_tamano" value={form.empleador_tamano ?? ''} options={[{ value: '', label: 'Sin indicar' }, ...TAMANOS_EMPRESA]} placeholder="Sin indicar" encabezadoNombre="Régimen de la empresa" onchange={(v) => (form.empleador_tamano = (v || null) as DatosPersonal['empleador_tamano'])} />
 							{/snippet}
 							{@render campo('empleador_tamano', 'Régimen de la empresa', false, ctlTamano, 'MYPE (micro o pequeña empresa) o régimen general.')}
-							{#if usaCategoria(form.regimen)}
-								{#snippet ctlCat()}
-									<SelectConSaldo id="categoria" value={form.categoria ?? ''} options={opcionesCategoria} placeholder="Selecciona la categoría" encabezadoNombre="Categoría" onchange={(v) => (form.categoria = v as DatosPersonal['categoria'])} />
-								{/snippet}
-								{@render campo('categoria', 'Categoría (construcción civil)', false, ctlCat)}
-							{/if}
+							<!-- Ticket #157: ya no se pide "Categoría (construcción civil)" — el cargo y su remuneración se manejan en
+							     "Cargo y remuneración". El valor que ya tuviera guardado se conserva (respaldo de "Cargo vigente"). -->
 
 							{@render subtitulo('Fechas y estado')}
 							{#snippet ctlIngreso()}<input id="fecha_ingreso" type="date" bind:value={form.fecha_ingreso} class={inputClase('fecha_ingreso')} />{/snippet}
@@ -991,7 +1058,7 @@
 							<div class="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
 								{#each [
 									{ icono: 'fa-briefcase', titulo: conHistorialNuevo ? 'Cargo principal vigente' : 'Cargo vigente', valor: cargoVigente || (usaCategoria(form.regimen) && form.categoria ? etiquetaCategoria(form.categoria) : null), extra: secundarios ? `+ ${secundarios} cargo${secundarios === 1 ? '' : 's'} secundario${secundarios === 1 ? '' : 's'}` : null },
-									{ icono: 'fa-coins', titulo: 'Remuneración vigente', valor: form.periodicidad_pago ? soles(form.monto_pago) : null, extra: form.periodicidad_pago ? etiqueta(PERIODICIDADES_PAGO, form.periodicidad_pago) : null },
+									{ icono: 'fa-coins', titulo: 'Remuneración vigente', valor: form.periodicidad_pago ? soles(form.monto_pago) : null, extra: form.periodicidad_pago ? periodicidadConDias(form.periodicidad_pago, form.dias_laborables) : null },
 									{ icono: 'fa-calendar', titulo: 'Vigente desde', valor: form.monto_pago_desde ? fechaCorta(form.monto_pago_desde) : null, extra: null }
 								] as t}
 									<div class="flex items-center gap-3 rounded-xl border border-slate-200 p-3 min-w-0">
@@ -1099,7 +1166,7 @@
 														<tr class={`border-t border-slate-100 ${est.texto === 'Vigente' ? 'bg-emerald-50/40' : ''}`}>
 															<td class="px-3 py-2 tabular-nums">{fechaCorta(r.fecha_inicio)}</td>
 															<td class="px-3 py-2 tabular-nums">{r.fecha_fin ? fechaCorta(r.fecha_fin) : '—'}</td>
-															<td class="px-3 py-2">{etiqueta(PERIODICIDADES_PAGO, r.periodicidad)}</td>
+															<td class="px-3 py-2">{periodicidadConDias(r.periodicidad, r.dias_laborables)}</td>
 															<td class="px-3 py-2 text-right tabular-nums">{Number(r.monto).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
 															<td class="px-3 py-2">{@render insignia(est)}</td>
 															<td class="px-3 py-2">

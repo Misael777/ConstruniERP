@@ -6,6 +6,7 @@
 	 * (#119): queda "Pendiente" hasta que su jefe inmediato (o un administrador) lo aprueba, y solo lo aprobado se envía a
 	 * Cuentas por Pagar (planilla quincenal o mensual de su obra o área). Cálculo: cargarTareoConsultoria (tareo.service.ts).
 	 */
+	import { pieTareo, alternarPieTareo, clasePieTareo } from '../pieTareo.svelte';
 	import { supabase } from '$lib/supabaseClient';
 	import { toast } from '$lib/stores/toast';
 	import { confirmar } from '$lib/stores/confirmDialog.svelte';
@@ -33,6 +34,8 @@
 		aprobacionDe,
 		estaAprobado,
 		textoDias,
+		marcoAsistencia,
+		ordenarPorAsistencia,
 		type FilaConsultoria,
 		type FilaTareo,
 		type DiaTareo,
@@ -40,6 +43,7 @@
 		type EstadoAprobacion,
 		type AmbitoTareo
 	} from '../services/tareo.service';
+	import BotonSoloAsistieron from './BotonSoloAsistieron.svelte';
 
 	// Pedido de la clienta (26/11/2026): la misma pestaña sirve para Consultoría y para Corporativo (su propio personal).
 	let { ambito = 'consultoria' }: { ambito?: AmbitoTareo } = $props();
@@ -76,7 +80,12 @@
 	const soloMios = $derived(!puedeEnviar && !esAdmin);
 	const listaVisible = $derived(soloMios ? lista.filter((c) => esJefeDe(c.fila)) : lista);
 	const mostrarPago = $derived(puedeEnviar || verPago);
-	const filas = $derived(listaVisible.filter((c) => (!modalidad || (c.fila.personal.modalidad ?? '') === (modalidad === 'sin' ? '' : modalidad))));
+	const filasModalidad = $derived(listaVisible.filter((c) => (!modalidad || (c.fila.personal.modalidad ?? '') === (modalidad === 'sin' ? '' : modalidad))));
+	// Ticket #159: arriba los que marcaron asistencia en el periodo, al final los que no; o solo los que marcaron.
+	let soloAsistieron = $state(false);
+	const filas = $derived(ordenarPorAsistencia(filasModalidad, (c) => c.fila, soloAsistieron));
+	const primeraSinMarca = $derived(filas.findIndex((c) => !marcoAsistencia(c.fila)));
+	const conMarca = $derived(filasModalidad.filter((c) => marcoAsistencia(c.fila)).length);
 
 	let bonos = $state<Record<number, string>>({});
 	let fechaCxp = $state<Record<number, string>>({});
@@ -362,6 +371,7 @@
 			</label>
 		</div>
 		<div class="flex flex-wrap items-end gap-3 border-t border-slate-100 pt-3">
+			<BotonSoloAsistieron bind:activo={soloAsistieron} {conMarca} total={filasModalidad.length} periodo="en el periodo" />
 			{#if puedeEnviar}
 				<div class="flex rounded-xl border border-slate-200 bg-white p-0.5 text-sm" role="tablist" aria-label="Vista del tareo">
 					<button type="button" role="tab" aria-selected={vista === 'real'} onclick={() => (vista = 'real')} class={`px-4 py-1.5 rounded-lg font-semibold ${vista === 'real' ? 'bg-orange-500 text-white' : 'text-slate-600 hover:bg-slate-50'}`}>Real</button>
@@ -389,7 +399,7 @@
 
 	{#if !filas.length && !cargando}
 		<div class="bg-white border border-slate-100 rounded-2xl shadow-sm py-12 text-center text-sm text-slate-400">
-			{soloMios ? 'No tienes trabajadores a cargo' : 'No hay personal'} de {nombreAmbito} que cobre {grupo === 'quincenal' ? 'por quincena' : 'por mes'}{modalidad ? ' con esa modalidad' : ''}.
+			{#if soloAsistieron && filasModalidad.length}Nadie marcó asistencia en el periodo. Quita «Solo los que marcaron» para ver a todos.{:else}{soloMios ? 'No tienes trabajadores a cargo' : 'No hay personal'} de {nombreAmbito} que cobre {grupo === 'quincenal' ? 'por quincena' : 'por mes'}{modalidad ? ' con esa modalidad' : ''}.{/if}
 		</div>
 	{:else if filas.length && vista === 'proyeccion'}
 	{@render vistaProyeccion()}
@@ -415,8 +425,11 @@
 					</tr>
 				</thead>
 				<tbody class="divide-y divide-slate-100">
-					{#each filas as c (c.fila.personal.id_personal)}
+					{#each filas as c, i (c.fila.personal.id_personal)}
 						{@const id = c.fila.personal.id_personal}
+						{#if i === primeraSinMarca}
+							<tr class="bg-slate-50"><td colspan="99" class="px-3 py-1.5 text-xs font-semibold text-slate-500"><i class="fas fa-user-clock mr-1.5"></i>Sin marcas en el periodo ({filas.length - primeraSinMarca})</td></tr>
+						{/if}
 						<tr class="align-middle">
 							<td class="px-2 py-2 text-center"><input type="checkbox" bind:checked={seleccion[id]} disabled={!seleccionable(c)} aria-label={`Seleccionar ${nombreCompleto(c.fila.personal)}`} /></td>
 							<td class="px-2 py-2">
@@ -490,7 +503,8 @@
 			</table>
 		</div>
 
-		<div class="sticky bottom-0 bg-white border border-slate-200 rounded-2xl shadow-lg p-3 flex flex-col lg:flex-row lg:items-center gap-3">
+		<div class={`${clasePieTareo(pieTareo.flotante)} bg-white border border-slate-200 rounded-2xl shadow-lg p-3 flex flex-col lg:flex-row lg:items-center gap-3`}>
+				<button type="button" onclick={alternarPieTareo} title={pieTareo.flotante ? 'El pie acompaña al bajar. Clic para dejarlo fijo abajo' : 'El pie está fijo abajo. Clic para que acompañe al bajar'} aria-label={pieTareo.flotante ? 'Dejar el pie fijo abajo' : 'Hacer que el pie acompañe al bajar'} aria-pressed={!pieTareo.flotante} class="hidden lg:flex absolute -top-3 right-4 z-10 items-center gap-1 px-2 py-0.5 rounded-full border border-slate-200 bg-white text-[11px] font-semibold text-slate-600 shadow-sm hover:bg-slate-50"><i class={`fas ${pieTareo.flotante ? 'fa-lock-open text-orange-500' : 'fa-lock text-slate-500'}`}></i>{pieTareo.flotante ? 'Flotante' : 'Fijo abajo'}</button>
 			<div class="flex flex-wrap gap-x-5 gap-y-1 text-sm flex-1">
 				<span class="text-lg font-bold text-orange-600">Total del periodo {formatCurrency(totalPeriodo)}</span>
 				{#if seleccionados.length}<span class="text-slate-500">Seleccionados ({seleccionados.length}) <b class="text-blue-700">{formatCurrency(totalSeleccionado)}</b></span>{/if}

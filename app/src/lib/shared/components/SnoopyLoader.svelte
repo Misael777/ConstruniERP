@@ -16,6 +16,11 @@
 	 * rodilla doblada y el pie con la punta hacia abajo (gira desde el tobillo); a cada rebote cambian. Solo CSS, igual en navegador,
 	 * Tauri Windows y Android.
 	 *
+	 * Ticket #85 (rechazo 05/12/2026: "el casco y el chaleco están borrosos"): snoopy-salto.webp y snoopy-sin-cuerda.webp
+	 * se limpiaron (el original venía de un GIF comprimido): ahora van al doble de resolución (926×1154, mismas
+	 * proporciones, así los recortes en % siguen valiendo) con colores planos (blanco, negro y naranja), sin el halo
+	 * blanco por fuera del contorno, y el logo del casco es el isotipo real en vez de la mancha naranja.
+	 *
 	 * `size`: 'lg' para pantallas completas (arranque de la app, login); 'sm' para la tarjeta flotante de
 	 * LoadingOverlay.svelte — 20% más grande que antes, a pedido del cliente para la app de escritorio.
 	 */

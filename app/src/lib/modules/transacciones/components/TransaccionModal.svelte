@@ -435,7 +435,7 @@
 	// varios comprobantes) — ver condición de render en el template. registrarPagoDesdeTransaccion/
 	// registrarCobroDesdeTransaccion (cuentasPagar/cuentasCobrar.service.ts) hacen el trabajo real:
 	// crean la transacción Y un pago/cobro 'pagado'/'cobrado' ya vinculado, en el mismo paso.
-	type CuentaVinculadaOpcion = { id: number; label: string; saldo: number; idCentroCosto: number | null; centro: string | null; idProveedor?: number | null };
+	type CuentaVinculadaOpcion = { id: number; label: string; saldo: number; idCentroCosto: number | null; centro: string | null; idProveedor?: number | null; idCliente?: number | null };
 	let cuentaVinculadaBusqueda = $state('');
 	let cuentaVinculadaResultados = $state<CuentaVinculadaOpcion[]>([]);
 	let cuentaVinculadaSeleccionada = $state<CuentaVinculadaOpcion | null>(null);
@@ -473,6 +473,11 @@
 				if (claseDestino !== clase) handleClaseDestinoChange(clase);
 				if (String(formValues.id_centro_costo_destino) !== String(cc.id_centro_costo)) handleInput('id_centro_costo_destino', String(cc.id_centro_costo));
 			}
+		}
+		// Ticket #156: en Ingreso, la Persona/Empresa (centro de costo de origen) es el cliente de la cuenta por cobrar.
+		if (formValues.tipo === 'ingreso' && opcion.idCliente && !formValues.id_centro_costo_origen) {
+			const { data: ccCliente } = await supabase.from('centro_costo').select('id_centro_costo').eq('id_cliente', opcion.idCliente).limit(1).maybeSingle();
+			if (ccCliente) handleInput('id_centro_costo_origen', String(ccCliente.id_centro_costo));
 		}
 		cuentaVinculadaSeleccionada = opcion;
 		cuentaVinculadaAbierta = false;
@@ -514,10 +519,12 @@
 				const items = await buscarCuentasCobrarVinculables(supabase, query, idCentroCostoParaVinculo);
 				cuentaVinculadaResultados = items.map((it) => ({
 					id: it.id_cuenta_cobrar,
-					label: `${it.clienteNombre}${it.num_documento ? ' · ' + it.num_documento : ''}`,
+					// Ticket #156: se muestra el proyecto (antes solo el cliente y el id del centro de costo, "· 278").
+					label: `${it.proyectoNombre ?? it.clienteNombre}${it.num_documento ? ' · ' + it.num_documento : ''}`,
 					saldo: it.saldo_pendiente,
 					idCentroCosto: it.id_centro_costo,
-					centro: it.centroCostoNombre
+					centro: it.proyectoNombre ? it.clienteNombre : null,
+					idCliente: it.id_cliente
 				}));
 			} else {
 				cuentaVinculadaResultados = [];
@@ -1487,7 +1494,15 @@
 		// El buscador de vínculo filtra por centro de costo (ver idCentroCostoParaVinculo) — si Tipo u
 		// alguno de los dos Centro de Costo cambia, lo ya elegido/buscado puede ya no calzar, así que se
 		// limpia para no dejar una cuenta vinculada de un centro de costo distinto al actual.
-		if (key === 'tipo' || key === 'id_centro_costo_origen' || key === 'id_centro_costo_destino') {
+		// Ticket #156: solo si de verdad cambia el centro de costo que define el vínculo (en Ingreso, el destino; la
+		// Persona/Empresa de origen no lo afecta) y ya no es el de la cuenta elegida — antes, volver a elegir la
+		// persona o el proyecto abajo borraba la cuenta por cobrar ya vinculada.
+		const afectaVinculo =
+			key === 'tipo' ||
+			(cuentaVinculadaSeleccionada && formValues.tipo === 'ingreso'
+				? key === 'id_centro_costo_destino' && String(rawValue ?? '') !== String(cuentaVinculadaSeleccionada.idCentroCosto ?? '')
+				: key === 'id_centro_costo_origen' || key === 'id_centro_costo_destino');
+		if (afectaVinculo) {
 			cuentaVinculadaSeleccionada = null;
 			cuentaVinculadaBusqueda = '';
 			cuentaVinculadaResultados = [];

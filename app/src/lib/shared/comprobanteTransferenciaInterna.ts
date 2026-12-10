@@ -67,16 +67,16 @@ function construirVoucherHtml(esCopia: boolean, datos: DatosComprobanteInterno, 
 
 			<div class="v-seccion">
 				<div class="v-seccion-titulo"><span class="v-num-circulo">1</span> DESDE Y HACIA</div>
-				<div class="v-caja v-caja-2col">
+				<div class="v-caja v-caja-2col v-caja-flecha">
 					<div class="v-col">
 						<div class="v-col-label">Desde (centro de costo origen)</div>
-						<div class="v-col-codigo">${escapeHtml(datos.origenCodigo)}</div>
+						<div class="v-col-codigo">${escapeHtml(datos.origenCodigo).replace(/_/g, "_<wbr>")}</div>
 						<div class="v-col-nombre">${escapeHtml(datos.origenNombre)}</div>
 					</div>
 					<div class="v-col">
 						<div class="v-flecha">&#8594;</div>
 						<div class="v-col-label">Hacia (centro de costo destino)</div>
-						<div class="v-col-codigo">${escapeHtml(datos.destinoCodigo)}</div>
+						<div class="v-col-codigo">${escapeHtml(datos.destinoCodigo).replace(/_/g, "_<wbr>")}</div>
 						<div class="v-col-nombre">${escapeHtml(datos.destinoNombre)}</div>
 					</div>
 				</div>

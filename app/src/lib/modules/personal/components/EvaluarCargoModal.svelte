@@ -151,6 +151,12 @@
 
 	const caja = 'px-2 py-1 border border-slate-200 rounded-lg text-sm bg-white disabled:bg-slate-50';
 	const th = 'px-2 py-1.5 text-left font-semibold text-slate-600';
+	// Ticket #152 (rechazo "texto descuadrado"): el nombre de cada aptitud o indicador se lee completo (con salto de
+	// línea) y se edita con el lápiz, como en la imagen de referencia; antes era un input angosto que lo cortaba.
+	let editando = $state<string | null>(null);
+	function enfocar(el: HTMLInputElement) {
+		el.focus();
+	}
 	const fechaCorta = (f: string) => f.split('-').reverse().join('/');
 </script>
 
@@ -246,7 +252,13 @@
 									{@const pct = porcentajeAptitud(a, mostrado.formato)}
 									{@const val = a.validacion ?? validacionAutomatica(pct)}
 									<tr>
-										<td class="px-2 py-1"><input class={`${caja} w-full`} bind:value={a.actividad} disabled={soloLectura} placeholder="Actividad" /></td>
+										<td class="px-2 py-1.5 min-w-[10rem]">
+											{#if !soloLectura && (editando === `a${i}` || !a.actividad.trim())}
+												<input class={`${caja} w-full`} bind:value={a.actividad} onfocus={() => (editando = `a${i}`)} onblur={() => (editando = null)} use:enfocar placeholder="Actividad" />
+											{:else}
+												<div class="flex items-start gap-1.5"><span class="leading-snug text-slate-800">{a.actividad}</span>{#if !soloLectura}<button type="button" onclick={() => (editando = `a${i}`)} class="shrink-0 text-orange-500 hover:text-orange-600" aria-label="Editar actividad" title="Editar actividad"><i class="fas fa-pencil text-xs"></i></button>{/if}</div>
+											{/if}
+										</td>
 										<td class="px-2 py-1"><select class={caja} bind:value={a.nivelDeclarado} disabled={soloLectura}><option value={null}>—</option>{#each NIVELES_APTITUD as n (n.value)}<option value={n.value as NivelAptitud}>{n.label}</option>{/each}</select></td>
 										<td class="px-2 py-1"><select class={caja} bind:value={a.nivelEvaluado} disabled={soloLectura}><option value={null}>—</option>{#each NIVELES_APTITUD as n (n.value)}<option value={n.value as NivelAptitud}>{n.label}</option>{/each}</select></td>
 										{#if mostrado.formato === 'obrero'}
@@ -299,9 +311,15 @@
 								<tbody class="divide-y divide-slate-100">
 									{#each mostrado.criterios as c, i (i)}
 										<tr>
-											<td class="px-2 py-1"><input class={`${caja} w-full`} bind:value={c.criterio} disabled={soloLectura} /></td>
-											<td class="px-2 py-1"><input type="number" min="0" max="100" class={`${caja} w-16 text-right`} value={c.peso} oninput={(e) => (c.peso = num((e.currentTarget as HTMLInputElement).value) ?? 0)} disabled={soloLectura} /> %</td>
-											<td class="px-2 py-1"><select class={caja} bind:value={c.nota} disabled={soloLectura}><option value={null}>Elegir…</option>{#each NOTAS as n (n.value)}<option value={n.value}>{n.label}</option>{/each}</select></td>
+											<td class="px-2 py-1.5 min-w-[10rem]">
+												{#if !soloLectura && (editando === `c${i}` || !c.criterio.trim())}
+													<input class={`${caja} w-full`} bind:value={c.criterio} onfocus={() => (editando = `c${i}`)} onblur={() => (editando = null)} use:enfocar placeholder="Nombre de la aptitud" />
+												{:else}
+													<div class="flex items-start gap-1.5"><span class="leading-snug text-slate-800">{c.criterio}</span>{#if !soloLectura}<button type="button" onclick={() => (editando = `c${i}`)} class="shrink-0 text-orange-500 hover:text-orange-600" aria-label="Editar nombre" title="Editar nombre"><i class="fas fa-pencil text-xs"></i></button>{/if}</div>
+												{/if}
+											</td>
+											<td class="px-2 py-1"><div class="flex items-center gap-1 whitespace-nowrap"><input type="number" min="0" max="100" class={`${caja} w-16 text-right`} value={c.peso} oninput={(e) => (c.peso = num((e.currentTarget as HTMLInputElement).value) ?? 0)} disabled={soloLectura} /><span class="text-slate-500">%</span></div></td>
+											<td class="px-2 py-1"><select class={`${caja} w-32`} bind:value={c.nota} disabled={soloLectura}><option value={null}>Elegir…</option>{#each NOTAS as n (n.value)}<option value={n.value}>{n.label}</option>{/each}</select></td>
 											<td class="px-2 py-1 text-right font-bold">{c.nota == null ? '—' : `${puntajeCriterio(c)} %`}</td>
 											<td class="px-1">{#if !soloLectura}<button type="button" onclick={() => (ev.criterios = quitar(ev.criterios, i))} class="text-rose-500" aria-label="Quitar"><i class="fas fa-trash text-xs"></i></button>{/if}</td>
 										</tr>
@@ -311,7 +329,7 @@
 									<tr>
 										<td class="px-2 py-1.5">{#if !soloLectura}<button type="button" onclick={() => (ev.criterios = [...ev.criterios, { criterio: '', peso: 0, nota: null }])} class="text-blue-600 text-xs font-semibold hover:underline"><i class="fas fa-plus mr-1"></i> Agregar</button>{/if}</td>
 										<td class="px-2 py-1.5" colspan="2"><span class={`px-2 py-0.5 rounded-lg font-bold ${crit.pesoTotal === 100 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-600'}`}>Peso total: {crit.pesoTotal} %</span></td>
-										<td class="px-2 py-1.5 text-right font-bold">Subtotal: {crit.subtotal} %</td>
+										<td class="px-2 py-1.5 text-right font-bold whitespace-nowrap">Subtotal: {crit.subtotal} %</td>
 										<td></td>
 									</tr>
 								</tfoot>
@@ -332,11 +350,17 @@
 										{#each mostrado.objetivos as o, i (i)}
 											{@const pct = cumplimientoObjetivo(o)}
 											<tr>
-												<td class="px-2 py-1"><input class={`${caja} w-full`} bind:value={o.indicador} disabled={soloLectura} /></td>
+												<td class="px-2 py-1.5 min-w-[9rem]">
+													{#if !soloLectura && (editando === `o${i}` || !o.indicador.trim())}
+														<input class={`${caja} w-full`} bind:value={o.indicador} onfocus={() => (editando = `o${i}`)} onblur={() => (editando = null)} use:enfocar placeholder="Nombre del indicador" />
+													{:else}
+														<div class="flex items-start gap-1.5"><span class="leading-snug text-slate-800">{o.indicador}</span>{#if !soloLectura}<button type="button" onclick={() => (editando = `o${i}`)} class="shrink-0 text-orange-500 hover:text-orange-600" aria-label="Editar indicador" title="Editar indicador"><i class="fas fa-pencil text-xs"></i></button>{/if}</div>
+													{/if}
+												</td>
 												<td class="px-2 py-1"><select class={caja} bind:value={o.unidad} disabled={soloLectura}><option value="S/">S/</option><option value="%">%</option><option value="und">und</option></select></td>
-												<td class="px-2 py-1"><input type="number" min="0" class={`${caja} w-24 text-right`} value={o.meta ?? ''} oninput={(e) => (o.meta = num((e.currentTarget as HTMLInputElement).value))} disabled={soloLectura} /></td>
-												<td class="px-2 py-1"><input type="number" min="0" class={`${caja} w-24 text-right`} value={o.real ?? ''} oninput={(e) => (o.real = num((e.currentTarget as HTMLInputElement).value))} disabled={soloLectura} /></td>
-												<td class="px-2 py-1"><div class="flex items-center gap-2"><b class="w-11 text-right">{pct == null ? '—' : `${pct} %`}</b><div class="h-2 w-16 rounded-full bg-slate-100"><div class={`h-2 rounded-full ${barra(pct)}`} style={`width:${pct ?? 0}%`}></div></div></div></td>
+												<td class="px-2 py-1"><input type="number" min="0" class={`${caja} w-20 text-right`} value={o.meta ?? ''} oninput={(e) => (o.meta = num((e.currentTarget as HTMLInputElement).value))} disabled={soloLectura} /></td>
+												<td class="px-2 py-1"><input type="number" min="0" class={`${caja} w-20 text-right`} value={o.real ?? ''} oninput={(e) => (o.real = num((e.currentTarget as HTMLInputElement).value))} disabled={soloLectura} /></td>
+												<td class="px-2 py-1"><div class="flex items-center gap-2"><b class="w-11 text-right">{pct == null ? '—' : `${pct} %`}</b><div class="h-2 w-12 rounded-full bg-slate-100"><div class={`h-2 rounded-full ${barra(pct)}`} style={`width:${pct ?? 0}%`}></div></div></div></td>
 												<td class="px-1">{#if !soloLectura}<button type="button" onclick={() => (ev.objetivos = quitar(ev.objetivos, i))} class="text-rose-500" aria-label="Quitar"><i class="fas fa-trash text-xs"></i></button>{/if}</td>
 											</tr>
 										{/each}

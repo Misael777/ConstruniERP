@@ -7,13 +7,22 @@
 	import { supabase } from '$lib/supabaseClient';
 	import { usuariosParaDelegar } from '../services/alertas.service';
 	import { normalizarBusqueda } from '../tareasUi';
+	import { permisosState } from '$lib/stores/permisos.svelte';
 
 	let {
 		responsable = null,
 		delegada = false,
+		delegadoPor = null,
 		compacto = false,
 		onDelegar
-	}: { responsable?: string | null; delegada?: boolean; compacto?: boolean; onDelegar: (persona: string | null) => void } = $props();
+	}: { responsable?: string | null; delegada?: boolean; delegadoPor?: string | null; compacto?: boolean; onDelegar: (persona: string | null) => void } = $props();
+
+	// Ticket #128 (rechazo 05/12/2026: "cuando se delega, debería ver a quién se delegó"): quien delegó ve "Delegada a X";
+	// quien la recibió ve "Delegada por Y".
+	const yo = $derived(permisosState.userName || null);
+	const etiqueta = $derived(
+		!delegada ? 'Delegar' : responsable && responsable === yo && delegadoPor ? `Delegada por ${delegadoPor}` : responsable ? `Delegada a ${responsable}` : 'Delegada'
+	);
 
 	let abierto = $state(false);
 	let busqueda = $state('');
@@ -52,12 +61,12 @@
 			ev.stopPropagation();
 			void abrir();
 		}}
-		title={responsable ? `A cargo de ${responsable} · delegar a otra persona` : 'Delegar a otra persona'}
+		title={delegada ? `${etiqueta} · cambiar o quitar la delegación` : responsable ? `A cargo de ${responsable} · delegar a otra persona` : 'Delegar a otra persona'}
 		aria-haspopup="menu"
 		aria-expanded={abierto}
 		class={`inline-flex items-center gap-1 rounded-full border font-semibold whitespace-nowrap border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100 ${compacto ? 'px-1.5 py-0 text-[11px]' : 'px-2 py-0.5 text-xs'}`}
 	>
-		<i class="fas fa-user-plus text-[10px]"></i>{delegada ? 'Delegada' : 'Delegar'}
+		<i class="fas fa-user-plus text-[10px]"></i><span class={`truncate ${compacto ? 'max-w-[9rem]' : 'max-w-[14rem]'}`}>{etiqueta}</span>
 	</button>
 	{#if abierto}
 		<div role="menu" class="absolute right-0 top-full mt-1 z-30 w-60 rounded-xl border border-slate-200 bg-white shadow-xl p-1 text-sm text-left">

@@ -41,6 +41,9 @@ export interface Personal {
 	cargo: string | null;
 	/** Cada cuánto se le paga; `monto_pago` es lo que recibe por ese periodo. */
 	periodicidad_pago: 'diaria' | 'semanal' | 'quincenal' | 'mensual' | null;
+	/** Ticket #165: días laborables por semana (6 = lunes a sábado, 7 = con domingo) de la remuneración vigente.
+	 * null = por defecto (ver diasLaborables). Migración 20261207100000. */
+	dias_laborables?: 6 | 7 | null;
 	monto_pago: number | null;
 	id_centro_costo: number | null;
 	id_horario: number | null;
@@ -63,6 +66,9 @@ export interface Personal {
 	id_empleado: number | null;
 	/** Foto del trabajador (enlace de Google Drive; ver personalFoto.ts). */
 	foto_url: string | null;
+	/** Ticket #158: DNI (PDF o imagen) y Certiadulto / Certijoven (PDF) adjuntos, enlaces de Drive. Migración 20261207110000. */
+	dni_url?: string | null;
+	certiadulto_url?: string | null;
 	/** Referente: quién lo trajo o responde por él en obra (p. ej. su subcontratista). */
 	referente_nombre: string | null;
 	referente_cargo: string | null;
@@ -194,6 +200,32 @@ export const PERIODICIDADES_PAGO = [
 	{ value: 'quincenal', label: 'Quincenal' },
 	{ value: 'mensual', label: 'Mensual' }
 ];
+/** Ticket #165 (05/12/2026): "semanal es por 6 días trabajados, no 7". Días laborables por semana de una
+ * remuneración: el elegido, o por defecto 6 en semanal (lo que pidió la clienta) y 7 en quincenal/mensual (como
+ * se calculaba hasta ahora). Diaria no aplica (null). */
+export function diasLaborables(periodicidad: string | null | undefined, dias: number | null | undefined): 6 | 7 | null {
+	if (!periodicidad || periodicidad === 'diaria') return null;
+	if (dias === 6 || dias === 7) return dias;
+	return periodicidad === 'semanal' ? 6 : 7;
+}
+/** "Semanal (6 días laborables)", "Diario (jornal)"… */
+export function periodicidadConDias(periodicidad: string | null | undefined, dias?: number | null): string {
+	const base = PERIODICIDADES_PAGO.find((p) => p.value === periodicidad)?.label ?? '';
+	const d = diasLaborables(periodicidad, dias);
+	return d ? `${base} (${d} días laborables)` : base;
+}
+/** Opciones del combo de remuneración: periodicidad + días laborables en una sola lista ("semanal:6"). */
+export const OPCIONES_PERIODICIDAD_DIAS = PERIODICIDADES_PAGO.flatMap((p) =>
+	p.value === 'diaria' ? [{ value: 'diaria', label: p.label }] : [6, 7].map((d) => ({ value: `${p.value}:${d}`, label: `${p.label} (${d} días laborables)` }))
+);
+export const valorPeriodicidadDias = (periodicidad: string | null | undefined, dias?: number | null) => {
+	const d = diasLaborables(periodicidad, dias);
+	return periodicidad ? (d ? `${periodicidad}:${d}` : periodicidad) : '';
+};
+export function leerPeriodicidadDias(valor: string): { periodicidad: 'diaria' | 'semanal' | 'quincenal' | 'mensual'; dias: 6 | 7 | null } {
+	const [per, d] = valor.split(':');
+	return { periodicidad: per as 'diaria' | 'semanal' | 'quincenal' | 'mensual', dias: d === '6' ? 6 : d === '7' ? 7 : null };
+}
 /** Texto del monto según el periodo: "Pago semanal", "Jornal diario"… */
 export const etiquetaMonto = (periodicidad: string | null) =>
 	({ diaria: 'Jornal diario', semanal: 'Pago semanal', quincenal: 'Pago quincenal', mensual: 'Sueldo mensual' })[periodicidad ?? ''] ?? 'Monto de pago';
@@ -488,6 +520,24 @@ export async function getCargosHistorial(client: SupabaseClient, idPersonal: num
 	return ((data ?? []) as any[]).map((t) => ({ ...t, clasificacion: t.clasificacion ?? 'principal', aptitudes: Array.isArray(t.aptitudes) ? t.aptitudes : [] })) as CargoHistorial[];
 }
 
+/** Ticket #152: cargos abiertos (vigentes o programados) de todo el personal, para la lista de Personal: el principal
+ * primero y luego los secundarios, cada uno con sus aptitudes. Sin la migración de clasificación, todos son principales. */
+export async function getCargosAbiertosTodos(client: SupabaseClient, hoy = hoyLima()): Promise<Map<number, CargoHistorial[]>> {
+	const consultar = (cols: string) => client.from('personal_cargo_historial').select(cols).or(`fecha_fin.is.null,fecha_fin.gte.${hoy}`).order('fecha_inicio', { ascending: false });
+	let { data, error } = await consultar('id_personal, id_cargo_historial, cargo, fecha_inicio, fecha_fin, observacion, clasificacion, aptitudes');
+	if (error?.code === '42703' || error?.code === 'PGRST204') ({ data, error } = await consultar('id_personal, id_cargo_historial, cargo, fecha_inicio, fecha_fin, observacion'));
+	if (error) throw error;
+	const mapa = new Map<number, CargoHistorial[]>();
+	for (const t of (data ?? []) as any[]) {
+		if (!String(t.cargo ?? '').trim()) continue;
+		const tramo: CargoHistorial = { ...t, clasificacion: t.clasificacion ?? 'principal', aptitudes: Array.isArray(t.aptitudes) ? t.aptitudes : [] };
+		mapa.set(t.id_personal, [...(mapa.get(t.id_personal) ?? []), tramo]);
+	}
+	for (const [id, lista] of mapa)
+		mapa.set(id, lista.sort((a, b) => Number(a.clasificacion !== 'principal') - Number(b.clasificacion !== 'principal') || Number(a.fecha_inicio > hoy) - Number(b.fecha_inicio > hoy)));
+	return mapa;
+}
+
 /** ¿El tramo sigue abierto (vigente o programado)? */
 export const cargoAbierto = (t: CargoHistorial, hoy: string) => !!t.cargo.trim() && (!t.fecha_fin || t.fecha_fin >= hoy);
 
@@ -582,6 +632,8 @@ export interface RemuneracionHistorial {
 	fecha_inicio: string;
 	fecha_fin: string | null;
 	periodicidad: 'diaria' | 'semanal' | 'quincenal' | 'mensual';
+	/** Ticket #165: 6 o 7 días laborables por semana; null = por defecto (ver diasLaborables). */
+	dias_laborables?: 6 | 7 | null;
 	monto: number;
 	observacion: string | null;
 }
@@ -589,11 +641,11 @@ export interface RemuneracionHistorial {
 /** Historial de remuneraciones (del más reciente al más antiguo). null si la base aún no tiene la tabla (migración
  * 20261127140000): entonces la ficha sigue con los campos de "Condiciones actuales". */
 export async function getRemuneraciones(client: SupabaseClient, idPersonal: number): Promise<RemuneracionHistorial[] | null> {
-	const { data, error } = await client
-		.from('personal_remuneracion_historial')
-		.select('id_remuneracion, fecha_inicio, fecha_fin, periodicidad, monto, observacion')
-		.eq('id_personal', idPersonal)
-		.order('fecha_inicio', { ascending: false });
+	const consulta = (campos: string) =>
+		client.from('personal_remuneracion_historial').select(campos).eq('id_personal', idPersonal).order('fecha_inicio', { ascending: false });
+	let { data, error } = await consulta('id_remuneracion, fecha_inicio, fecha_fin, periodicidad, dias_laborables, monto, observacion');
+	// Sin la migración 20261207100000 (columna dias_laborables) se sigue mostrando el historial, con el valor por defecto.
+	if (error && (error.code === '42703' || error.code === 'PGRST204')) ({ data, error } = await consulta('id_remuneracion, fecha_inicio, fecha_fin, periodicidad, monto, observacion'));
 	if (error) {
 		if (error.code === '42P01' || error.code === 'PGRST205' || error.code === 'PGRST204') return null;
 		throw error;
@@ -621,6 +673,8 @@ export async function guardarRemuneraciones(client: SupabaseClient, idPersonal: 
 		fecha_inicio: t.fecha_inicio,
 		fecha_fin: t.fecha_fin || null,
 		periodicidad: t.periodicidad,
+		// Solo si se eligió (así una base sin la migración 20261207100000 no rechaza el guardado).
+		...(t.dias_laborables !== undefined ? { dias_laborables: t.periodicidad === 'diaria' ? null : t.dias_laborables } : {}),
 		monto: Math.round(Number(t.monto) * 100) / 100,
 		observacion: t.observacion?.trim() || null
 	});

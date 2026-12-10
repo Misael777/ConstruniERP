@@ -17,6 +17,7 @@
 	 *   según elija cada obra; los trabajadores se agrupan por cargo y muestran si cumplen las aptitudes (ficha de
 	 *   Personal). Presupuesto disponible escrito a mano, junto al saldo real de la obra, y Saldo disponible.
 	 */
+	import { pieTareo, alternarPieTareo, clasePieTareo } from '../pieTareo.svelte';
 	import { onMount } from 'svelte';
 	import { supabase } from '$lib/supabaseClient';
 	import { toast } from '$lib/stores/toast';
@@ -26,10 +27,24 @@
 	import { formatCurrency } from '$lib/shared/fieldConfig';
 	import { DIAS_SEMANA } from '$lib/modules/personal/services/horarios.service';
 	import { nombreCompleto, hoyLima, etiquetaMonto } from '$lib/modules/personal/services/personal.service';
-	import { sumarDias, duracion } from '../services/asistencia.service';
+	import { sumarDias, duracion, diaSemana } from '../services/asistencia.service';
 	import SelectConSaldo from '$lib/shared/components/SelectConSaldo.svelte';
 	import EditarDiaTareo from './EditarDiaTareo.svelte';
 	import BotonEvaluarCargo from '$lib/modules/personal/components/BotonEvaluarCargo.svelte';
+	import SelectorColor from '$lib/shared/components/SelectorColor.svelte';
+	import { getCargosAbiertosTodos, type CargoHistorial } from '$lib/modules/personal/services/personal.service';
+	import {
+		abreviaturaCargo,
+		claveCargo,
+		claveCargoDia,
+		colorDeCargo,
+		COLOR_SIN_CARGO,
+		getCargosDia,
+		getColoresCargo,
+		guardarCargoDia,
+		guardarColorCargo,
+		textoSobre
+	} from '$lib/modules/personal/services/cargoColor';
 	import RequerimientoModal from './RequerimientoModal.svelte';
 	import { getSaldosVigentesCentroCosto } from '$lib/modules/centro-costos/services/centroCostos.service';
 	import {
@@ -72,8 +87,11 @@
 		type FeriadoTareo,
 		type DatosTareo,
 		type EstadoAprobacion,
-		textoDias
+		textoDias,
+		marcoAsistencia,
+		ordenarPorAsistencia
 	} from '../services/tareo.service';
+	import BotonSoloAsistieron from './BotonSoloAsistieron.svelte';
 
 	const hoy = hoyLima();
 	const CLAVE_OBRA = 'construni_tareo_obra';
@@ -118,9 +136,14 @@
 			...(todasFilas.some((f) => !nombreRef(f)) ? [{ value: SIN_REFERENTE, label: 'Sin subcontratista / referente' }] : [])
 		];
 	});
-	const filas = $derived(
+	const filasReferente = $derived(
 		!referente ? todasFilas : todasFilas.filter((f) => (referente === SIN_REFERENTE ? !nombreRef(f) : nombreRef(f) === referente))
 	);
+	// Ticket #159: arriba los que marcaron asistencia esa semana, al final los que no; o solo los que marcaron.
+	let soloAsistieron = $state(false);
+	const filas = $derived(ordenarPorAsistencia(filasReferente, (f) => f, soloAsistieron));
+	const primeraSinMarca = $derived(filas.findIndex((f) => !marcoAsistencia(f)));
+	const conMarca = $derived(filasReferente.filter(marcoAsistencia).length);
 	/** Cajas de filtro con color propio (a pedido del usuario): Obra azul, Referente violeta, Semana verde. */
 	const TONOS_CAJA = {
 		blue: 'bg-blue-50 border-blue-200 text-blue-900 hover:border-blue-300 focus:ring-blue-200',
@@ -188,6 +211,7 @@
 			fondoTexto = datos.semana?.fondo_separado != null ? datos.semana.fondo_separado.toFixed(2) : '';
 			fechaReserva = sumarDias(lunes, 5);
 			void cargarPlan();
+			void cargarCargosDia();
 		} catch (err) {
 			toast.error(`No se pudo cargar el tareo. ${describeError(err)}`);
 			datos = null;
@@ -219,6 +243,7 @@
 	}
 
 	onMount(async () => {
+		void cargarCargos();
 		try {
 			obras = await getObrasTareo(supabase);
 		} catch (err) {
@@ -623,6 +648,121 @@
 
 	// ── Editar día / diagnóstico ──
 	let edicion = $state<{ fila: FilaTareo; dia: DiaTareo } | null>(null);
+
+	// ── Ticket #160: cargos con color, cargo del día (principal por defecto, secundario un día puntual) y cuántos
+	// asistieron cada día con su distribución por cargo (solo los cargos que asistieron). ──
+	let coloresCargo = $state(new Map<string, string>());
+	let cargosAbiertos = $state(new Map<number, CargoHistorial[]>());
+	let cargosDia = $state(new Map<string, string>());
+	const principalDe = (f: FilaTareo): string | null =>
+		cargosAbiertos.get(f.personal.id_personal)?.find((c) => c.clasificacion !== 'secundario')?.cargo ?? f.personal.cargo?.trim() ?? null;
+	function opcionesCargoDe(f: FilaTareo): { cargo: string; principal: boolean }[] {
+		const principal = principalDe(f);
+		const lista = principal ? [{ cargo: principal, principal: true }] : [];
+		for (const c of cargosAbiertos.get(f.personal.id_personal) ?? [])
+			if (c.clasificacion === 'secundario' && !lista.some((x) => claveCargo(x.cargo) === claveCargo(c.cargo))) lista.push({ cargo: c.cargo, principal: false });
+		return lista;
+	}
+	const cargoDelDia = (f: FilaTareo, fecha: string) => cargosDia.get(claveCargoDia(f.personal.id_personal, fecha)) ?? principalDe(f);
+	const colorCargo = (c: string | null | undefined) => colorDeCargo(coloresCargo, c);
+	const puedeCambiarCargo = (f: FilaTareo) => (puedeEnviar || puedeAprobarFila(f)) && opcionesCargoDe(f).length > 1;
+	const puedeColorear = puedeEnviar || esAdmin;
+
+	async function cargarCargos() {
+		const [colores, abiertos] = await Promise.all([getColoresCargo(supabase), getCargosAbiertosTodos(supabase).catch(() => new Map<number, CargoHistorial[]>())]);
+		coloresCargo = colores;
+		cargosAbiertos = abiertos;
+	}
+	async function cargarCargosDia() {
+		if (!obra) return;
+		cargosDia = await getCargosDia(supabase, obra.id_centro_costo, fechas[0], fechas[6]);
+	}
+	async function cambiarColorCargo(cargo: string, color: string | null) {
+		await guardarColorCargo(supabase, cargo, color);
+		const m = new Map(coloresCargo);
+		if (color) m.set(claveCargo(cargo), color);
+		else m.delete(claveCargo(cargo));
+		coloresCargo = m;
+	}
+
+	/** Cargos de los trabajadores visibles (principal y secundarios), para la leyenda de colores. */
+	const cargosLeyenda = $derived.by(() => {
+		const vistos = new Map<string, string>();
+		for (const f of filas) for (const o of opcionesCargoDe(f)) if (!vistos.has(claveCargo(o.cargo))) vistos.set(claveCargo(o.cargo), o.cargo);
+		return [...vistos.entries()].map(([clave, cargo]) => ({ clave, cargo })).sort((a, b) => a.cargo.localeCompare(b.cargo));
+	});
+
+	type GrupoCargo = { clave: string; cargo: string | null; color: string; items: FilaTareo[]; sinMarcas: boolean };
+	/** Los que marcaron, agrupados por su cargo principal; al final, los que no marcaron esa semana (ticket #159). */
+	const gruposCargo = $derived.by((): GrupoCargo[] => {
+		const mapa = new Map<string, GrupoCargo>();
+		const sin: GrupoCargo = { clave: '__sin_marcas__', cargo: null, color: COLOR_SIN_CARGO, items: [], sinMarcas: true };
+		for (const f of filas) {
+			if (!marcoAsistencia(f)) {
+				sin.items.push(f);
+				continue;
+			}
+			const cargo = principalDe(f);
+			const k = cargo ? claveCargo(cargo) : '__sin_cargo__';
+			if (!mapa.has(k)) mapa.set(k, { clave: k, cargo, color: colorCargo(cargo), items: [], sinMarcas: false });
+			mapa.get(k)!.items.push(f);
+		}
+		const lista = [...mapa.values()].sort((a, b) => Number(a.cargo == null) - Number(b.cargo == null) || (a.cargo ?? '').localeCompare(b.cargo ?? ''));
+		return sin.items.length ? [...lista, sin] : lista;
+	});
+	let cargosCerrados = $state<string[]>([]);
+	const alternarCargo = (k: string) => (cargosCerrados = cargosCerrados.includes(k) ? cargosCerrados.filter((x) => x !== k) : [...cargosCerrados, k]);
+
+	/** Por día: cuántos asistieron (1 o ½) y cuántos de cada cargo. */
+	const asistenciaDia = $derived(
+		fechas.map((fecha) => {
+			const porCargo = new Map<string, { cargo: string | null; n: number; color: string }>();
+			let total = 0;
+			for (const f of filas) {
+				const d = f.dias.find((x) => x.fecha === fecha);
+				if (!d || !(d.fraccion > 0)) continue;
+				total++;
+				const c = cargoDelDia(f, fecha);
+				const k = c ? claveCargo(c) : '';
+				const e = porCargo.get(k) ?? { cargo: c, n: 0, color: colorCargo(c) };
+				e.n++;
+				porCargo.set(k, e);
+			}
+			return { total, cargos: [...porCargo.values()].sort((a, b) => b.n - a.n) };
+		})
+	);
+	let distribucion = $state<{ i: number; x: number; y: number } | null>(null);
+	function abrirDistribucion(e: MouseEvent, i: number) {
+		const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+		distribucion = distribucion?.i === i ? null : { i, x: Math.max(8, Math.min(r.left - 60, window.innerWidth - 248)), y: r.bottom + 6 };
+	}
+
+	let cargoDiaEdit = $state<{ f: FilaTareo; fecha: string; dia: number; x: number; y: number; elegido: string } | null>(null);
+	let guardandoCargoDia = $state(false);
+	function abrirCargoDia(e: MouseEvent, f: FilaTareo, fecha: string, dia: number) {
+		const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+		cargoDiaEdit = { f, fecha, dia, x: Math.max(8, Math.min(r.left - 110, window.innerWidth - 288)), y: Math.min(r.bottom + 6, window.innerHeight - 230), elegido: cargoDelDia(f, fecha) ?? '' };
+	}
+	async function guardarCargoDiaSel() {
+		if (!cargoDiaEdit || !obra) return;
+		const { f, fecha, elegido } = cargoDiaEdit;
+		const principal = principalDe(f);
+		const valor = principal && claveCargo(elegido) === claveCargo(principal) ? null : elegido;
+		guardandoCargoDia = true;
+		try {
+			await guardarCargoDia(supabase, f.personal.id_personal, obra.id_centro_costo, fecha, valor);
+			const m = new Map(cargosDia);
+			const k = claveCargoDia(f.personal.id_personal, fecha);
+			if (valor) m.set(k, valor);
+			else m.delete(k);
+			cargosDia = m;
+			cargoDiaEdit = null;
+		} catch (err) {
+			toast.error(`No se pudo guardar el cargo del día. ${describeError(err)}`);
+		} finally {
+			guardandoCargoDia = false;
+		}
+	}
 	let diag = $state<FilaTareo | null>(null);
 	const marcasDe = (f: FilaTareo) => datos?.diagnostico?.[f.personal.id_personal] ?? [];
 	const noCuentan = (f: FilaTareo) => marcasDe(f).filter((m) => !m.cuenta).length;
@@ -673,6 +813,67 @@
 	const tituloSemana = $derived(`${ddmm(fechas[0])} – ${ddmm(fechas[6])}/${fechas[6].slice(0, 4)}`);
 	const fr = (x: number) => (x === 1 ? '1' : x === 0.5 ? '½' : x ? String(x) : '0');
 </script>
+
+{#snippet separadorSinMarca()}
+	<p class="px-1 pt-1 text-xs font-semibold text-slate-500"><i class="fas fa-user-clock mr-1.5"></i>Sin marcas esta semana ({filas.length - primeraSinMarca})</p>
+{/snippet}
+
+{#snippet chipCargo(f: FilaTareo, fecha: string, dia: number)}
+	{@const c = cargoDelDia(f, fecha)}
+	{@const col = colorCargo(c)}
+	{@const secundario = cargosDia.has(claveCargoDia(f.personal.id_personal, fecha))}
+	{#if puedeCambiarCargo(f)}
+		<button type="button" onclick={(e) => abrirCargoDia(e, f, fecha, dia)} title={`${c ?? 'Sin cargo'}${secundario ? ' (cargo secundario este día)' : ''} — clic para cambiar el cargo del día`} class="mx-auto mt-0.5 flex h-4 w-fit min-w-[26px] items-center justify-center rounded px-1 text-[9px] font-bold leading-none hover:ring-2 hover:ring-blue-300" style:background-color={col} style:color={textoSobre(col)}>{abreviaturaCargo(c)}</button>
+	{:else}
+		<span title={c ?? 'Sin cargo'} class="mx-auto mt-0.5 flex h-4 w-fit min-w-[26px] items-center justify-center rounded px-1 text-[9px] font-bold leading-none" style:background-color={col} style:color={textoSobre(col)}>{abreviaturaCargo(c)}</span>
+	{/if}
+{/snippet}
+
+{#snippet cargosTrabajador(f: FilaTareo)}
+	{#each opcionesCargoDe(f) as o (o.cargo)}
+		<div class="text-[11px] leading-tight">
+			<span class={`font-semibold ${o.principal ? 'text-blue-700' : 'text-orange-600'}`}>{o.principal ? 'Principal:' : 'Secundario:'}</span>
+			<span class="text-slate-600">{o.cargo}</span>
+		</div>
+	{:else}
+		<div class="text-[11px] text-slate-400">{f.personal.categoria ?? 'Sin cargo designado'}</div>
+	{/each}
+{/snippet}
+
+{#snippet leyendaCargos()}
+	{#if cargosLeyenda.length}
+		<div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 px-1">
+			<span class="font-semibold text-slate-500">Cargos:</span>
+			{#each cargosLeyenda as c (c.clave)}
+				<span class="flex items-center gap-1.5">
+					{#if puedeColorear}
+						<SelectorColor color={colorCargo(c.cargo)} titulo={`Color · ${c.cargo}`} etiqueta={`Color del cargo ${c.cargo}`} tamano="w-3.5 h-3.5" onguardar={(col) => cambiarColorCargo(c.cargo, col)} />
+					{:else}
+						<span class="w-3 h-3 rounded-full" style:background-color={colorCargo(c.cargo)}></span>
+					{/if}
+					{c.cargo}
+				</span>
+			{/each}
+			<span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-full" style:background-color={COLOR_SIN_CARGO}></span>Sin cargo designado</span>
+		</div>
+	{/if}
+{/snippet}
+
+{#snippet conteoDia(i: number, fecha: string)}
+	{@const a = asistenciaDia[i]}
+	{#if fecha <= hoy}
+		{#if a?.total}
+			<button type="button" onclick={(e) => abrirDistribucion(e, i)} title="Ver la distribución por cargo" class="mx-auto mt-1 flex flex-col items-center gap-0.5 rounded-lg border border-blue-100 bg-blue-50 px-1.5 py-0.5 hover:border-blue-300">
+				<span class="flex items-center gap-1 text-sm font-extrabold text-blue-900"><i class="fas fa-users text-[10px] text-blue-600"></i>{a.total}</span>
+				<span class="flex h-1 w-9 overflow-hidden rounded-full">
+					{#each a.cargos as c (c.cargo ?? '')}<span style:background-color={c.color} style:width={`${(c.n / a.total) * 100}%`}></span>{/each}
+				</span>
+			</button>
+		{:else}
+			<div class="mt-1 text-slate-300">—</div>
+		{/if}
+	{/if}
+{/snippet}
 
 {#snippet celda(f: FilaTareo, d: DiaTareo)}
 	{@const est = ESTADOS_CELDA[d.estado]}
@@ -746,6 +947,7 @@
 		</div>
 		{#if obra}
 			<div class="flex flex-wrap items-end gap-3 border-t border-slate-100 pt-3">
+				<BotonSoloAsistieron bind:activo={soloAsistieron} {conMarca} total={filasReferente.length} />
 				{#if puedeEnviar}
 					<div class="flex rounded-xl border border-slate-200 bg-white p-0.5 text-sm" role="tablist" aria-label="Vista del tareo">
 						<button type="button" role="tab" aria-selected={vista === 'real'} onclick={() => (vista = 'real')} class={`px-4 py-1.5 rounded-lg font-semibold ${vista === 'real' ? 'bg-orange-500 text-white' : 'text-slate-600 hover:bg-slate-50'}`}>Real</button>
@@ -805,7 +1007,7 @@
 		{/if}
 
 		{#if !filas.length}
-			<div class="bg-white border border-slate-100 rounded-2xl shadow-sm py-12 text-center text-sm text-slate-400">{todasFilas.length ? 'Ningún trabajador de esta obra tiene ese subcontratista o referente.' : 'Esta obra no tiene trabajadores activos ni marcas en la semana.'}</div>
+			<div class="bg-white border border-slate-100 rounded-2xl shadow-sm py-12 text-center text-sm text-slate-400">{soloAsistieron && filasReferente.length ? 'Nadie marcó asistencia esta semana. Quita «Solo los que marcaron» para ver a todos.' : todasFilas.length ? 'Ningún trabajador de esta obra tiene ese subcontratista o referente.' : 'Esta obra no tiene trabajadores activos ni marcas en la semana.'}</div>
 		{:else if vista === 'proyeccion'}
 			{@render vistaProyeccion()}
 		{:else}
@@ -813,6 +1015,7 @@
 				{#each Object.entries(ORIGENES) as [, o]}<span class="flex items-center gap-1.5"><i class={`fas ${o.icono} ${o.color}`}></i>{o.texto}</span>{/each}
 				<span>· Se paga por día: 1 = día completo, ½ = medio día (las horas van debajo). {puedeEnviar ? 'Toca un día para corregirlo.' : ''}</span>
 			</div>
+			{@render leyendaCargos()}
 
 			<!-- Escritorio: tabla -->
 			<div class="hidden md:block bg-white border border-slate-100 rounded-2xl shadow-sm overflow-x-auto">
@@ -828,6 +1031,7 @@
 									<div>{DIAS_SEMANA[i].slice(0, 3)}</div>
 									<div class="font-normal text-[11px]">{ddmm(f)}</div>
 									{#if fer}<div class="text-[10px] text-sky-600 font-semibold" title={fer.descripcion ?? 'Feriado'}>Feriado</div>{/if}
+									{@render conteoDia(i, f)}
 								</th>
 							{/each}
 							<th class="px-2 py-2 text-right">Días</th>
@@ -843,7 +1047,19 @@
 						</tr>
 					</thead>
 					<tbody class="divide-y divide-slate-100">
-						{#each filas as f (f.personal.id_personal)}
+						{#each gruposCargo as g (g.clave)}
+							<tr>
+								<td colspan="99" class="p-0">
+									<button type="button" onclick={() => alternarCargo(g.clave)} aria-expanded={!cargosCerrados.includes(g.clave)} class="w-full flex items-center gap-2 px-3 py-2 text-left text-sm font-bold uppercase tracking-wide" style:background-color={g.sinMarcas ? '#F1F5F9' : g.color} style:color={g.sinMarcas ? '#475569' : textoSobre(g.color)}>
+										<i class={`fas fa-chevron-down text-xs transition-transform ${cargosCerrados.includes(g.clave) ? '-rotate-90' : ''}`}></i>
+										{#if g.sinMarcas}<i class="fas fa-user-clock"></i> Sin marcas esta semana{:else}{g.cargo ?? 'Sin cargo designado'}{/if}
+										<span class="font-normal normal-case opacity-90">· {g.items.length} {g.items.length === 1 ? 'trabajador' : 'trabajadores'}</span>
+										<span class="ml-auto flex items-center gap-1.5"><i class="fas fa-users text-xs"></i>{g.items.length}</span>
+									</button>
+								</td>
+							</tr>
+							{#if !cargosCerrados.includes(g.clave)}
+							{#each g.items as f (f.personal.id_personal)}
 							{@const id = f.personal.id_personal}
 							<tr class="align-middle">
 								<td class="px-2 py-2 text-center"><input type="checkbox" bind:checked={seleccion[id]} disabled={!seleccionable(f)} aria-label={`Seleccionar ${nombreCompleto(f.personal)}`} /></td>
@@ -852,13 +1068,14 @@
 									{@render botonMarcas(f)}
 									<!-- Ticket #152: el jefe inmediato (o el administrador) evalúa el cargo del trabajador. -->
 									{#if esAdmin || esJefeDe(f)}<div><BotonEvaluarCargo idPersonal={f.personal.id_personal} nombre={nombreCompleto(f.personal)} esObra /></div>{/if}
-									<div class="text-[11px] text-slate-400">{f.personal.cargo ?? f.personal.categoria ?? ''}{f.personal.id_centro_costo !== obra.id_centro_costo ? ' · de otra obra' : ''}</div>
+									{@render cargosTrabajador(f)}
+									{#if f.personal.id_centro_costo !== obra.id_centro_costo}<div class="text-[11px] text-slate-400">De otra obra</div>{/if}
 									{#if f.sinMonto}
 										<div class="text-[11px] text-amber-700"><i class="fas fa-triangle-exclamation"></i> Sin monto de pago en Personal</div>
 									{/if}
 								</td>
 								<td class="px-2 py-2 text-xs text-slate-600">{nombreRef(f) || '—'}</td>
-								{#each f.dias as d (d.fecha)}<td class="px-0.5 py-2">{@render celda(f, d)}</td>{/each}
+								{#each f.dias as d (d.fecha)}<td class="px-0.5 py-2">{@render celda(f, d)}{#if d.fraccion > 0}{@render chipCargo(f, d.fecha, d.dia)}{/if}</td>{/each}
 								<td class="px-2 py-2 text-right whitespace-nowrap"><div class="text-base font-bold text-slate-800">{textoDias(f.diasPagados)}</div><div class="text-[11px] text-slate-400 tabular-nums">{horas(f.minutos)} h</div></td>
 								<td class="px-2 py-2 text-right text-xs text-slate-600 whitespace-nowrap" title={`${etiquetaMonto(f.personal.periodicidad_pago)} ${formatCurrency(Number(f.personal.monto_pago ?? 0))} · jornada ${duracion(f.jornadaMin)}`}>{f.sinMonto ? '—' : formatCurrency(f.tarifaDia)}</td>
 								<td class="px-2 py-2 text-right whitespace-nowrap">{#if f.extrasMin}<div class="text-xs font-semibold text-violet-700">{formatCurrency(f.extrasMonto)}</div><div class="text-[11px] text-slate-400">{horas(f.extrasMin)} h</div>{:else}<span class="text-slate-300">—</span>{/if}</td>
@@ -890,6 +1107,8 @@
 									</td>
 								{/if}
 							</tr>
+							{/each}
+							{/if}
 						{/each}
 					</tbody>
 				</table>
@@ -897,8 +1116,9 @@
 
 			<!-- Celular: una tarjeta por trabajador -->
 			<div class="md:hidden flex flex-col gap-3">
-				{#each filas as f (f.personal.id_personal)}
+				{#each filas as f, i (f.personal.id_personal)}
 					{@const id = f.personal.id_personal}
+					{#if i === primeraSinMarca}{@render separadorSinMarca()}{/if}
 					<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-3 flex flex-col gap-2">
 						<div class="flex items-start gap-2">
 							<input type="checkbox" class="mt-1" bind:checked={seleccion[id]} disabled={!seleccionable(f)} aria-label={`Seleccionar ${nombreCompleto(f.personal)}`} />
@@ -939,7 +1159,8 @@
 			</div>
 
 			<!-- Ticket #118 (maqueta 27/11/2026): Control presupuestal, Control financiero y Cuentas por pagar, encuadrado en columnas. -->
-			<div class="lg:sticky bottom-0 z-10 bg-white border border-slate-200 rounded-2xl shadow-lg text-xs">
+			<div class={`${clasePieTareo(pieTareo.flotante)} bg-white border border-slate-200 rounded-2xl shadow-lg text-xs`}>
+				<button type="button" onclick={alternarPieTareo} title={pieTareo.flotante ? 'El pie acompaña al bajar. Clic para dejarlo fijo abajo' : 'El pie está fijo abajo. Clic para que acompañe al bajar'} aria-label={pieTareo.flotante ? 'Dejar el pie fijo abajo' : 'Hacer que el pie acompañe al bajar'} aria-pressed={!pieTareo.flotante} class="hidden lg:flex absolute -top-3 right-4 z-10 items-center gap-1 px-2 py-0.5 rounded-full border border-slate-200 bg-white text-[11px] font-semibold text-slate-600 shadow-sm hover:bg-slate-50"><i class={`fas ${pieTareo.flotante ? 'fa-lock-open text-orange-500' : 'fa-lock text-slate-500'}`}></i>{pieTareo.flotante ? 'Flotante' : 'Fijo abajo'}</button>
 				<div class="flex flex-col divide-y divide-slate-100 lg:divide-y-0 lg:grid lg:grid-cols-[11rem_repeat(5,minmax(0,1fr))] lg:items-center lg:gap-y-1 lg:py-1">
 					{#if puedeEnviar && plan?.disponible}
 						<div class={FILA}>
@@ -1146,6 +1367,7 @@
 						{#each x.p.dias as d (d.fecha)}
 							<td class={`px-1 py-2 text-center tabular-nums ${d.registrado ? 'font-bold text-slate-800' : 'text-slate-400'}`}>
 								{#if d.registrado}{x.f.dias.find((y) => y.fecha === d.fecha)?.estado === 'falta' ? 'F' : fr(d.fraccion)}{:else}{d.fraccion ? `${fr(d.fraccion)} P` : '—'}{/if}
+								{#if d.fraccion > 0}{@render chipCargo(x.f, d.fecha, diaSemana(d.fecha))}{/if}
 							</td>
 						{/each}
 						<td class="px-2 py-2 text-right tabular-nums">{x.f.sinMonto ? '—' : formatCurrency(x.f.tarifaDia)}</td>
@@ -1162,7 +1384,8 @@
 	</div>
 	<p class="px-1 text-xs italic text-slate-500">P = proyectado · Los días futuros no son asistencia registrada: se prevén según el horario de cada trabajador.</p>
 	<!-- Ticket #118 (maqueta 27/11/2026): pie en franjas, encuadrado en columnas. Lo que tiene lápiz se escribe. -->
-	<div class="lg:sticky bottom-0 z-10 bg-white border border-slate-200 rounded-2xl shadow-lg text-xs">
+	<div class={`${clasePieTareo(pieTareo.flotante)} bg-white border border-slate-200 rounded-2xl shadow-lg text-xs`}>
+				<button type="button" onclick={alternarPieTareo} title={pieTareo.flotante ? 'El pie acompaña al bajar. Clic para dejarlo fijo abajo' : 'El pie está fijo abajo. Clic para que acompañe al bajar'} aria-label={pieTareo.flotante ? 'Dejar el pie fijo abajo' : 'Hacer que el pie acompañe al bajar'} aria-pressed={!pieTareo.flotante} class="hidden lg:flex absolute -top-3 right-4 z-10 items-center gap-1 px-2 py-0.5 rounded-full border border-slate-200 bg-white text-[11px] font-semibold text-slate-600 shadow-sm hover:bg-slate-50"><i class={`fas ${pieTareo.flotante ? 'fa-lock-open text-orange-500' : 'fa-lock text-slate-500'}`}></i>{pieTareo.flotante ? 'Flotante' : 'Fijo abajo'}</button>
 		<div class="flex flex-col divide-y divide-slate-100 lg:divide-y-0 lg:grid lg:grid-cols-[11rem_repeat(4,minmax(0,1fr))] lg:items-center lg:gap-y-1 lg:py-1">
 			<div class={FILA}>
 				<div class={CELDA0}>{@render franjaTitulo('fa-chart-column', 'Totales de la proyección', 'bg-orange-50 text-orange-700')}</div>
@@ -1369,5 +1592,38 @@
 				<button type="button" onclick={nuevoFeriado} class="px-4 py-2 rounded-lg bg-sky-600 text-white text-sm font-semibold">Agregar feriado</button>
 			</div>
 		</div>
+	</div>
+{/if}
+
+{#if distribucion}
+	{@const a = asistenciaDia[distribucion.i]}
+	<button type="button" class="fixed inset-0 z-40 cursor-default" aria-label="Cerrar" onclick={() => (distribucion = null)}></button>
+	<div class="fixed z-50 w-60 rounded-xl border border-slate-200 bg-white p-3 shadow-xl" style:left={`${distribucion.x}px`} style:top={`${distribucion.y}px`}>
+		<p class="mb-2 text-xs font-bold text-slate-700">Asistieron · {DIAS_SEMANA[distribucion.i]} {ddmm(fechas[distribucion.i])}</p>
+		{#each a.cargos as c (c.cargo ?? '')}
+			<div class="flex items-center gap-2 py-0.5 text-sm text-slate-700">
+				<span class="h-3 w-3 shrink-0 rounded-full" style:background-color={c.color}></span>
+				<span class="flex-1 min-w-0 [overflow-wrap:anywhere]">{c.cargo ?? 'Sin cargo designado'}</span>
+				<b class="tabular-nums">{c.n}</b>
+			</div>
+		{/each}
+		<div class="mt-2 flex items-center justify-between border-t border-slate-100 pt-2 text-sm font-bold text-slate-800"><span>Total</span><span class="tabular-nums">{a.total}</span></div>
+	</div>
+{/if}
+
+{#if cargoDiaEdit}
+	{@const ed = cargoDiaEdit}
+	<button type="button" class="fixed inset-0 z-40 cursor-default" aria-label="Cerrar" onclick={() => (cargoDiaEdit = null)}></button>
+	<div class="fixed z-50 w-72 rounded-xl border border-slate-200 bg-white p-3 shadow-xl flex flex-col gap-2" style:left={`${ed.x}px`} style:top={`${ed.y}px`}>
+		<p class="text-sm font-bold text-slate-800">{ed.fecha > hoy ? 'Cargo previsto' : 'Cargo del día'} · {DIAS_SEMANA[ed.dia - 1].slice(0, 3)} {ddmm(ed.fecha)}</p>
+		{#each opcionesCargoDe(ed.f) as o (o.cargo)}
+			<label class="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+				<input type="radio" name="cargo-dia" value={o.cargo} bind:group={ed.elegido} />
+				<span class="h-3 w-3 shrink-0 rounded-full" style:background-color={colorCargo(o.cargo)}></span>
+				<span>{o.cargo} <span class="text-slate-400">({o.principal ? 'principal' : 'secundario'})</span></span>
+			</label>
+		{/each}
+		<p class="border-t border-slate-100 pt-2 text-xs text-slate-500"><i class="fas fa-circle-info"></i> Aplica únicamente a este día.</p>
+		<button type="button" onclick={guardarCargoDiaSel} disabled={guardandoCargoDia} class="rounded-lg bg-blue-700 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50">{guardandoCargoDia ? 'Guardando…' : 'Guardar cambio'}</button>
 	</div>
 {/if}

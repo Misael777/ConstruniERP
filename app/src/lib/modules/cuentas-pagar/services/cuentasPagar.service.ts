@@ -133,6 +133,19 @@ export function iconoCuentaPagar(
 	return { tipo: 'proveedor', imagen: item.proveedor?.logo_url || null };
 }
 
+/** Ticket #150: íconos de varias cuentas por pagar (para Panoramas de pago), con el mismo criterio que el listado. */
+export async function getIconosCuentasPagar(client: SupabaseClient, ids: number[]): Promise<Map<number, ReturnType<typeof iconoCuentaPagar>>> {
+	const res = new Map<number, ReturnType<typeof iconoCuentaPagar>>();
+	const unicos = [...new Set(ids.filter(Boolean))];
+	if (!unicos.length) return res;
+	const { data } = await client
+		.from(TABLE_NAME)
+		.select('id_cuenta_pagar, proveedor(*), cc_imagen:id_centro_costo(tipo, proyecto:id_proyecto(*)), planilla(grupo, inicio, fin, personal:personal!planilla_id_personal_fkey(nombres, apellidos, nombre, pin, foto_url))')
+		.in('id_cuenta_pagar', unicos);
+	for (const row of (data ?? []) as any[]) res.set(row.id_cuenta_pagar, iconoCuentaPagar(row));
+	return res;
+}
+
 export interface Pago {
 	id_pago: number;
 	id_cuenta_pagar: number;
@@ -170,6 +183,9 @@ export interface ListParams {
 	 * pendiente/vencido/pagado) dejan de listarse por defecto. true trae solo las dadas de baja, para
 	 * la sección "Eliminados" (solo-admin). */
 	soloEliminados?: boolean;
+	/** Ticket #134: las CxP de planilla que solo son estimación (cuentas_pagar.solo_proyeccion: sin tareo aprobado,
+	 * enviado ni reservado) se ocultan salvo con true. */
+	verProyecciones?: boolean;
 	/** Filtro de los botones "Consultoria"/"Obra"/"Corporativo"/"Otros" del listado, resuelto client-side
 	 * (ver centroCostoTipoMap en +page.svelte) a partir del tipo real del centro de costo elegido.
 	 * undefined = sin filtrar. */
@@ -272,6 +288,7 @@ export async function getCuentasPagar(client: SupabaseClient, params: ListParams
 	const from = (page - 1) * pageSize;
 	const to = from + pageSize - 1;
 
+	const construir = (filtrarProyecciones: boolean) => {
 	let query = client
 		.from(TABLE_NAME)
 		// proveedor(*) y proyecto(*): el logo y la imagen (migración 20261127210000) sin romper el listado si aún no está.
@@ -296,8 +313,14 @@ export async function getCuentasPagar(client: SupabaseClient, params: ListParams
 	query = params.soloEliminados ? query.eq('activo', false) : query.eq('activo', true);
 	if (params.columnFilters) query = applyColumnFilters(query, FIELDS_CONFIG, params.columnFilters);
 	query = aplicarFiltroCentroCosto(query, params.idsCentroCosto, params.incluirSinCentroCosto);
+	if (filtrarProyecciones) query = query.eq('solo_proyeccion', false);
+	return query;
+	};
 
-	const { data, error, count } = await query;
+	const filtrar = !params.soloEliminados && !params.verProyecciones;
+	let { data, error, count } = await construir(filtrar);
+	// Base sin la migración 20261210100000 (sin la columna solo_proyeccion): se lista todo, como antes.
+	if (error && filtrar && (error.code === '42703' || /solo_proyeccion/.test(error.message ?? ''))) ({ data, error, count } = await construir(false));
 	if (error) throw error;
 
 	const items = await autoCorregirVencidos(client, (data ?? []) as CuentaPagar[]);

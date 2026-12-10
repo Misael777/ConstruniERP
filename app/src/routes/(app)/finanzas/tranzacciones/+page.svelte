@@ -8,9 +8,11 @@
 	import { permisosState, hasPermiso } from '$lib/stores/permisos.svelte';
 	import { pendingShareState } from '$lib/stores/pendingShare.svelte';
 	import { setMobileFabActions } from '$lib/stores/mobileFab.svelte';
-	import { Plus, Pencil, Trash2, Search, ChevronUp, ChevronDown, X, ArrowLeftRight, ListTree, FileText, ShieldCheck, Wallet, LayoutGrid, CalendarDays, Eye, Info, Lock, MessageSquare, Copy, Loader2 } from '@lucide/svelte';
+	import { Plus, Pencil, Trash2, Search, ChevronUp, ChevronDown, X, ArrowLeftRight, ListTree, ShieldCheck, Wallet, LayoutGrid, CalendarDays, Eye, Info, Lock, MessageSquare, Copy, Loader2 } from '@lucide/svelte';
 	import { armarMensajeEgreso, armarMensajeIngreso, armarMensajeIngresoEfectivo, armarMensajeEgresoParaProveedor, armarMensajeIngresoParaCliente } from '$lib/shared/mensajeR2';
 	import DetalleTransaccionModal from '$lib/modules/transacciones/components/DetalleTransaccionModal.svelte';
+	import IconoCuenta from '$lib/components/ui/IconoCuenta.svelte';
+	import { getIconosCentrosCosto, type IconoCentro } from '$lib/shared/iconoCentroCosto';
 	import { getFacturaEmitidaDocumento } from '$lib/modules/facturacion/services/facturacion.service';
 	import DocumentPreviewModal from '$lib/shared/components/DocumentPreviewModal.svelte';
 	import AdminConfirmModal from '$lib/shared/components/AdminConfirmModal.svelte';
@@ -305,6 +307,8 @@
 		return ids;
 	}
 
+	let iconosCentro = $state<Map<number, IconoCentro>>(new Map());
+
 	async function fetchList() {
 		loading = true;
 		try {
@@ -332,6 +336,10 @@
 			total = result.total;
 			totalPages = result.totalPages;
 			loadError = '';
+			// Ticket #150: ícono/imagen de la contraparte (centro de costo destino) — mejor esfuerzo, no bloquea la lista.
+			getIconosCentrosCosto(supabase, result.items.map((t) => t.id_centro_costo_destino))
+				.then((m) => (iconosCentro = m))
+				.catch(() => {});
 		} catch (err: any) {
 			loadError = err.message || 'No se pudo cargar el listado de transacciones';
 		} finally {
@@ -620,6 +628,7 @@
 		console.log('[Transacciones] Borrado masivo: ids marcados =', ids);
 		let okCount = 0;
 		const errores: string[] = [];
+		const idsFallidos: number[] = [];
 		try {
 			for (const id of ids) {
 				try {
@@ -630,16 +639,22 @@
 						if (selectedId === id) selectedId = null;
 					} else {
 						errores.push(result.message);
+						idsFallidos.push(id);
 					}
 				} catch (err: any) {
 					console.error('[Transacciones] Excepción eliminando', id, err);
 					errores.push(err?.message ?? 'Error inesperado');
+					idsFallidos.push(id);
 				}
 			}
 
 			console.log('[Transacciones] Borrado masivo terminado: okCount =', okCount, 'errores =', errores);
 			if (okCount > 0) toast.success(`${okCount} transacción${okCount === 1 ? '' : 'es'} eliminada${okCount === 1 ? '' : 's'} correctamente`);
-			if (errores.length > 0) toast.error(`${errores.length} no se pudieron eliminar: ${errores[0]}`);
+			// Se listan los N° de todas las que fallaron (no solo la primera) para que el usuario pueda rastrearlas;
+			// el detalle de la vinculación va en el mensaje de la primera.
+			if (errores.length === 1) toast.error(errores[0]);
+			else if (errores.length > 1)
+				toast.error(`${errores.length} no se pudieron eliminar (N° ${idsFallidos.join(', ')}). Primera: ${errores[0]}`);
 
 			checkedIds = new Set();
 			bulkDeleteModalOpen = false;
@@ -867,19 +882,8 @@
 						class="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 border-slate-300 shrink-0"
 						aria-label={`Seleccionar transacción ${item.num_documento || item.id_transaccion}`}
 					/>
-					<div class="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-slate-100 text-slate-500 flex items-center justify-center">
-						{#if item.comprobante_url}
-							<img
-								src={item.comprobante_url}
-								alt="Comprobante"
-								class="w-full h-full object-cover"
-								onerror={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; (e.currentTarget as HTMLImageElement).nextElementSibling?.classList.remove('hidden'); }}
-							/>
-							<FileText size={18} class="hidden" />
-						{:else}
-							<FileText size={18} />
-						{/if}
-					</div>
+					<!-- Ticket #150: mismo ícono por tipo que Cuentas por Pagar/Cobrar, de la contraparte (centro de costo destino). -->
+					<IconoCuenta {...(iconosCentro.get(Number(item.id_centro_costo_destino)) ?? { tipo: 'otro', imagen: null })} alt={centroCostoLabel(item.id_centro_costo_destino)} />
 					<div class="flex-1 min-w-0">
 						<div class="flex items-center gap-1.5">
 							<p class="font-semibold text-slate-800 truncate min-w-0">

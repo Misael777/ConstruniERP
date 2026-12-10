@@ -182,6 +182,8 @@
 	// un admin puede activar "Ver eliminados" (mismo patrón que el resto de los módulos, ver skill
 	// dar-de-baja-pattern).
 	let verEliminados = $state(false);
+	// Ticket #134: las planillas que solo son estimación (sin tareo aprobado) se ocultan por defecto.
+	let verProyecciones = $state(false);
 	function toggleVerEliminados() {
 		verEliminados = !verEliminados;
 		fetchList();
@@ -244,6 +246,7 @@
 				sortDir,
 				columnFilters,
 				soloEliminados: verEliminados,
+				verProyecciones,
 				idsCentroCosto: filtroTipo?.ids,
 				incluirSinCentroCosto: filtroTipo?.incluirSinCentroCosto
 			});
@@ -1066,6 +1069,9 @@
 				</button>
 			{/if}
 			{#if !verEliminados}
+				<button type="button" onclick={() => { verProyecciones = !verProyecciones; fetchList(); }} aria-pressed={verProyecciones} title="Planillas estimadas que aún no tienen tareo aprobado, enviado ni reservado" class={`hidden md:flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${verProyecciones ? 'bg-amber-500 text-white hover:bg-amber-600' : 'border border-slate-300 text-slate-600 hover:bg-slate-50'}`}>
+					<i class={`fas ${verProyecciones ? 'fa-eye' : 'fa-eye-slash'}`}></i> {verProyecciones ? 'Ocultar proyecciones de planilla' : 'Ver proyecciones de planilla'}
+				</button>
 				<button type="button" onclick={() => goto('/finanzas/cuentas-pagar/panoramas')} class="hidden md:flex items-center gap-2 px-4 py-2 rounded-lg border border-[#0f3b5e] text-[#0f3b5e] text-sm font-medium hover:bg-slate-50">
 					<LayoutGrid size={16} /> Ver Panoramas de Pago
 				</button>

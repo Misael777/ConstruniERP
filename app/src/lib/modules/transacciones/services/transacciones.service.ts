@@ -500,7 +500,17 @@ export function construirInsertDataTransaccion(
  * transacción Interna emite su propio comprobante oficial, y una Externa+Ingreso+Efectivo con su
  * "RECIBO DE PAGO" ya generado (num_recibo_pago asignado) tampoco requiere este adjunto. */
 function tieneComprobanteRequerido(payload: Record<string, unknown>): boolean {
-	return payload.tipo_alcance === 'interna' || !!payload.num_recibo_pago || !!payload.comprobante_url;
+	// Mismo criterio que el modal (reciboAutogeneradoAplica): toda Externa+Ingreso/Egreso emite su propio
+	// recibo (Recibo de Pago Efectivo / no Efectivo / Recibo a Proveedor). Antes solo se aceptaba el de
+	// Ingreso Efectivo, y un Egreso en efectivo pedía boucher aunque el modal lo mostraba como opcional.
+	return (
+		payload.tipo_alcance === 'interna' ||
+		!!payload.num_recibo_pago ||
+		!!payload.num_recibo_pago_no_efectivo ||
+		!!payload.num_recibo_pago_proveedor ||
+		!!payload.comprobante_autogenerado_url ||
+		!!payload.comprobante_url
+	);
 }
 
 export async function createTransaccion(
@@ -579,7 +589,7 @@ export async function updateTransaccion(
 	if (Object.keys(errors).length > 0) {
 		return { success: false, message: 'Revisa los campos marcados', errors };
 	}
-	if (payload.tipo_alcance !== 'interna' && !payload.num_recibo_pago && !payload.comprobante_url) {
+	if (!tieneComprobanteRequerido(payload)) {
 		return { success: false, message: 'Debes adjuntar el comprobante (imagen o PDF) de esta transacción.' };
 	}
 
@@ -661,6 +671,48 @@ export async function updateTransaccion(
 	return { success: true, message: 'Transacción actualizada correctamente', data: data as Transaccion };
 }
 
+/** Texto legible de las cuentas por pagar/cobrar a las que apunta una transacción (para el mensaje de
+ * "no se puede eliminar"). Ej.: 'la Cuenta por Cobrar de OBRA_X (cliente LA CASA..., N° doc F001-12),
+ * cuota de S/ 3,000.00'. Mejor esfuerzo: si la consulta falla, cae a un texto genérico con el id. */
+async function describirVinculosCuentas(
+	client: SupabaseClient,
+	pagos: { id_cuenta_pagar: number; monto: number | null }[],
+	cobros: { id_cuenta_cobrar: number; monto: number | null }[]
+): Promise<string> {
+	const partes: string[] = [];
+	const detalle = (nombre: string | null | undefined, contraparte: string | null | undefined, doc: string | null | undefined) => {
+		const extra = [contraparte, doc ? `N° doc ${doc}` : null].filter(Boolean).join(', ');
+		return `${nombre || 'sin proyecto'}${extra ? ` (${extra})` : ''}`;
+	};
+	if (cobros.length) {
+		const { data } = await client
+			.from('cuentas_cobrar')
+			.select('id_cuenta_cobrar, num_documento, cliente(nombre), proyecto(nombre_proyecto)')
+			.in('id_cuenta_cobrar', [...new Set(cobros.map((c) => c.id_cuenta_cobrar))]);
+		for (const c of cobros) {
+			const cuenta = (data ?? []).find((x: any) => x.id_cuenta_cobrar === c.id_cuenta_cobrar) as any;
+			const base = cuenta
+				? detalle(cuenta.proyecto?.nombre_proyecto, cuenta.cliente?.nombre ? `cliente ${cuenta.cliente.nombre}` : null, cuenta.num_documento)
+				: `#${c.id_cuenta_cobrar}`;
+			partes.push(`la Cuenta por Cobrar de ${base}, cuota de ${formatCurrency(Number(c.monto ?? 0))}`);
+		}
+	}
+	if (pagos.length) {
+		const { data } = await client
+			.from('cuentas_pagar')
+			.select('id_cuenta_pagar, num_documento, proveedor(razon_social), centro_costo:id_centro_costo(nombre)')
+			.in('id_cuenta_pagar', [...new Set(pagos.map((p) => p.id_cuenta_pagar))]);
+		for (const p of pagos) {
+			const cuenta = (data ?? []).find((x: any) => x.id_cuenta_pagar === p.id_cuenta_pagar) as any;
+			const base = cuenta
+				? detalle(cuenta.centro_costo?.nombre, cuenta.proveedor?.razon_social ? `proveedor ${cuenta.proveedor.razon_social}` : null, cuenta.num_documento)
+				: `#${p.id_cuenta_pagar}`;
+			partes.push(`la Cuenta por Pagar de ${base}, cuota de ${formatCurrency(Number(p.monto ?? 0))}`);
+		}
+	}
+	return partes.join('; ');
+}
+
 /**
  * Elimina la transacción. Bloqueada para TODOS (sin excepción de admin) si ya está aprobada — ver
  * BLOQUEADO_POR_APROBACION. Si es el respaldo de un
@@ -687,14 +739,17 @@ export async function deleteTransaccion(client: SupabaseClient, id: number, esAd
 	// rol — antes desvinculaba pagos/cobros ANTES de borrar la fila, dejando una ventana de
 	// inconsistencia si el DELETE fallaba justo después. Ahora ese caso se colapsa en "usa Anular", que
 	// sí corre bajo bloqueo atómico (ver fn_anular_transaccion en financial_integrity_rpc_migration.sql).
-	const [{ count: countPagos }, { count: countCobros }] = await Promise.all([
-		client.from('pagos').select('id_pago', { count: 'exact', head: true }).eq('id_transaccion', id),
-		client.from('cobros').select('id_cobro', { count: 'exact', head: true }).eq('id_transaccion', id)
+	const [{ data: pagosVinc }, { data: cobrosVinc }] = await Promise.all([
+		client.from('pagos').select('id_pago, id_cuenta_pagar, monto').eq('id_transaccion', id),
+		client.from('cobros').select('id_cobro, id_cuenta_cobrar, monto').eq('id_transaccion', id)
 	]);
-	if ((countPagos ?? 0) > 0 || (countCobros ?? 0) > 0) {
+	if ((pagosVinc?.length ?? 0) > 0 || (cobrosVinc?.length ?? 0) > 0) {
+		// Se dice A QUÉ cuenta está vinculada (proyecto/cliente/proveedor y N° de documento, lo mismo que se ve
+		// en las listas de Cuentas por Cobrar/Pagar) para que el usuario pueda rastrearla.
+		const vinculos = await describirVinculosCuentas(client, pagosVinc ?? [], cobrosVinc ?? []);
 		return {
 			success: false,
-			message: 'No se puede eliminar: esta transacción respalda un pago o cobro ya confirmado. Usa "Anular" en su lugar — preserva el registro para auditoría y revierte el pago/cobro vinculado de forma segura.'
+			message: `No se puede eliminar la transacción N° ${id}: está vinculada a ${vinculos}, y la dejó como cobrada/pagada. Ábrela con el lápiz y usa "Anular esta transacción": la cuota vuelve a quedar pendiente y después ya puedes eliminarla.`
 		};
 	}
 

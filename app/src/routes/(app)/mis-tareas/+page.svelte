@@ -301,7 +301,7 @@
 							</button>
 							<div class="w-[6.75rem] flex flex-col items-end gap-1 shrink-0 text-right">
 								<PrioridadTarea prioridad={a.prioridad} manual={a.prioridadManual} onCambiar={(p) => cambiarPrioridad(a, p)} />
-								<DelegarTarea responsable={a.responsable} delegada={!!a.delegadoPor} onDelegar={(p) => delegar(a, p)} />
+								<DelegarTarea responsable={a.responsable} delegada={!!a.delegadoPor} delegadoPor={a.delegadoPor} onDelegar={(p) => delegar(a, p)} />
 								{#if pestana === 'aplazada' && e?.aplazada_hasta}
 									<span class="rounded-lg bg-orange-50 px-2 py-0.5 text-xs font-bold text-orange-600 uppercase">{new Date(`${e.aplazada_hasta}T12:00:00Z`).toLocaleDateString('es-PE', { day: 'numeric', month: 'short', timeZone: 'UTC' })}</span>
 								{:else}

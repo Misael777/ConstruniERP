@@ -1000,6 +1000,9 @@ export interface CuentaCobrarVinculable {
 	clienteNombre: string;
 	id_centro_costo: number | null;
 	centroCostoNombre: string | null;
+	/** Ticket #156: nombre del proyecto de la cuenta (el buscador lo muestra además del cliente). */
+	proyectoNombre: string | null;
+	id_cliente: number | null;
 }
 
 /**
@@ -1020,7 +1023,7 @@ export async function buscarCuentasCobrarVinculables(
 	// de esa cuenta — así se sigue sin poder vincular contra el presupuesto de otro proyecto.
 	let q0 = client
 		.from(TABLE_NAME)
-		.select('id_cuenta_cobrar, num_documento, saldo_pendiente, id_centro_costo, cliente(nombre), centro_costo(nombre)')
+		.select('id_cuenta_cobrar, num_documento, saldo_pendiente, id_centro_costo, id_cliente, cliente(nombre), centro_costo(nombre), proyecto(nombre_proyecto)')
 		.eq('activo', true)
 		.gt('saldo_pendiente', 0);
 	if (idCentroCosto) q0 = q0.eq('id_centro_costo', idCentroCosto);
@@ -1033,7 +1036,9 @@ export async function buscarCuentasCobrarVinculables(
 		saldo_pendiente: Number(row.saldo_pendiente),
 		id_centro_costo: (row.id_centro_costo as number | null) ?? null,
 		centroCostoNombre: row.centro_costo?.nombre ?? null,
-		clienteNombre: row.cliente?.nombre ?? `Cliente #${row.id_cuenta_cobrar}`
+		clienteNombre: row.cliente?.nombre ?? `Cliente #${row.id_cuenta_cobrar}`,
+		proyectoNombre: row.proyecto?.nombre_proyecto ?? null,
+		id_cliente: (row.id_cliente as number | null) ?? null
 	}));
 
 	const q = query.trim().toLowerCase();
@@ -1042,6 +1047,7 @@ export async function buscarCuentasCobrarVinculables(
 		.filter(
 			(it) =>
 				it.clienteNombre.toLowerCase().includes(q) ||
+				(it.proyectoNombre ?? '').toLowerCase().includes(q) ||
 				(it.num_documento ?? '').toLowerCase().includes(q) ||
 				String(it.id_cuenta_cobrar).includes(q)
 		)

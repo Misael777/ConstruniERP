@@ -38,7 +38,8 @@ const civil: Horario = {
 		.concat([{ dia: 6, hora_entrada: '07:30', hora_salida: '13:00', refrigerio_inicio: null as unknown as string, refrigerio_fin: null as unknown as string }])
 };
 const persona = (extra: Partial<Personal> = {}): Personal =>
-	({ id_personal: 7, pin: '7', nombres: 'Juan', apellidos: 'Pérez', nombre: null, periodicidad_pago: 'semanal', monto_pago: 700, fecha_ingreso: null, fecha_cese: null, estado: 'activo', ...extra }) as Personal;
+	// dias_laborables: 7 → S/ 100 por día (700 ÷ 7), base de los ejemplos de abajo; el caso de 6 días va aparte (ticket #165).
+	({ id_personal: 7, pin: '7', nombres: 'Juan', apellidos: 'Pérez', nombre: null, periodicidad_pago: 'semanal', dias_laborables: 7, monto_pago: 700, fecha_ingreso: null, fecha_cese: null, estado: 'activo', ...extra }) as Personal;
 const m = (fecha: string, hora: string, modo = 1): MarcaTareo => {
 	const [h, mi] = hora.split(':').map(Number);
 	return { fecha, minuto: h * 60 + mi, huellero: 'Obra', modo, manual: false };
@@ -52,8 +53,12 @@ describe('tarifas', () => {
 		expect(jornadaMinutos(null)).toBe(480);
 		expect(jornadaMinutos({ ...civil, tipo: 'libre', horario_dia: [] })).toBe(480);
 	});
-	it('S/ día sobre días calendario y S/ hora sobre la jornada', () => {
-		expect(tarifas({ monto_pago: 700, periodicidad_pago: 'semanal' }, 480)).toEqual({ tarifaDia: 100, tarifaHora: 12.5 });
+	it('S/ día sobre días laborables y S/ hora sobre la jornada', () => {
+		expect(tarifas({ monto_pago: 700, periodicidad_pago: 'semanal', dias_laborables: 7 }, 480)).toEqual({ tarifaDia: 100, tarifaHora: 12.5 });
+		// Ticket #165: semanal con 6 días laborables (y por defecto) = monto ÷ 6.
+		expect(tarifas({ monto_pago: 600, periodicidad_pago: 'semanal', dias_laborables: 6 }, 480).tarifaDia).toBe(100);
+		expect(tarifas({ monto_pago: 600, periodicidad_pago: 'semanal' }, 480).tarifaDia).toBe(100);
+		expect(tarifas({ monto_pago: 3000, periodicidad_pago: 'mensual', dias_laborables: 6 }, 480).tarifaDia).toBeCloseTo(3000 / (30 * 6 / 7), 6);
 		expect(tarifas({ monto_pago: 3000, periodicidad_pago: 'mensual' }, 480).tarifaDia).toBe(100);
 		expect(tarifas({ monto_pago: 1500, periodicidad_pago: 'quincenal' }, 480).tarifaDia).toBe(100);
 		expect(tarifas({ monto_pago: 120, periodicidad_pago: 'diaria' }, 480).tarifaHora).toBe(15);
@@ -79,6 +84,12 @@ describe('calcularFila', () => {
 		expect(sinHorario.tarifaHora).toBe(12.5);
 		expect(sinHorario.subtotal).toBe(100); // 8 h de 8 h de jornada = 1 día × S/ 100
 		expect(sinHorario.dias[0].origen).toBe('huella');
+	});
+
+	it('ticket #165: semanal de 6 días, lunes a sábado completos = la semana completa', () => {
+		const semana = ['02', '03', '04', '05', '06', '07'].flatMap((d) => [m(`2026-11-${d}`, '08:00'), m(`2026-11-${d}`, '16:00')]);
+		const f6 = calcularFila(persona({ dias_laborables: 6, monto_pago: 1200 }), null, semana, [], [], null, LUNES, '2026-11-09');
+		expect(f6.subtotal).toBeCloseTo(1200, 2);
 	});
 
 	const fila = calcularFila(persona(), civil, marcas, [], [], { id_personal: 7, bonos: 50, total: 0, enviado: 30, fecha_cxp: '2026-11-09' }, LUNES, '2026-11-09');
