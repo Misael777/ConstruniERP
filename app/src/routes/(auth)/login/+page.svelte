@@ -82,9 +82,22 @@
 		if (msg.includes('rate limit') || msg.includes('for security purposes')) return 'Demasiados intentos seguidos. Espera unos minutos y vuelve a intentarlo.';
 		if (msg.includes('user not found')) return 'No se encontró ninguna cuenta con ese correo.';
 		if (msg.includes('failed to fetch') || msg.includes('network')) return 'No se pudo conectar. Revisa tu conexión a internet e intenta de nuevo.';
+		if (msg.includes('invalid format') || msg.includes('validate email')) return 'El correo electrónico no tiene un formato válido.';
+		// 10/12/2026: Supabase no pudo ENVIAR el correo con el código (servicio de correo de prueba que solo
+		// envía a miembros del equipo, SMTP mal configurado o rechazado). Antes caía en el mensaje genérico.
+		if (
+			msg.includes('error sending') ||
+			msg.includes('smtp') ||
+			msg.includes('not authorized') ||
+			msg.includes('cannot be used') ||
+			String(err?.code ?? '').includes('email_address_not_authorized')
+		)
+			return 'No se pudo enviar el correo con el código a esa dirección. Pide a un administrador que te asigne una contraseña (IAM → Empleados → "Asignar contraseña") o inténtalo más tarde.';
 
 		console.error('[Login] Error de auth no mapeado a un mensaje amigable:', err);
-		return 'Ocurrió un error al procesar tu solicitud. Intenta de nuevo.';
+		// Con el detalle real, para poder diagnosticar sin consola (no la hay en la app de Windows/Android).
+		const detalle = String(err?.message ?? '').trim();
+		return `Ocurrió un error al procesar tu solicitud. Intenta de nuevo.${detalle ? ` (Detalle: ${detalle})` : ''}`;
 	}
 	
 	let passwordInputRef = $state<HTMLInputElement>();
@@ -511,9 +524,10 @@ async function verifyOtpAndSetPassword(e: Event) {
 		errorMessage = '';
 		infoMessage = '';
 		console.log('[SetupPassword] Verificando OTP para:', setupEmail);
-		pantallaCompletaCarga = true;
-		mensajeCargaPantallaCompleta = 'Configurando tu acceso…';
 
+		// 10/12/2026: las validaciones van ANTES de la pantalla de carga. Antes se mostraba primero
+		// "Configurando tu acceso…" y, si las contraseñas no coincidían o faltaba el código, se salía sin
+		// quitarla: la pantalla quedaba trabada (navegador, Windows y Android).
 		if (setupPassword !== setupConfirmPassword) {
 			errorMessage = 'Las contraseñas no coinciden';
 			isLoading = false;
@@ -525,6 +539,9 @@ async function verifyOtpAndSetPassword(e: Event) {
 			isLoading = false;
 			return;
 		}
+
+		pantallaCompletaCarga = true;
+		mensajeCargaPantallaCompleta = 'Configurando tu acceso…';
 
 		try {
 			const { data: verifyData, error: verifyError } = await supabase.auth.verifyOtp({

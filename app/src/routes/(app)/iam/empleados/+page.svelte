@@ -3,7 +3,7 @@
 	import { onMount, onDestroy } from 'svelte';
 	import { setMobileFab } from '$lib/stores/mobileFab.svelte';
 	import { supabase } from '$lib/supabaseClient';
-	import { createUser, updateUser, darDeBajaEmpleado, restaurarEmpleado, deleteUser } from '$lib/edgeFunctionClient';
+	import { createUser, updateUser, darDeBajaEmpleado, restaurarEmpleado, deleteUser, resetPassword, confirmActivation } from '$lib/edgeFunctionClient';
 	import { isAdmin, puedeVerEliminados } from '$lib/stores/permisos.svelte';
 	import { toast } from '$lib/stores/toast';
 	import { describeError } from '$lib/shared/describeError';
@@ -516,6 +516,69 @@
 		}
 	}
 
+	// ── "Asignar contraseña" (solo admin, a pedido del usuario 10/12/2026) ──
+	// Para cuando el trabajador no recibe el correo con el código de "Crea tu contraseña" (límites del
+	// servicio de correo de Supabase). Paso 1: el admin escribe la contraseña nueva; paso 2: confirma con
+	// SU correo y contraseña (AdminConfirmModal + verifyAdminCredentials). Todo por la Edge Function
+	// user-admin (fetch estándar): igual en navegador, Tauri Windows y Tauri Android.
+	let asignarPassOpen = $state(false);
+	let asignarPassConfirmOpen = $state(false);
+	let empleadoParaPass = $state<{ id: number; nombre: string; authUserId: string } | null>(null);
+	let passNueva = $state('');
+	let passConfirmar = $state('');
+	let passVisible = $state(false);
+	let passError = $state('');
+
+	function handleAsignarPassword(emp: Empleado) {
+		if (!emp.auth_user_id) {
+			toast.error('Este empleado todavía no tiene cuenta de acceso (Sin vincular).');
+			return;
+		}
+		empleadoParaPass = { id: emp.id, nombre: emp.nombre, authUserId: emp.auth_user_id };
+		passNueva = '';
+		passConfirmar = '';
+		passVisible = false;
+		passError = '';
+		asignarPassOpen = true;
+	}
+	function cerrarAsignarPassword() {
+		asignarPassOpen = false;
+		asignarPassConfirmOpen = false;
+		empleadoParaPass = null;
+		passNueva = '';
+		passConfirmar = '';
+	}
+	function continuarAsignarPassword(e: Event) {
+		e.preventDefault();
+		passError = '';
+		if (passNueva.length < 6) {
+			passError = 'La contraseña debe tener al menos 6 caracteres.';
+			return;
+		}
+		if (passNueva !== passConfirmar) {
+			passError = 'Las contraseñas no coinciden.';
+			return;
+		}
+		asignarPassOpen = false;
+		asignarPassConfirmOpen = true;
+	}
+	async function confirmarAsignarPassword(email: string, password: string) {
+		if (!empleadoParaPass) return;
+		const verificacion = await verifyAdminCredentials(email, password);
+		if (!verificacion.success) throw new Error(verificacion.message);
+		const data = await resetPassword(empleadoParaPass.authUserId, passNueva);
+		if (!data?.success) throw new Error(data?.error || 'No se pudo asignar la contraseña.');
+		// Ya puede entrar con esa contraseña: la cuenta deja de estar "Pendiente de activación".
+		try {
+			await confirmActivation(empleadoParaPass.authUserId);
+		} catch (err) {
+			console.warn('[IAM] Contraseña asignada, pero no se pudo marcar la cuenta como activada:', err);
+		}
+		toast.success(`Contraseña asignada a "${empleadoParaPass.nombre}". Ya puede iniciar sesión con su correo y esa contraseña.`);
+		cerrarAsignarPassword();
+		await fetchEmpleados();
+	}
+
 	function resetForm() {
 		nuevoNombre = '';
 		nuevoCorreo = '';
@@ -673,6 +736,16 @@
 									<i class="fas fa-edit text-[10px]"></i>
 									<span>Editar</span>
 								</button>
+								{#if isAdmin() && emp.auth_user_id}
+									<button
+										onclick={() => handleAsignarPassword(emp)}
+										class="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 rounded-xl text-xs font-semibold shadow-xs active:scale-[0.97] transition-all flex items-center gap-1.5 cursor-pointer"
+										title="Asignar contraseña (si no le llega el correo con el código)"
+									>
+										<i class="fas fa-key text-[10px]"></i>
+										<span>Asignar contraseña</span>
+									</button>
+								{/if}
 								<button
 									onclick={() => handleDarDeBaja(emp.id, emp.nombre)}
 									class="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 hover:bg-rose-800 border border-rose-200 rounded-xl text-xs font-semibold shadow-xs active:scale-[0.97] transition-all flex items-center gap-1.5 cursor-pointer"
@@ -746,6 +819,14 @@
 							>
 								<i class="fas fa-edit text-[10px]"></i> Editar
 							</button>
+							{#if isAdmin() && emp.auth_user_id}
+								<button
+									onclick={() => handleAsignarPassword(emp)}
+									class="flex-1 h-10 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 flex items-center justify-center gap-2 text-xs font-semibold active:bg-amber-100"
+								>
+									<i class="fas fa-key text-[10px]"></i> Contraseña
+								</button>
+							{/if}
 							<button
 								onclick={() => handleDarDeBaja(emp.id, emp.nombre)}
 								class="flex-1 h-10 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 flex items-center justify-center gap-2 text-xs font-semibold active:bg-rose-100"
@@ -917,6 +998,46 @@
 	confirmLabel="Restaurar"
 	onConfirm={confirmarRestaurar}
 	onClose={closeConfirmRestaurar}
+/>
+
+{#if asignarPassOpen && empleadoParaPass}
+	<div class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true" aria-label="Asignar contraseña">
+		<form onsubmit={continuarAsignarPassword} class="w-full max-w-md rounded-2xl bg-white shadow-2xl">
+			<div class="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+				<h2 class="text-lg font-bold text-[#0f3b5e]"><i class="fas fa-key mr-2 text-amber-600"></i>Asignar contraseña</h2>
+				<button type="button" onclick={cerrarAsignarPassword} class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100" aria-label="Cerrar"><i class="fas fa-times"></i></button>
+			</div>
+			<div class="px-5 py-4 space-y-3">
+				<p class="text-sm text-slate-600">Nueva contraseña para <b class="text-slate-800">{empleadoParaPass.nombre}</b>. Entrará con su correo y esta contraseña; después puede cambiarla con «¿Olvidaste tu contraseña?».</p>
+				<div>
+					<label for="asignar-pass" class="block text-sm font-semibold text-[#0f3b5e] mb-1">Nueva contraseña</label>
+					<div class="relative">
+						<input id="asignar-pass" type={passVisible ? 'text' : 'password'} bind:value={passNueva} autocomplete="new-password" minlength="6" required class="w-full h-10 pl-3 pr-10 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200" />
+						<button type="button" onclick={() => (passVisible = !passVisible)} class="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400" aria-label={passVisible ? 'Ocultar contraseña' : 'Mostrar contraseña'}><i class={`fas ${passVisible ? 'fa-eye-slash' : 'fa-eye'}`}></i></button>
+					</div>
+					<p class="mt-1 text-xs text-slate-400">Mínimo 6 caracteres.</p>
+				</div>
+				<div>
+					<label for="asignar-pass2" class="block text-sm font-semibold text-[#0f3b5e] mb-1">Confirmar contraseña</label>
+					<input id="asignar-pass2" type={passVisible ? 'text' : 'password'} bind:value={passConfirmar} autocomplete="new-password" required class="w-full h-10 px-3 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200" />
+				</div>
+				{#if passError}<p class="p-2 rounded-lg bg-rose-50 border border-rose-200 text-sm text-rose-700">{passError}</p>{/if}
+			</div>
+			<div class="flex justify-end gap-2 px-5 py-3 border-t border-slate-100">
+				<button type="button" onclick={cerrarAsignarPassword} class="px-4 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-600 hover:bg-slate-50">Cancelar</button>
+				<button type="submit" class="px-4 py-2 rounded-lg bg-[#0f3b5e] text-sm font-semibold text-white hover:bg-[#0c304d]">Continuar</button>
+			</div>
+		</form>
+	</div>
+{/if}
+
+<AdminConfirmModal
+	open={asignarPassConfirmOpen}
+	title="Confirmar nueva contraseña"
+	message={empleadoParaPass ? `Vas a cambiar la contraseña de acceso de "${empleadoParaPass.nombre}". Ingresa el correo y la contraseña de un administrador para continuar.` : ''}
+	confirmLabel="Asignar contraseña"
+	onConfirm={confirmarAsignarPassword}
+	onClose={cerrarAsignarPassword}
 />
 
 <AdminConfirmModal
