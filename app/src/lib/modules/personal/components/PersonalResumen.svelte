@@ -7,10 +7,11 @@
 	import {
 		TIPOS_DOCUMENTO,
 		SEXOS,
-		REGIMENES,
+		TODOS_REGIMENES as REGIMENES,
 		usaCategoria,
 		etiquetaCategoria,
 		PERIODICIDADES_PAGO,
+		periodicidadConDias,
 		etiqueta,
 		etiquetaMonto,
 		nombreCompleto,
@@ -109,7 +110,7 @@
 				filas: [
 					['Cargo vigente', p.cargo],
 					['Historial de cargos', historialCargos],
-					['Periodicidad de pago', etiqueta(PERIODICIDADES_PAGO, p.periodicidad_pago)],
+					['Periodicidad de pago', periodicidadConDias(p.periodicidad_pago, p.dias_laborables)],
 					[etiquetaMonto(p.periodicidad_pago), [soles(p.monto_pago), p.monto_pago_desde ? `desde ${fecha(p.monto_pago_desde)}` : null].filter(Boolean).join(' · ')]
 				]
 			},

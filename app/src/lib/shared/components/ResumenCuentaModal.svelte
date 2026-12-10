@@ -23,6 +23,11 @@
 		idTransaccion?: number | null;
 		/** Comprobante de la transacción de la cuota (ticket #106, columna "Comprobante" del Resumen de venta). */
 		comprobanteUrl?: string | null;
+		/** Tickets #134/#122 (CxP de planilla): trabajador de la cuota y su cargo. */
+		trabajador?: string | null;
+		cargo?: string | null;
+		/** Se puede marcar para el pago global (cuota pendiente de un trabajador, no la proyección). */
+		seleccionable?: boolean;
 	}
 </script>
 
@@ -58,7 +63,10 @@
 		etiquetaPlan = 'Acuerdo de pago',
 		mostrarHito = false,
 		esObra = false,
-		estiloVenta = false
+		estiloVenta = false,
+		pagoGlobal = false,
+		onPagarSeleccionados,
+		cuadrePlanilla = null
 	}: {
 		open: boolean;
 		titulo: string;
@@ -84,7 +92,43 @@
 		 * o muestra los datos sensibles, tarjetas de avance, columnas Fecha programada/Estado/Comprobante y la
 		 * fila TOTAL CONTRATADO. Cuentas por Cobrar/Pagar siguen con el diseño de siempre. */
 		estiloVenta?: boolean;
+		/** Tickets #134/#122: CxP de planilla — columnas Trabajador y Cargo, y checks para pagar varias cuotas juntas. */
+		pagoGlobal?: boolean;
+		onPagarSeleccionados?: (ids: number[]) => void;
+		/** Tickets #133/#134: CxP de planilla — cuánto vino del tareo, cuánto es proyección y su desglose por trabajador. */
+		cuadrePlanilla?: {
+			enviado: number;
+			nEnviado: number;
+			proyeccion: number;
+			detalle: { trabajador: string; cargo?: string | null; concepto: 'estimado' | 'saldo_tareo' | 'aprobado' | 'reserva'; dias: number | null; fecha: string; monto: number }[];
+		} | null;
 	} = $props();
+	const CONCEPTO_PROY: Record<string, string> = {
+		estimado: 'Estimado: días aún sin tareo',
+		saldo_tareo: 'Saldo del tareo por enviar',
+		aprobado: 'Tareo aprobado, falta enviarlo',
+		reserva: 'Reserva programada'
+	};
+
+	let seleccion = $state<Set<number>>(new Set());
+	$effect(() => {
+		// Al cerrar o cuando cambian las cuotas (ej. tras pagar), se limpia la selección.
+		void cuotas;
+		void open;
+		seleccion = new Set();
+	});
+	const seleccionables = $derived(cuotas.filter((c) => c.seleccionable));
+	const todasMarcadas = $derived(seleccionables.length > 0 && seleccionables.every((c) => seleccion.has(c.id)));
+	const sumaSeleccion = $derived(cuotas.filter((c) => seleccion.has(c.id)).reduce((t, c) => t + c.monto, 0));
+	function alternar(id: number) {
+		const s = new Set(seleccion);
+		if (s.has(id)) s.delete(id);
+		else s.add(id);
+		seleccion = s;
+	}
+	function marcarTodas(v: boolean) {
+		seleccion = v ? new Set(seleccionables.map((c) => c.id)) : new Set();
+	}
 
 	const cuotasOrdenadas = $derived([...cuotas].sort((a, b) => (a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : a.id - b.id)));
 	// Ticket #102: si el adelanto se pagó en varias armadas, todas se llaman "Adelanto (…armada)" y los abonos o
@@ -198,10 +242,12 @@
 					{:else}
 						<!-- Ticket #77: en celular la tabla se desliza de lado y cada columna conserva su ancho (sin partir el texto). -->
 						<div class="overflow-x-auto overscroll-x-contain rounded-lg border border-slate-200">
-							<table class={`w-full text-sm whitespace-nowrap ${mostrarHito ? 'min-w-[700px]' : 'min-w-[520px]'}`}>
+							<table class={`w-full text-sm whitespace-nowrap ${mostrarHito || pagoGlobal ? 'min-w-[700px]' : 'min-w-[520px]'}`}>
 								<thead>
 									<tr class="bg-slate-50 text-xs font-semibold text-slate-500 border-b border-slate-200">
-										<th class="text-left px-3 py-2">{etiquetaPlan}</th>
+										{#if pagoGlobal}<th class="px-3 py-2 w-8"><input type="checkbox" class="w-4 h-4 rounded border-slate-300 text-blue-600" checked={todasMarcadas} disabled={!seleccionables.length} onchange={(e) => marcarTodas((e.currentTarget as HTMLInputElement).checked)} aria-label="Seleccionar todos los pendientes" /></th>{/if}
+										<th class="text-left px-3 py-2">{pagoGlobal ? `Trabajador / ${etiquetaPlan}` : etiquetaPlan}</th>
+										{#if pagoGlobal}<th class="text-left px-3 py-2">Cargo</th>{/if}
 										{#if mostrarHito}<th class="text-left px-3 py-2 w-[200px] min-w-[200px]">Hito de cobro</th>{/if}
 										<th class="text-right px-3 py-2">Monto</th>
 										<th class="text-right px-3 py-2">Porcentaje</th>
@@ -211,8 +257,17 @@
 								</thead>
 								<tbody class="divide-y divide-slate-100">
 									{#each filas as cuota, i (cuota.id)}
-										<tr>
-											<td class="px-3 py-2 text-slate-700">{nombreDe.get(cuota.id) ?? ''}</td>
+										<tr class={seleccion.has(cuota.id) ? 'bg-blue-50/60' : ''}>
+											{#if pagoGlobal}<td class="px-3 py-2"><input type="checkbox" class="w-4 h-4 rounded border-slate-300 text-blue-600 disabled:opacity-30" checked={seleccion.has(cuota.id)} disabled={!cuota.seleccionable} onchange={() => alternar(cuota.id)} aria-label={`Seleccionar ${cuota.trabajador ?? nombreDe.get(cuota.id) ?? 'cuota'}`} /></td>{/if}
+											{#if pagoGlobal}
+												<td class="px-3 py-2">
+													<div class="font-medium text-slate-800">{cuota.trabajador || '—'}</div>
+													<div class="text-[11px] text-slate-400">{nombreDe.get(cuota.id) ?? ''}</div>
+												</td>
+												<td class="px-3 py-2 text-slate-600">{cuota.cargo || '—'}</td>
+											{:else}
+												<td class="px-3 py-2 text-slate-700">{nombreDe.get(cuota.id) ?? ''}</td>
+											{/if}
 											{#if mostrarHito}<td class="px-3 py-2 text-slate-600 w-[200px] min-w-[200px] max-w-[200px] whitespace-normal break-words">{cuota.concepto || '—'}</td>{/if}
 											<td class="px-3 py-2 text-right text-slate-700">{formatCurrency(cuota.monto)}</td>
 											<td class="px-3 py-2 text-right text-slate-500">{porcentaje(cuota.monto)}</td>
@@ -237,7 +292,9 @@
 								</tbody>
 								<tfoot>
 									<tr class="bg-emerald-50 font-semibold text-emerald-800 border-t border-emerald-100">
+										{#if pagoGlobal}<td class="px-3 py-2"></td>{/if}
 										<td class="px-3 py-2">{etiquetaTotal}</td>
+										{#if pagoGlobal}<td class="px-3 py-2">—</td>{/if}
 										{#if mostrarHito}<td class="px-3 py-2"></td>{/if}
 										<td class="px-3 py-2 text-right">{formatCurrency(montoTotal)}</td>
 										<td class="px-3 py-2 text-right">100%</td>
@@ -247,13 +304,46 @@
 								</tfoot>
 							</table>
 						</div>
+{#if pagoGlobal}<p class="mt-2 text-xs text-slate-400">Marca a los trabajadores que vas a pagar juntos y usa "Pagar seleccionados": se registra una sola transacción por la suma.</p>{/if}
+{#if cuadrePlanilla}
+	<div class="mt-4 rounded-xl border border-slate-200 overflow-hidden">
+		<h4 class="px-4 py-2 text-sm font-semibold text-[#0f3b5e] bg-slate-50 border-b border-slate-200">Cómo se compone el monto de esta planilla</h4>
+		<div class="grid grid-cols-1 sm:grid-cols-3 gap-2 p-3 text-sm">
+			<div class="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2"><span class="block text-xs text-emerald-700">Enviado desde el tareo ({cuadrePlanilla.nEnviado} cuota{cuadrePlanilla.nEnviado === 1 ? '' : 's'})</span><b class="text-emerald-800 tabular-nums">{formatCurrency(cuadrePlanilla.enviado)}</b></div>
+			<div class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2"><span class="block text-xs text-amber-700">+ Proyección (aún no enviado)</span><b class="text-amber-800 tabular-nums">{formatCurrency(cuadrePlanilla.proyeccion)}</b></div>
+			<div class="rounded-lg border border-slate-200 bg-white px-3 py-2"><span class="block text-xs text-slate-500">= Monto total de la CxP</span><b class="text-[#0f3b5e] tabular-nums">{formatCurrency(cuadrePlanilla.enviado + cuadrePlanilla.proyeccion)}</b></div>
+		</div>
+		{#if cuadrePlanilla.proyeccion > 0}
+			{#if cuadrePlanilla.detalle.length}
+				<div class="overflow-x-auto">
+					<table class="w-full text-xs min-w-[600px]">
+						<thead class="bg-slate-50 text-slate-500"><tr><th class="px-3 py-1.5 text-left">Trabajador</th><th class="px-3 py-1.5 text-left">Cargo</th><th class="px-3 py-1.5 text-left">Detalle de la proyección</th><th class="px-3 py-1.5 text-right">Días</th><th class="px-3 py-1.5 text-center">Fecha</th><th class="px-3 py-1.5 text-right">Monto</th></tr></thead>
+						<tbody class="divide-y divide-slate-100">
+							{#each cuadrePlanilla.detalle as d, i (i)}
+								<tr><td class="px-3 py-1.5 text-slate-700">{d.trabajador}</td><td class="px-3 py-1.5 text-slate-600">{d.cargo || '—'}</td><td class="px-3 py-1.5 text-slate-500">{CONCEPTO_PROY[d.concepto] ?? d.concepto}</td><td class="px-3 py-1.5 text-right tabular-nums">{d.dias ?? '—'}</td><td class="px-3 py-1.5 text-center">{new Date(`${d.fecha}T12:00:00`).toLocaleDateString('es-PE')}</td><td class="px-3 py-1.5 text-right tabular-nums font-semibold">{formatCurrency(d.monto)}</td></tr>
+							{/each}
+						</tbody>
+						<tfoot><tr class="bg-amber-50 font-semibold"><td class="px-3 py-1.5" colspan="5">Total proyección</td><td class="px-3 py-1.5 text-right tabular-nums">{formatCurrency(cuadrePlanilla.detalle.reduce((t, d) => t + d.monto, 0))}</td></tr></tfoot>
+					</table>
+				</div>
+				<p class="px-3 py-2 text-[11px] text-slate-400">La proyección es una estimación para separar fondos: no se paga. Cuando el jefe aprueba y se envía el tareo de cada trabajador, su parte sale de la proyección y aparece arriba como cuota con su nombre.</p>
+			{:else}
+				<p class="px-3 py-2 text-xs text-slate-400">Proyección calculada antes de esta versión: su detalle por trabajador aparece en cuanto se vuelva a calcular (al enviar, aprobar o reservar tareo de este periodo).</p>
+			{/if}
+		{/if}
+	</div>
+{/if}
 {#if !soloLectura}<p class="mt-2 text-xs text-slate-400">Solo la cuota pendiente más próxima está habilitada: toca su estado para editarla o registrar su {textoPagado === 'Cobrado' ? 'cobro' : 'pago'}. Las siguientes se habilitan en orden.</p>{/if}
 					{/if}
 				</div>
 			</div>
 			{/if}
 
-			<div class="sticky bottom-0 flex justify-end bg-white px-6 py-4 border-t border-slate-200">
+			<div class="sticky bottom-0 flex flex-wrap items-center justify-end gap-3 bg-white px-6 py-4 border-t border-slate-200">
+				{#if pagoGlobal && !estiloVenta}
+					<span class="mr-auto text-sm font-semibold text-slate-700">{seleccion.size} seleccionado{seleccion.size === 1 ? '' : 's'} · {formatCurrency(sumaSeleccion)}</span>
+					<button type="button" onclick={() => onPagarSeleccionados?.([...seleccion])} disabled={!seleccion.size} class="px-4 py-2 text-sm font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40">Pagar seleccionados</button>
+				{/if}
 				<button type="button" onclick={onClose} class={`px-4 py-2 text-sm font-medium rounded-lg border ${estiloVenta ? 'border-orange-400 text-orange-600 hover:bg-orange-50' : 'border-slate-300 text-slate-600 hover:bg-slate-50'}`}>Cerrar</button>
 			</div>
 		</div>
@@ -273,14 +363,16 @@
 			{/each}
 		</div>
 
-		<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-			<div class="rounded-xl border border-slate-200 p-3 flex items-center gap-3">
+		<!-- Ticket #129 (rechazado 24/11/2026, "todo descuadrado"): dentro del modal, 4 tarjetas por fila dejaban los montos
+		     fuera del recuadro; van de 2 en 2 y el monto se achica si no cabe. -->
+		<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+			<div class="rounded-xl border border-slate-200 p-3 flex items-center gap-3 min-w-0">
 				<div class="w-11 h-11 rounded-full bg-violet-100 text-violet-600 flex items-center justify-center shrink-0"><FileText size={20} /></div>
-				<div class="min-w-0"><p class="text-xs text-slate-500">Monto contratado</p><p class="text-[clamp(1rem,1.6vw,1.25rem)] font-bold text-[#0f3b5e] whitespace-nowrap tabular-nums">{formatCurrency(montoTotal)}</p></div>
+				<div class="min-w-0"><p class="text-xs text-slate-500">Monto contratado</p><p class="text-lg font-bold text-[#0f3b5e] tabular-nums break-words">{#if !visible}<span class="tracking-widest">{OCULTO}</span>{:else}{formatCurrency(montoTotal)}{/if}</p></div>
 			</div>
-			<div class="rounded-xl border border-slate-200 p-3 flex items-center gap-3">
+			<div class="rounded-xl border border-slate-200 p-3 flex items-center gap-3 min-w-0">
 				<div class="w-11 h-11 rounded-full bg-orange-100 text-orange-600 flex items-center justify-center shrink-0"><Coins size={20} /></div>
-				<div class="min-w-0"><p class="text-xs text-slate-500">Próximo a cobrar</p><p class="text-[clamp(1rem,1.6vw,1.25rem)] font-bold text-[#0f3b5e] whitespace-nowrap tabular-nums">{#if !visible}<span class="tracking-widest">{OCULTO}</span>{:else}{kpi.proxima ? formatCurrency(kpi.proxima.monto) : '—'}{/if}</p></div>
+				<div class="min-w-0"><p class="text-xs text-slate-500">Próximo a cobrar</p><p class="text-lg font-bold text-[#0f3b5e] tabular-nums break-words">{#if !visible}<span class="tracking-widest">{OCULTO}</span>{:else}{kpi.proxima ? formatCurrency(kpi.proxima.monto) : '—'}{/if}</p></div>
 			</div>
 			{#each [{ t: 'Avance de cobranza programada', p: kpi.pctProgramado, a: 'Monto programado', av: kpi.programado, b: 'Saldo por programar', bv: kpi.porProgramar, barra: 'bg-blue-600', punto: 'bg-blue-600' }, { t: 'Avance de cobranza efectiva', p: kpi.pctCobrado, a: 'Total cobrado', av: kpi.cobrado, b: 'Saldo por cobrar', bv: kpi.porCobrar, barra: 'bg-emerald-500', punto: 'bg-emerald-500' }] as k (k.t)}
 				<div class="rounded-xl border border-slate-200 p-3">
@@ -290,8 +382,8 @@
 						<span class="text-xs font-bold text-[#0f3b5e] whitespace-nowrap">{visible ? `${k.p.toFixed(2)}%` : '••••'}</span>
 					</div>
 					<div class="mt-1 grid grid-cols-2 gap-2 text-[11px] text-slate-500">
-						<div>{k.a}<p class="text-sm font-bold text-[#0f3b5e] whitespace-nowrap">{visible ? formatCurrency(k.av) : OCULTO}</p></div>
-						<div>{k.b}<p class="text-sm font-bold text-[#0f3b5e] whitespace-nowrap">{visible ? formatCurrency(k.bv) : OCULTO}</p></div>
+						<div>{k.a}<p class="text-sm font-bold text-[#0f3b5e] tabular-nums break-words">{visible ? formatCurrency(k.av) : OCULTO}</p></div>
+						<div>{k.b}<p class="text-sm font-bold text-[#0f3b5e] tabular-nums break-words">{visible ? formatCurrency(k.bv) : OCULTO}</p></div>
 					</div>
 				</div>
 			{/each}

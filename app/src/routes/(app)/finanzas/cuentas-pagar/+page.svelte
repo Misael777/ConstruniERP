@@ -26,8 +26,17 @@
 		confirmarPagoPagado,
 		getMontoFiltrado,
 		getPrestamistaDeCuentaPagar,
-		getPrestamistasDeCuentasPagar
+		getPrestamistasDeCuentasPagar,
+		esCuentaPlanilla,
+		getTrabajadoresDeCuotasPlanilla,
+		getDetalleProyeccionPlanilla,
+		type DetalleProyeccion,
+		confirmarPagosGlobal,
+		transaccionSugeridaPagoGlobal,
+		subtituloPlanilla,
+		iconoCuentaPagar
 	} from '$lib/modules/cuentas-pagar/services/cuentasPagar.service';
+	import IconoCuenta from '$lib/components/ui/IconoCuenta.svelte';
 	import type { ServiceResult } from '$lib/modules/cuentas-pagar/services/cuentasPagar.service';
 	import {
 		getCentroCostoOptions,
@@ -173,6 +182,8 @@
 	// un admin puede activar "Ver eliminados" (mismo patrón que el resto de los módulos, ver skill
 	// dar-de-baja-pattern).
 	let verEliminados = $state(false);
+	// Ticket #134: las planillas que solo son estimación (sin tareo aprobado) se ocultan por defecto.
+	let verProyecciones = $state(false);
 	function toggleVerEliminados() {
 		verEliminados = !verEliminados;
 		fetchList();
@@ -235,6 +246,7 @@
 				sortDir,
 				columnFilters,
 				soloEliminados: verEliminados,
+				verProyecciones,
 				idsCentroCosto: filtroTipo?.ids,
 				incluirSinCentroCosto: filtroTipo?.incluirSinCentroCosto
 			});
@@ -727,11 +739,67 @@
 	 * un préstamo. */
 	let prestamistaResumen = $state<string | null>(null);
 
+	// Tickets #134/#122: en una CxP de planilla (tareo) cada cuota muestra su trabajador y cargo, y se pueden
+	// seleccionar varias para pagarlas juntas con una sola transacción (pago global).
+	let planillaResumen = $state<Map<number, { trabajador: string; cargo: string | null }> | null>(null);
+	// Tickets #133/#134: desglose de la "Proyección de planilla" por trabajador, para que el total cuadre.
+	let detalleProyeccion = $state<DetalleProyeccion[]>([]);
+	const cargoUnicoProyeccion = $derived.by(() => {
+		const personas = new Set(detalleProyeccion.map((d) => d.trabajador));
+		return personas.size === 1 ? (detalleProyeccion[0]?.cargo ?? null) : null;
+	});
+	const cuadrePlanilla = $derived.by(() => {
+		if (!planillaResumen) return null;
+		const vivas = cuotasAMostrar.filter((q) => q.estado_pago !== 'cancelado' && q.id_pago !== -1);
+		const proy = vivas.filter((q) => q.referencia === 'Proyección de planilla');
+		const tareo = vivas.filter((q) => q.referencia !== 'Proyección de planilla');
+		return {
+			enviado: tareo.reduce((t, q) => t + Number(q.monto), 0),
+			nEnviado: tareo.length,
+			proyeccion: proy.reduce((t, q) => t + Number(q.monto), 0),
+			detalle: detalleProyeccion
+		};
+	});
+
 	async function openResumen(item: CuentaPagar) {
 		selectedId = item.id_cuenta_pagar;
-		const [, prestamista] = await Promise.all([fetchSelectedPagos(), getPrestamistaDeCuentaPagar(supabase, item).catch(() => null)]);
+		const [, prestamista, esPlanilla] = await Promise.all([
+			fetchSelectedPagos(),
+			getPrestamistaDeCuentaPagar(supabase, item).catch(() => null),
+			esCuentaPlanilla(supabase, item.id_cuenta_pagar).catch(() => false)
+		]);
 		prestamistaResumen = prestamista;
+		[planillaResumen, detalleProyeccion] = esPlanilla
+			? await Promise.all([
+					getTrabajadoresDeCuotasPlanilla(supabase, item.id_cuenta_pagar).catch(() => new Map()),
+					getDetalleProyeccionPlanilla(supabase, item.id_cuenta_pagar).catch(() => [])
+				])
+			: [null, []];
 		resumenOpen = true;
+	}
+
+	// Pago global: abre "Confirmar Pago" con una transacción por la suma de las cuotas elegidas.
+	let pagoGlobalIds = $state<number[] | null>(null);
+	async function pagarSeleccionados(ids: number[]) {
+		if (!selectedId || !ids.length) return;
+		const cuotas = cuotasAMostrar.filter((q) => ids.includes(q.id_pago));
+		const suma = cuotas.reduce((t, q) => t + Number(q.monto), 0);
+		const hoy = new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 10);
+		const payload = await transaccionSugeridaPagoGlobal(supabase, selectedId, suma, hoy, cuotas.length).catch(() => null);
+		if (!payload) {
+			toast.error('No se pudo preparar la transacción: la cuenta no tiene Centro de Costo asignado.');
+			return;
+		}
+		transaccionPrefill = payload;
+		pagoGlobalIds = ids;
+		confirmandoPagoId = null;
+		transaccionModalOpen = true;
+	}
+	async function confirmarTransaccionPagoGlobal(payload: Record<string, unknown>, idempotencyKey: string) {
+		const { data: userData } = await supabase.auth.getUser();
+		const result = await confirmarPagosGlobal(supabase, selectedId as number, pagoGlobalIds ?? [], payload, userData?.user?.email ?? null, permisosState.userName || null, idempotencyKey);
+		if (result.success) await Promise.all([fetchList(), fetchSelectedPagos(), fetchMontoFiltrado(), fetchKpis()]);
+		return result;
 	}
 
 	function etiquetaCampo(key: string, value: unknown): string {
@@ -778,7 +846,16 @@
 			const bloqueado = q.id_pago !== -1 && !!q.transaccion?.aprobado && !isAdmin();
 			const estado: CuotaResumen['estado'] =
 				q.estado_pago === 'pagado' ? 'pagado' : q.estado_pago === 'cancelado' ? 'anulado' : esCuotaVencida(q) ? 'vencido' : 'pendiente';
-			return { id: q.id_pago, monto: q.monto, fecha: q.fecha_pago, estado, editable: q.estado_pago === 'programado' && !bloqueado && q.id_pago === cuotaMasProxima?.id_pago };
+			const t = planillaResumen?.get(q.id_pago);
+			return {
+				id: q.id_pago, monto: q.monto, fecha: q.fecha_pago, estado,
+				editable: q.estado_pago === 'programado' && !bloqueado && q.id_pago === cuotaMasProxima?.id_pago,
+				trabajador: planillaResumen ? (t?.trabajador ?? q.referencia ?? null) : undefined,
+				// Ticket #134: la "Proyección de planilla" de UNA persona (Consultoría, Corporativo) muestra su cargo.
+				cargo: t?.cargo ?? (q.referencia === 'Proyección de planilla' ? cargoUnicoProyeccion : null),
+				// La "Proyección de planilla" es una estimación: no se paga.
+				seleccionable: !!planillaResumen && q.estado_pago === 'programado' && q.id_pago !== -1 && q.referencia !== 'Proyección de planilla' && !bloqueado
+			};
 		})
 	);
 
@@ -901,6 +978,7 @@
 		transaccionModalOpen = false;
 		transaccionPrefill = null;
 		confirmandoPagoId = null;
+		pagoGlobalIds = null;
 	}
 
 	// Campos que llegan ya resueltos con datos reales del pago (ver construirPayloadTransaccionPorPago
@@ -910,7 +988,7 @@
 	// (son datos de CÓMO se paga esta cuota, no de la cuenta — ej. la cuota de un préstamo).
 	const CAMPOS_EDITABLES_CONFIRMAR_PAGO = new Set(['forma_pago', 'medio_pago']);
 	const lockedFieldsConfirmarPago = $derived.by(() => {
-		if (!confirmandoPagoId || !transaccionPrefill) return [];
+		if ((!confirmandoPagoId && !pagoGlobalIds) || !transaccionPrefill) return [];
 		return Object.keys(transaccionPrefill).filter((key) => {
 			const value = transaccionPrefill![key];
 			return value !== null && value !== undefined && value !== '' && !CAMPOS_EDITABLES_CONFIRMAR_PAGO.has(key);
@@ -991,6 +1069,9 @@
 				</button>
 			{/if}
 			{#if !verEliminados}
+				<button type="button" onclick={() => { verProyecciones = !verProyecciones; fetchList(); }} aria-pressed={verProyecciones} title="Planillas estimadas que aún no tienen tareo aprobado, enviado ni reservado" class={`hidden md:flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${verProyecciones ? 'bg-amber-500 text-white hover:bg-amber-600' : 'border border-slate-300 text-slate-600 hover:bg-slate-50'}`}>
+					<i class={`fas ${verProyecciones ? 'fa-eye' : 'fa-eye-slash'}`}></i> {verProyecciones ? 'Ocultar proyecciones de planilla' : 'Ver proyecciones de planilla'}
+				</button>
 				<button type="button" onclick={() => goto('/finanzas/cuentas-pagar/panoramas')} class="hidden md:flex items-center gap-2 px-4 py-2 rounded-lg border border-[#0f3b5e] text-[#0f3b5e] text-sm font-medium hover:bg-slate-50">
 					<LayoutGrid size={16} /> Ver Panoramas de Pago
 				</button>
@@ -1108,13 +1189,11 @@
 						onclick={() => selectRow(item)}
 					>
 						<div class="flex items-center gap-3 min-w-0">
-							<div class={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${estadoIconClass[item.estado] ?? 'bg-slate-100 text-slate-500'}`}>
-								<FileText size={18} />
-							</div>
+							<IconoCuenta {...iconoCuentaPagar(item, esPrestamoCuenta(item))} alt={nombreContraparte(item)} />
 							<div class="min-w-0">
 								<p class="text-[13px] font-semibold text-slate-800 leading-snug [overflow-wrap:break-word]" title={nombreContraparte(item)}>{#each tramosNombre(nombreContraparte(item)) as tramo}{tramo}<wbr />{/each}</p>
 								<p class="text-[11px] text-slate-400 mt-0.5 [overflow-wrap:break-word]">
-									{#if esPrestamoCuenta(item)}Prestamista{:else}{item.proveedor?.vendedor ?? ''}{/if}
+									{#if esPrestamoCuenta(item)}Prestamista{:else if subtituloPlanilla(item.planilla)}<span class="text-slate-500">{subtituloPlanilla(item.planilla)?.quien}</span><br />{subtituloPlanilla(item.planilla)?.periodo}{:else}{item.proveedor?.vendedor ?? ''}{/if}
 								</p>
 							</div>
 						</div>
@@ -1184,9 +1263,7 @@
 				>
 					<div class="flex items-start justify-between gap-3 mb-2">
 						<div class="flex items-center gap-3 min-w-0">
-							<div class={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${estadoIconClass[item.estado] ?? 'bg-slate-100 text-slate-500'}`}>
-								<FileText size={18} />
-							</div>
+							<IconoCuenta {...iconoCuentaPagar(item, esPrestamoCuenta(item))} alt={nombreContraparte(item)} />
 							<div class="min-w-0">
 								<p class="text-[13px] font-semibold text-slate-800 leading-snug [overflow-wrap:break-word]" title={nombreContraparte(item)}>{#each tramosNombre(nombreContraparte(item)) as tramo}{tramo}<wbr />{/each}</p>
 								<p class="text-[11px] text-slate-400 mt-0.5 truncate">{#if esPrestamoCuenta(item)}Prestamista · {/if}{centroCostoLabel(item)} · {item.num_documento || '—'}</p>
@@ -1212,7 +1289,7 @@
 					<div class="flex items-center justify-between text-xs text-slate-500 mb-3">
 						<span class="truncate">
 							Vencimiento: {formatDate(item.fecha_pago_programada || item.fecha_vencimiento)}
-							{#if item.proveedor?.vendedor}· {item.proveedor.vendedor}{/if}
+							{#if subtituloPlanilla(item.planilla)}· {subtituloPlanilla(item.planilla)?.quien}{:else if item.proveedor?.vendedor}· {item.proveedor.vendedor}{/if}
 						</span>
 						{#if retraso !== null}
 							<span class="font-bold text-red-600">Vencido hace {retraso} día{retraso === 1 ? '' : 's'}</span>
@@ -1281,6 +1358,9 @@
 	montoTotal={Number(selectedCuenta?.monto_comprometido ?? 0)}
 	onClose={() => (resumenOpen = false)}
 	onEditarCuota={editarCuotaDesdeResumen}
+	pagoGlobal={!!planillaResumen}
+	onPagarSeleccionados={pagarSeleccionados}
+	cuadrePlanilla={cuadrePlanilla}
 />
 <PagoModal
 	open={pagoModalOpen}
@@ -1298,9 +1378,9 @@
 	dynamicOptions={transaccionDynamicOptions}
 	onClose={closeTransaccionModal}
 	onSaved={closeTransaccionModal}
-	onConfirm={confirmandoPagoId ? confirmarTransaccionPago : null}
-	confirmTitle={confirmandoPagoId ? 'Confirmar Pago — Transacción de Respaldo' : null}
-	confirmButtonLabel={confirmandoPagoId ? 'Confirmar Pago' : null}
+	onConfirm={pagoGlobalIds ? confirmarTransaccionPagoGlobal : confirmandoPagoId ? confirmarTransaccionPago : null}
+	confirmTitle={pagoGlobalIds ? `Pago global — ${pagoGlobalIds.length} trabajador${pagoGlobalIds.length === 1 ? '' : 'es'}` : confirmandoPagoId ? 'Confirmar Pago — Transacción de Respaldo' : null}
+	confirmButtonLabel={pagoGlobalIds ? 'Confirmar pago global' : confirmandoPagoId ? 'Confirmar Pago' : null}
 	lockedFields={lockedFieldsConfirmarPago}
 />
 

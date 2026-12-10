@@ -23,6 +23,7 @@
 			id: 'comercial', name: 'Comercial', icon: 'fas fa-shopping-cart', colorClass: 'text-emerald-600 bg-emerald-50 border-emerald-100',
 			submodules: [
 				{ key: 'ver_comercial', label: 'General Comercial' },
+				{ key: 'ver_comercial_preventa', label: 'Pre-Venta' },
 				{ key: 'ver_comercial_ventas', label: 'Ventas' },
 				{ key: 'ver_comercial_clientes', label: 'Clientes' }
 			]
@@ -33,7 +34,11 @@
 				{ key: 'ver_proyectos', label: 'General Proyectos' },
 				{ key: 'ver_proyectos_dashboard', label: 'Dashboard Proyectos' },
 				{ key: 'ver_proyectos_gestion', label: 'Gestión de Proyectos' },
-				{ key: 'ver_proyectos_partidas', label: 'Partidas y Plantillas' }
+				{ key: 'ver_proyectos_partidas', label: 'Partidas y Plantillas' },
+				{ key: 'ver_proyectos_consultoria', label: 'Consultoría' },
+				{ key: 'ver_proyectos_obra', label: 'Obra' },
+				{ key: 'ver_proyectos_catalogo', label: 'Catálogo' },
+				{ key: 'ver_proyectos_reuniones', label: 'Reuniones, acuerdos y mejoras' }
 			]
 		},
 		{
@@ -51,7 +56,26 @@
 		},
 		{
 			id: 'recursos_humanos', name: 'Recursos Humanos', icon: 'fas fa-users', colorClass: 'text-pink-600 bg-pink-50 border-pink-100',
-			submodules: [{ key: 'ver_empleados', label: 'Empleados' }]
+			submodules: [
+				{ key: 'ver_empleados', label: 'Empleados' },
+				// Ticket #143: los permisos de Personal y Asistencia existían pero no estaban en la matriz.
+				{ key: 'ver_rrhh', label: 'General Personal y Asistencia' },
+				{ key: 'ver_rrhh_personal', label: 'Personal (fichas de trabajadores)' },
+				{ key: 'ver_rrhh_asistencia', label: 'Asistencia y tareo' },
+				{ key: 'aprobar_tareo', label: 'Corregir y enviar el tareo a Cuentas por Pagar' },
+				{ key: 'ver_rrhh_huelleros', label: 'Huelleros' },
+				{ key: 'ver_rrhh_horarios', label: 'Horarios' }
+			]
+		},
+		{
+			// Ticket #143 (26/11/2026): quién recibe las Alertas de tareas (ícono ⚠) de cada área. Las que están a cargo de
+			// cada persona ("Mis tareas") le llegan siempre.
+			id: 'alertas', name: 'Alertas de tareas', icon: 'fas fa-triangle-exclamation', colorClass: 'text-rose-600 bg-rose-50 border-rose-100',
+			submodules: [
+				{ key: 'ver_alertas_rrhh', label: 'Alertas de Recursos Humanos' },
+				{ key: 'ver_alertas_proyectos', label: 'Alertas de Proyectos' },
+				{ key: 'ver_alertas_finanzas', label: 'Alertas de Finanzas' }
+			]
 		},
 		{
 			id: 'configuracion', name: 'Configuración', icon: 'fas fa-cog', colorClass: 'text-slate-600 bg-slate-50 border-slate-200',
@@ -62,6 +86,16 @@
 				{ key: 'ver_iam_auditoria', label: 'Auditoría (sesiones, acciones y errores)' },
 				// Ticket #98: ver y restaurar registros dados de baja (eliminar permanente sigue pidiendo contraseña de admin).
 				{ key: 'ver_eliminados', label: 'Ver eliminados (registros dados de baja)' }
+			]
+		},
+		{
+			// Ticket #131: quién aprueba las solicitudes de la campana, por categoría (el administrador aprueba todas).
+			id: 'aprobaciones', name: 'Aprobaciones', icon: 'fas fa-check-double', colorClass: 'text-amber-600 bg-amber-50 border-amber-100',
+			submodules: [
+				{ key: 'aprobar_solicitudes_finanzas', label: 'Aprobar solicitudes de Finanzas' },
+				{ key: 'aprobar_solicitudes_ventas', label: 'Aprobar solicitudes de Ventas' },
+				{ key: 'aprobar_solicitudes_proyectos', label: 'Aprobar solicitudes de Proyectos' },
+				{ key: 'aprobar_solicitudes_comercial', label: 'Aprobar solicitudes de Comercial' }
 			]
 		},
 		{

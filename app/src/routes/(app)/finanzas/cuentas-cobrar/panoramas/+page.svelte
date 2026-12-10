@@ -1,10 +1,12 @@
 <script lang="ts">
 	import SelectConSaldo from '$lib/shared/components/SelectConSaldo.svelte';
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, untrack } from 'svelte';
 	import { clientesState, suscribirClientes, opcionesClientes } from '$lib/stores/clientes.svelte';
 	import { goto } from '$app/navigation';
 	import { dndzone } from 'svelte-dnd-action';
 	import { supabase } from '$lib/supabaseClient';
+	import IconoCuenta from '$lib/components/ui/IconoCuenta.svelte';
+	import { getIconosCentrosCosto, type IconoCentro } from '$lib/shared/iconoCentroCosto';
 	import { toast } from '$lib/stores/toast';
 	import { formatCurrency, type FieldOption } from '$lib/shared/fieldConfig';
 	import { Briefcase, HardHat, Building2, Ellipsis, ArrowLeft, GripVertical, MoreVertical, Loader2, Download, Plus, Info, Lightbulb, DollarSign, TrendingUp, CreditCard, Wallet, Target, Clock, AlertTriangle, Users, LayoutGrid, CalendarDays, Layers, Search, X, ChevronDown, ChevronUp } from '@lucide/svelte';
@@ -103,6 +105,15 @@
 	let loadError = $state('');
 
 	let bandeja = $state<IngresoPendienteItem[]>([]);
+	// Ticket #150: ícono/imagen del proyecto de cada tarjeta (mismo criterio que Cuentas por Cobrar). Se piden solo los que faltan.
+	let iconos = $state<Map<number, IconoCentro>>(new Map());
+	$effect(() => {
+		const ids = [...bandeja, ...panorama1, ...panorama2].map((i) => Number(i.idCentroCosto)).filter((id) => id && !untrack(() => iconos.has(id)));
+		if (!ids.length) return;
+		getIconosCentrosCosto(supabase, ids)
+			.then((m) => (iconos = new Map([...untrack(() => iconos), ...m])))
+			.catch(() => {});
+	});
 	let panorama1 = $state<IngresoPendienteItem[]>([]);
 	let panorama2 = $state<IngresoPendienteItem[]>([]);
 	/** Panorama 0 ("Panorama Actual") — TODAS las cuentas de la cartera, sin filtrar por
@@ -863,6 +874,7 @@
 									<GripVertical size={14} />
 								{/if}
 							</button>
+							<IconoCuenta {...(iconos.get(Number(item.idCentroCosto)) ?? { tipo: 'otro', imagen: null })} alt={item.proyectoNombre ?? ''} />
 							<div class="flex-1 min-w-0">
 								<!-- A pedido del cliente (19/11/2026): en negrita el PROYECTO (nombre completo al pasar el mouse); el título
 								     ("Forma de cobranza definida al crear la venta — …") queda abajo, en chico. -->
@@ -968,6 +980,7 @@
 									>
 										<MoreVertical size={14} />
 									</button>
+									<IconoCuenta {...(iconos.get(Number(item.idCentroCosto)) ?? { tipo: 'otro', imagen: null })} alt={item.proyectoNombre ?? ''} />
 									<div class="flex-1 min-w-0">
 										<!-- A pedido del cliente (19/11/2026): en negrita el PROYECTO (nombre completo al pasar el mouse); el título
 										     ("Forma de cobranza definida al crear la venta — …") queda abajo, en chico. -->

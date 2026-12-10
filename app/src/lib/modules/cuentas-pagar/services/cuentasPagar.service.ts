@@ -80,7 +80,7 @@ export interface CuentaPagar {
 	/** `vendedor` = "Producto y Servicio" del proveedor (mismo campo que ya usa getProveedorOptions más
 	 * abajo) — solo viene poblado en las consultas que lo piden explícitamente en el embed. `ruc` (8
 	 * dígitos ≈ DNI, 11 ≈ RUC — no hay columna DNI separada) solo viene poblado en getResumenPagosDashboard. */
-	proveedor?: { razon_social: string; ruc?: string | null; vendedor?: string | null } | null;
+	proveedor?: { razon_social: string; ruc?: string | null; vendedor?: string | null; logo_url?: string | null } | null;
 	/** Centro de costo vinculado (embed) — para la columna "Centro de Costo" del listado (ver
 	 * centroCostoLabel en +page.svelte, mismo criterio que resolveEntidadVinculada en
 	 * centroCostos.service.ts: si está vinculado a un proyecto, `nombre` guarda el id_proyecto crudo —
@@ -88,6 +88,62 @@ export interface CuentaPagar {
 	 * confiar en `nombre` tal cual). Solo viene poblado en las consultas que lo piden explícitamente en
 	 * el embed. null si la cuenta no tiene centro de costo asignado. */
 	centro_costo?: { codigo: string; nombre: string; tipo: string; id_proyecto: number | null; proyecto: ProyectoCodigoFields | null } | null;
+	/** Planilla (tareo) a la que pertenece esta CxP, si es una — solo en el listado. Con `personal` si es la planilla de
+	 * un trabajador (Consultoría y Corporativo). */
+	planilla?: PlanillaDeCuenta[] | null;
+	/** Solo en el listado: imagen del proyecto del centro de costo (para el ícono de la planilla de obra). */
+	cc_imagen?: { tipo?: string | null; proyecto?: { imagen_url?: string | null } | null } | null;
+}
+
+export interface PlanillaDeCuenta {
+	grupo: string;
+	inicio: string;
+	fin: string;
+	personal?: { nombres?: string | null; apellidos?: string | null; nombre?: string | null; pin?: string | number | null; foto_url?: string | null } | null;
+}
+
+const ddmm = (f: string) => `${f.slice(8, 10)}/${f.slice(5, 7)}`;
+const ddmmaaaa = (f: string) => `${ddmm(f)}/${f.slice(0, 4)}`;
+const primeraPlanilla = (planilla: PlanillaDeCuenta[] | PlanillaDeCuenta | null | undefined) =>
+	(Array.isArray(planilla) ? planilla[0] : planilla) ?? null;
+/**
+ * 27/11/2026: subtítulo de una CxP de planilla en el listado, en dos líneas: el trabajador (planilla de una persona)
+ * o "Personal de obra", y el periodo; en vez del genérico del proveedor. null si no es planilla. Pura.
+ */
+export function subtituloPlanilla(planilla: PlanillaDeCuenta[] | PlanillaDeCuenta | null | undefined): { quien: string; periodo: string } | null {
+	const pl = primeraPlanilla(planilla);
+	if (!pl) return null;
+	const p = pl.personal;
+	const nombre = p ? [p.apellidos, p.nombres].filter(Boolean).join(', ') || p.nombre || (p.pin != null ? `Código ${p.pin}` : '') : '';
+	return { quien: nombre || 'Personal de obra', periodo: `${ddmm(pl.inicio)}–${ddmmaaaa(pl.fin)} (tareo)` };
+}
+
+/**
+ * 27/11/2026 (pedido de Romina): ícono de la fila en Cuentas por Pagar: planilla de una persona (su foto), planilla
+ * de obra o consultoría (imagen del proyecto), préstamo, o proveedor (su logo). Pura.
+ */
+export function iconoCuentaPagar(
+	item: Pick<CuentaPagar, 'planilla' | 'proveedor' | 'cc_imagen'>,
+	esPrestamo = false
+): { tipo: 'obra' | 'consultoria' | 'persona' | 'proveedor' | 'prestamo'; imagen: string | null } {
+	if (esPrestamo) return { tipo: 'prestamo', imagen: null };
+	const pl = primeraPlanilla(item.planilla);
+	if (pl?.personal) return { tipo: 'persona', imagen: pl.personal.foto_url || null };
+	if (pl) return { tipo: item.cc_imagen?.tipo === 'consultoria' ? 'consultoria' : 'obra', imagen: item.cc_imagen?.proyecto?.imagen_url || null };
+	return { tipo: 'proveedor', imagen: item.proveedor?.logo_url || null };
+}
+
+/** Ticket #150: íconos de varias cuentas por pagar (para Panoramas de pago), con el mismo criterio que el listado. */
+export async function getIconosCuentasPagar(client: SupabaseClient, ids: number[]): Promise<Map<number, ReturnType<typeof iconoCuentaPagar>>> {
+	const res = new Map<number, ReturnType<typeof iconoCuentaPagar>>();
+	const unicos = [...new Set(ids.filter(Boolean))];
+	if (!unicos.length) return res;
+	const { data } = await client
+		.from(TABLE_NAME)
+		.select('id_cuenta_pagar, proveedor(*), cc_imagen:id_centro_costo(tipo, proyecto:id_proyecto(*)), planilla(grupo, inicio, fin, personal:personal!planilla_id_personal_fkey(nombres, apellidos, nombre, pin, foto_url))')
+		.in('id_cuenta_pagar', unicos);
+	for (const row of (data ?? []) as any[]) res.set(row.id_cuenta_pagar, iconoCuentaPagar(row));
+	return res;
 }
 
 export interface Pago {
@@ -127,6 +183,9 @@ export interface ListParams {
 	 * pendiente/vencido/pagado) dejan de listarse por defecto. true trae solo las dadas de baja, para
 	 * la sección "Eliminados" (solo-admin). */
 	soloEliminados?: boolean;
+	/** Ticket #134: las CxP de planilla que solo son estimación (cuentas_pagar.solo_proyeccion: sin tareo aprobado,
+	 * enviado ni reservado) se ocultan salvo con true. */
+	verProyecciones?: boolean;
 	/** Filtro de los botones "Consultoria"/"Obra"/"Corporativo"/"Otros" del listado, resuelto client-side
 	 * (ver centroCostoTipoMap en +page.svelte) a partir del tipo real del centro de costo elegido.
 	 * undefined = sin filtrar. */
@@ -229,9 +288,14 @@ export async function getCuentasPagar(client: SupabaseClient, params: ListParams
 	const from = (page - 1) * pageSize;
 	const to = from + pageSize - 1;
 
+	const construir = (filtrarProyecciones: boolean) => {
 	let query = client
 		.from(TABLE_NAME)
-		.select(`*, proveedor(razon_social, vendedor), ${CENTRO_COSTO_EMBED}`, { count: 'exact' })
+		// proveedor(*) y proyecto(*): el logo y la imagen (migración 20261127210000) sin romper el listado si aún no está.
+		.select(
+			`*, proveedor(*), ${CENTRO_COSTO_EMBED}, cc_imagen:id_centro_costo(tipo, proyecto:id_proyecto(*)), planilla(grupo, inicio, fin, personal:personal!planilla_id_personal_fkey(nombres, apellidos, nombre, pin, foto_url))`,
+			{ count: 'exact' }
+		)
 		// Ticket #45: ordenar por el texto de `prioridad` da un orden alfabético incorrecto (alto, bajo,
 		// media) — igual que cuentas_cobrar (ticket #39), se ordena por la columna calculada prioridad_orden.
 		.order(sortField === 'prioridad' ? 'prioridad_orden' : sortField, { ascending: sortDir === 'asc' })
@@ -249,8 +313,14 @@ export async function getCuentasPagar(client: SupabaseClient, params: ListParams
 	query = params.soloEliminados ? query.eq('activo', false) : query.eq('activo', true);
 	if (params.columnFilters) query = applyColumnFilters(query, FIELDS_CONFIG, params.columnFilters);
 	query = aplicarFiltroCentroCosto(query, params.idsCentroCosto, params.incluirSinCentroCosto);
+	if (filtrarProyecciones) query = query.eq('solo_proyeccion', false);
+	return query;
+	};
 
-	const { data, error, count } = await query;
+	const filtrar = !params.soloEliminados && !params.verProyecciones;
+	let { data, error, count } = await construir(filtrar);
+	// Base sin la migración 20261210100000 (sin la columna solo_proyeccion): se lista todo, como antes.
+	if (error && filtrar && (error.code === '42703' || /solo_proyeccion/.test(error.message ?? ''))) ({ data, error, count } = await construir(false));
 	if (error) throw error;
 
 	const items = await autoCorregirVencidos(client, (data ?? []) as CuentaPagar[]);
@@ -1187,11 +1257,40 @@ export interface CuentaPagarVinculable {
  * proveedor/N° de documento/id, porque el proveedor vive en una tabla unida y PostgREST no permite un
  * OR de texto libre entre columnas de dos tablas distintas sin un RPC aparte.
  */
+/** 27/11/2026: a qué tipo de contraparte corresponde una cuenta por pagar (para filtrar por la Clase del egreso). */
+export type TipoCuentaVinculable = 'planilla' | 'prestamo' | 'subcontratista' | 'proveedor';
+
+/**
+ * 27/11/2026 (Romina: "no sale la lista según la clase y/o categoría"): tipos de cuenta por pagar que se ofrecen para
+ * vincular según la Clase y la Categoría del egreso. null = todas (sin Clase, u "Otro"). Pura.
+ */
+export function tiposVinculablesPorClase(clase: string, categoria: string | null | undefined): TipoCuentaVinculable[] | null {
+	switch (clase) {
+		case 'proveedores':
+		case 'tributo':
+			return ['proveedor'];
+		case 'subcontratista':
+			return categoria === 'Planilla' ? ['planilla', 'subcontratista'] : ['subcontratista'];
+		case 'empleados':
+			return ['planilla'];
+		case 'prestamo':
+			return ['prestamo'];
+		case 'cliente':
+		case 'accionistas':
+		case 'obra_caridad':
+			return [];
+		default:
+			return null;
+	}
+}
+
 export async function buscarCuentasPagarVinculables(
 	client: SupabaseClient,
 	query: string,
-	idCentroCosto: number | null
+	idCentroCosto: number | null,
+	tipos: TipoCuentaVinculable[] | null = null
 ): Promise<CuentaPagarVinculable[]> {
+	if (tipos && tipos.length === 0) return [];
 	// Sin centro de costo (rediseño 11/11/2026: "Vincular" va junto a Tipo, antes que el centro de costo):
 	// se buscan las cuentas de TODOS los centros y, al elegir una, el formulario fija el centro de costo
 	// de esa cuenta — así se sigue sin poder vincular contra el presupuesto de otro proyecto.
@@ -1214,9 +1313,28 @@ export async function buscarCuentasPagarVinculables(
 		proveedorNombre: row.proveedor?.razon_social ?? `Proveedor #${row.id_cuenta_pagar}`
 	}));
 
+	let filtradas = items;
+	if (tipos) {
+		const idsProv = [...new Set(items.map((it) => it.id_proveedor).filter((x): x is number => x != null))];
+		const subcontratistas = new Set<number>();
+		if (idsProv.length && tipos.some((t) => t === 'subcontratista' || t === 'proveedor')) {
+			const { data: ccs } = await client.from('centro_costo').select('id_proveedor').eq('tipo', 'subcontratista').in('id_proveedor', idsProv);
+			for (const c of (ccs ?? []) as any[]) if (c.id_proveedor != null) subcontratistas.add(Number(c.id_proveedor));
+		}
+		const tipoDe = (it: CuentaPagarVinculable): TipoCuentaVinculable =>
+			it.proveedorNombre === 'PLANILLA DE PERSONAL'
+				? 'planilla'
+				: it.proveedorNombre === NOMBRE_PROVEEDOR_PRESTAMOS
+					? 'prestamo'
+					: it.id_proveedor != null && subcontratistas.has(it.id_proveedor)
+						? 'subcontratista'
+						: 'proveedor';
+		filtradas = items.filter((it) => tipos.includes(tipoDe(it)));
+	}
+
 	const q = query.trim().toLowerCase();
-	if (!q) return items.slice(0, 8);
-	return items
+	if (!q) return filtradas.slice(0, 8);
+	return filtradas
 		.filter(
 			(it) =>
 				it.proveedorNombre.toLowerCase().includes(q) ||
@@ -1404,4 +1522,108 @@ export async function getProveedorOptions(client: SupabaseClient): Promise<Field
 		value: String(p.id_proveedor),
 		label: p.vendedor ? `${p.razon_social} - ${p.vendedor}` : p.razon_social
 	}));
+}
+
+/** Tickets #133/#134 (rechazados 24/11/2026, "que todo tenga sentido numéricamente"): de qué se compone la
+ * "Proyección de planilla" de una CxP — por trabajador: días aún sin tareo estimados, saldo del tareo sin enviar,
+ * tareo aprobado sin enviar o reserva programada (tabla planilla_proyeccion, migración 20261125120000). */
+export interface DetalleProyeccion {
+	trabajador: string;
+	/** Ticket #134 (rechazo 27/11/2026): cargo del trabajador en el resumen de pago. */
+	cargo: string | null;
+	concepto: 'estimado' | 'saldo_tareo' | 'aprobado' | 'reserva';
+	dias: number | null;
+	fecha: string;
+	monto: number;
+}
+export async function getDetalleProyeccionPlanilla(client: SupabaseClient, idCuentaPagar: number): Promise<DetalleProyeccion[]> {
+	const { data, error } = await client
+		.from('planilla_proyeccion')
+		.select('concepto, dias, fecha, monto, planilla!inner(id_cuenta_pagar), personal(nombres, apellidos, nombre, pin, cargo, categoria)')
+		.eq('planilla.id_cuenta_pagar', idCuentaPagar)
+		.order('fecha');
+	if (error) return [];
+	return ((data ?? []) as any[])
+		.map((r) => {
+			const p = Array.isArray(r.personal) ? r.personal[0] : r.personal;
+			return {
+				trabajador: [p?.apellidos, p?.nombres].filter(Boolean).join(', ') || p?.nombre || `Código ${p?.pin ?? ''}`,
+				cargo: (p?.cargo || p?.categoria || null) as string | null,
+				concepto: r.concepto,
+				dias: r.dias != null ? Number(r.dias) : null,
+				fecha: r.fecha,
+				monto: Number(r.monto)
+			};
+		})
+		.sort((a, b) => a.trabajador.localeCompare(b.trabajador, 'es'));
+}
+
+/** Tickets #134/#122: trabajador y cargo de cada cuota de una CxP de planilla (los envíos del tareo). Clave: id_pago. */
+export async function getTrabajadoresDeCuotasPlanilla(
+	client: SupabaseClient,
+	idCuentaPagar: number
+): Promise<Map<number, { trabajador: string; cargo: string | null }>> {
+	const { data, error } = await client
+		.from('tareo_envio')
+		.select('id_pago, planilla!inner(id_cuenta_pagar), tareo_trabajador(personal(nombres, apellidos, nombre, pin, cargo, categoria))')
+		.eq('planilla.id_cuenta_pagar', idCuentaPagar)
+		.not('id_pago', 'is', null);
+	const out = new Map<number, { trabajador: string; cargo: string | null }>();
+	if (error) return out;
+	for (const row of (data ?? []) as any[]) {
+		const p = row.tareo_trabajador?.personal;
+		if (!p || row.id_pago == null) continue;
+		const trabajador = [p.apellidos, p.nombres].filter(Boolean).join(', ') || p.nombre || `Código ${p.pin}`;
+		out.set(row.id_pago as number, { trabajador, cargo: p.cargo || p.categoria || null });
+	}
+	return out;
+}
+
+/**
+ * Tickets #134/#122: pago global de una planilla — varias cuotas programadas de la misma cuenta se pagan con UNA
+ * transacción (fn_confirmar_pagos_global, atómico). El monto de la transacción debe ser la suma de las cuotas.
+ */
+export async function confirmarPagosGlobal(
+	client: SupabaseClient,
+	idCuentaPagar: number,
+	idsPago: number[],
+	transaccionPayload: Record<string, unknown>,
+	usuarioRegistro: string | null,
+	usuarioNombre: string | null = null,
+	idempotencyKey: string | null = null
+): Promise<ServiceResult<Transaccion>> {
+	const built = construirInsertDataTransaccion(transaccionPayload, usuarioRegistro, usuarioNombre);
+	if ('errors' in built) return { success: false, message: 'Revisa los campos marcados', errors: built.errors };
+	const { data, error } = await client.rpc('fn_confirmar_pagos_global', {
+		p_id_cuenta_pagar: idCuentaPagar,
+		p_ids_pago: idsPago,
+		p_transaccion_payload: built.insertData,
+		p_idempotency_key: idempotencyKey
+	});
+	if (error) return { success: false, message: `No se pudo registrar el pago: ${translateRpcError(error, PAGO_FIELDS)}` };
+	await recalcularCuentaPagar(client, idCuentaPagar);
+	return { success: true, message: `Pago registrado: ${idsPago.length} cuota${idsPago.length === 1 ? '' : 's'} con una sola transacción`, data: data as Transaccion };
+}
+
+/** Tickets #134/#122: transacción sugerida para el pago global (misma que la de una cuota, con la suma). */
+export async function transaccionSugeridaPagoGlobal(
+	client: SupabaseClient,
+	idCuentaPagar: number,
+	monto: number,
+	fecha: string,
+	cantidad: number
+): Promise<Record<string, unknown> | null> {
+	const { data: cuenta } = await client
+		.from(TABLE_NAME)
+		.select('id_cuenta_pagar, id_centro_costo, id_proveedor, tipo_documento, num_documento, fotma_pago, proveedor:id_proveedor(razon_social)')
+		.eq(PK_COLUMN, idCuentaPagar)
+		.single();
+	if (!cuenta?.id_centro_costo) return null;
+	const payload = await construirPayloadTransaccionPorPago(client, { ...(cuenta as any), proveedorNombre: (cuenta as any).proveedor?.razon_social }, {
+		monto: Number(monto.toFixed(2)),
+		fecha_pago: fecha,
+		medio_pago: null,
+		referencia: `Pago global de ${cantidad} trabajador${cantidad === 1 ? '' : 'es'}`
+	});
+	return payload;
 }

@@ -286,11 +286,12 @@ function resolveEstadoTransaccion(estadoActual: string | null | undefined): stri
 async function esCentroCostoInterno(client: SupabaseClient, idCentroCosto: number): Promise<boolean> {
 	const { data } = await client
 		.from('centro_costo')
-		.select('id_cliente, id_proveedor, id_empleado')
+		.select('id_cliente, id_proveedor, id_empleado, id_personal')
 		.eq('id_centro_costo', idCentroCosto)
 		.maybeSingle();
 	if (!data) return false;
-	return data.id_cliente === null && data.id_proveedor === null && data.id_empleado === null;
+	// id_personal: centro de un trabajador de Personal (27/11/2026), cuenta de un tercero igual que la de un empleado.
+	return data.id_cliente === null && data.id_proveedor === null && data.id_empleado === null && data.id_personal === null;
 }
 
 /** Saldo disponible de un centro de costo, EN SOLES: su último punto de corte + lo que entró (Ingreso/Financiamiento/
@@ -499,7 +500,17 @@ export function construirInsertDataTransaccion(
  * transacción Interna emite su propio comprobante oficial, y una Externa+Ingreso+Efectivo con su
  * "RECIBO DE PAGO" ya generado (num_recibo_pago asignado) tampoco requiere este adjunto. */
 function tieneComprobanteRequerido(payload: Record<string, unknown>): boolean {
-	return payload.tipo_alcance === 'interna' || !!payload.num_recibo_pago || !!payload.comprobante_url;
+	// Mismo criterio que el modal (reciboAutogeneradoAplica): toda Externa+Ingreso/Egreso emite su propio
+	// recibo (Recibo de Pago Efectivo / no Efectivo / Recibo a Proveedor). Antes solo se aceptaba el de
+	// Ingreso Efectivo, y un Egreso en efectivo pedía boucher aunque el modal lo mostraba como opcional.
+	return (
+		payload.tipo_alcance === 'interna' ||
+		!!payload.num_recibo_pago ||
+		!!payload.num_recibo_pago_no_efectivo ||
+		!!payload.num_recibo_pago_proveedor ||
+		!!payload.comprobante_autogenerado_url ||
+		!!payload.comprobante_url
+	);
 }
 
 export async function createTransaccion(
@@ -578,13 +589,24 @@ export async function updateTransaccion(
 	if (Object.keys(errors).length > 0) {
 		return { success: false, message: 'Revisa los campos marcados', errors };
 	}
-	if (payload.tipo_alcance !== 'interna' && !payload.num_recibo_pago && !payload.comprobante_url) {
+	if (!tieneComprobanteRequerido(payload)) {
 		return { success: false, message: 'Debes adjuntar el comprobante (imagen o PDF) de esta transacción.' };
 	}
 
-	const { data: actual } = await client.from(TABLE_NAME).select('aprobado, estado, cuente_origen, cuente_destino').eq(PK_COLUMN, id).single();
+	const { data: actual } = await client.from(TABLE_NAME).select('aprobado, estado, cuente_origen, cuente_destino, monto_total').eq(PK_COLUMN, id).single();
 	if (actual?.aprobado) {
 		return { success: false, message: BLOQUEADO_POR_APROBACION };
+	}
+
+	// Tickets #134/#122: una transacción puede pagar varias cuotas a la vez (pago global de planilla). Su monto no
+	// se puede cambiar (no se sabría a qué cuota restarlo): para corregirlo se anula y se vuelve a pagar.
+	const { data: pagosVinculados } = await client.from('pagos').select('id_pago, id_cuenta_pagar').eq('id_transaccion', id);
+	if ((pagosVinculados?.length ?? 0) > 1 && Math.abs(Number(payload.monto_total) - Number(actual?.monto_total ?? 0)) > 0.009) {
+		return {
+			success: false,
+			message: `Esta transacción paga ${pagosVinculados!.length} cuotas a la vez: su monto no se puede cambiar. Si está mal, anúlala y vuelve a pagar las cuotas.`,
+			errors: { monto_total: 'Paga varias cuotas' }
+		};
 	}
 
 	const saldoCheck = await validarSaldoSuficiente(client, payload, id);
@@ -615,13 +637,21 @@ export async function updateTransaccion(
 	const montoNuevo = Number(payload.monto_total);
 	const fechaNueva = payload.fecha as string;
 
-	const { data: pagoVinculado } = await client.from('pagos').select('id_pago, id_cuenta_pagar').eq('id_transaccion', id).maybeSingle();
-	if (pagoVinculado) {
+	const vinculados = pagosVinculados ?? [];
+	if (vinculados.length === 1) {
+		const pagoVinculado = vinculados[0];
 		await client
 			.from('pagos')
 			.update({ monto: montoNuevo, fecha_pago: fechaNueva, medio_pago: labelPorCodigoMedioPago(payload.medio_pago as string | null) })
 			.eq('id_pago', pagoVinculado.id_pago);
 		await recalcularCuentaPagar(client, pagoVinculado.id_cuenta_pagar);
+	} else if (vinculados.length > 1) {
+		// Pago global: el monto no cambió (ver arriba); se sincronizan fecha y medio de pago de todas sus cuotas.
+		await client
+			.from('pagos')
+			.update({ fecha_pago: fechaNueva, medio_pago: labelPorCodigoMedioPago(payload.medio_pago as string | null) })
+			.eq('id_transaccion', id);
+		for (const idCuenta of new Set(vinculados.map((v) => v.id_cuenta_pagar))) await recalcularCuentaPagar(client, idCuenta);
 	}
 
 	const { data: cobroVinculado } = await client.from('cobros').select('id_cobro, id_cuenta_cobrar').eq('id_transaccion', id).maybeSingle();
@@ -639,6 +669,48 @@ export async function updateTransaccion(
 	await Promise.all([...cuentasBancoAfectadas].map((numeroCuenta) => recalcularSaldoCuentaBanco(client, numeroCuenta)));
 
 	return { success: true, message: 'Transacción actualizada correctamente', data: data as Transaccion };
+}
+
+/** Texto legible de las cuentas por pagar/cobrar a las que apunta una transacción (para el mensaje de
+ * "no se puede eliminar"). Ej.: 'la Cuenta por Cobrar de OBRA_X (cliente LA CASA..., N° doc F001-12),
+ * cuota de S/ 3,000.00'. Mejor esfuerzo: si la consulta falla, cae a un texto genérico con el id. */
+async function describirVinculosCuentas(
+	client: SupabaseClient,
+	pagos: { id_cuenta_pagar: number; monto: number | null }[],
+	cobros: { id_cuenta_cobrar: number; monto: number | null }[]
+): Promise<string> {
+	const partes: string[] = [];
+	const detalle = (nombre: string | null | undefined, contraparte: string | null | undefined, doc: string | null | undefined) => {
+		const extra = [contraparte, doc ? `N° doc ${doc}` : null].filter(Boolean).join(', ');
+		return `${nombre || 'sin proyecto'}${extra ? ` (${extra})` : ''}`;
+	};
+	if (cobros.length) {
+		const { data } = await client
+			.from('cuentas_cobrar')
+			.select('id_cuenta_cobrar, num_documento, cliente(nombre), proyecto(nombre_proyecto)')
+			.in('id_cuenta_cobrar', [...new Set(cobros.map((c) => c.id_cuenta_cobrar))]);
+		for (const c of cobros) {
+			const cuenta = (data ?? []).find((x: any) => x.id_cuenta_cobrar === c.id_cuenta_cobrar) as any;
+			const base = cuenta
+				? detalle(cuenta.proyecto?.nombre_proyecto, cuenta.cliente?.nombre ? `cliente ${cuenta.cliente.nombre}` : null, cuenta.num_documento)
+				: `#${c.id_cuenta_cobrar}`;
+			partes.push(`la Cuenta por Cobrar de ${base}, cuota de ${formatCurrency(Number(c.monto ?? 0))}`);
+		}
+	}
+	if (pagos.length) {
+		const { data } = await client
+			.from('cuentas_pagar')
+			.select('id_cuenta_pagar, num_documento, proveedor(razon_social), centro_costo:id_centro_costo(nombre)')
+			.in('id_cuenta_pagar', [...new Set(pagos.map((p) => p.id_cuenta_pagar))]);
+		for (const p of pagos) {
+			const cuenta = (data ?? []).find((x: any) => x.id_cuenta_pagar === p.id_cuenta_pagar) as any;
+			const base = cuenta
+				? detalle(cuenta.centro_costo?.nombre, cuenta.proveedor?.razon_social ? `proveedor ${cuenta.proveedor.razon_social}` : null, cuenta.num_documento)
+				: `#${p.id_cuenta_pagar}`;
+			partes.push(`la Cuenta por Pagar de ${base}, cuota de ${formatCurrency(Number(p.monto ?? 0))}`);
+		}
+	}
+	return partes.join('; ');
 }
 
 /**
@@ -667,14 +739,17 @@ export async function deleteTransaccion(client: SupabaseClient, id: number, esAd
 	// rol — antes desvinculaba pagos/cobros ANTES de borrar la fila, dejando una ventana de
 	// inconsistencia si el DELETE fallaba justo después. Ahora ese caso se colapsa en "usa Anular", que
 	// sí corre bajo bloqueo atómico (ver fn_anular_transaccion en financial_integrity_rpc_migration.sql).
-	const [{ count: countPagos }, { count: countCobros }] = await Promise.all([
-		client.from('pagos').select('id_pago', { count: 'exact', head: true }).eq('id_transaccion', id),
-		client.from('cobros').select('id_cobro', { count: 'exact', head: true }).eq('id_transaccion', id)
+	const [{ data: pagosVinc }, { data: cobrosVinc }] = await Promise.all([
+		client.from('pagos').select('id_pago, id_cuenta_pagar, monto').eq('id_transaccion', id),
+		client.from('cobros').select('id_cobro, id_cuenta_cobrar, monto').eq('id_transaccion', id)
 	]);
-	if ((countPagos ?? 0) > 0 || (countCobros ?? 0) > 0) {
+	if ((pagosVinc?.length ?? 0) > 0 || (cobrosVinc?.length ?? 0) > 0) {
+		// Se dice A QUÉ cuenta está vinculada (proyecto/cliente/proveedor y N° de documento, lo mismo que se ve
+		// en las listas de Cuentas por Cobrar/Pagar) para que el usuario pueda rastrearla.
+		const vinculos = await describirVinculosCuentas(client, pagosVinc ?? [], cobrosVinc ?? []);
 		return {
 			success: false,
-			message: 'No se puede eliminar: esta transacción respalda un pago o cobro ya confirmado. Usa "Anular" en su lugar — preserva el registro para auditoría y revierte el pago/cobro vinculado de forma segura.'
+			message: `No se puede eliminar la transacción N° ${id}: está vinculada a ${vinculos}, y la dejó como cobrada/pagada. Ábrela con el lápiz y usa "Anular esta transacción": la cuota vuelve a quedar pendiente y después ya puedes eliminarla.`
 		};
 	}
 
@@ -882,14 +957,14 @@ export async function getCentroCostoOptionsSubcontratistas(client: SupabaseClien
 	return (data ?? []).map((c: any) => ({ value: String(c.id_centro_costo), label: centroCostoOptionLabel(c) }));
 }
 
-/** Solo centros de costo vinculados DIRECTAMENTE a un empleado (`id_empleado` no nulo) — para "Centro
- * de Costo Destino" en Nueva/Editar Transacción cuando Tipo=Egreso+Externa y "Clase"=Empleados (ver
- * TransaccionModal.svelte). */
+/** Centros de costo de empleados: usuarios del ERP (`id_empleado`) y, desde el 27/11/2026 (pedido de la clienta), los
+ * trabajadores de Personal y Asistencia (`id_personal`, ver migración centro_costo_personal) — para "Centro de Costo
+ * Destino" en Nueva/Editar Transacción cuando Tipo=Egreso+Externa y "Clase"=Empleados (ver TransaccionModal.svelte). */
 export async function getCentroCostoOptionsEmpleados(client: SupabaseClient): Promise<FieldOption[]> {
 	const { data, error } = await client
 		.from('centro_costo')
 		.select(`id_centro_costo, codigo, nombre, ${CENTRO_COSTO_EMPLEADO_EMBED}`)
-		.not('id_empleado', 'is', null)
+		.or('id_empleado.not.is.null,id_personal.not.is.null')
 		.order('nombre');
 	if (error) throw error;
 	return (data ?? []).map((c: any) => ({ value: String(c.id_centro_costo), label: centroCostoOptionLabel(c) }));
@@ -1147,11 +1222,11 @@ export async function getCentroCostoTipoMap(client: SupabaseClient): Promise<Rec
  * sin abrir el modal. Cae a 'Centro de costo destino' si no matchea ninguna clase conocida. */
 export async function getClaseCentroCosto(client: SupabaseClient, idCentroCosto: number | null): Promise<string> {
 	if (!idCentroCosto) return 'Centro de costo destino';
-	const { data, error } = await client.from('centro_costo').select('tipo, id_empleado, id_cliente').eq('id_centro_costo', idCentroCosto).maybeSingle();
+	const { data, error } = await client.from('centro_costo').select('tipo, id_empleado, id_personal, id_cliente').eq('id_centro_costo', idCentroCosto).maybeSingle();
 	if (error || !data) return 'Centro de costo destino';
 	if (data.tipo === 'proveedor') return 'Proveedor';
 	if (data.tipo === 'subcontratista') return 'Subcontratista';
-	if (data.id_empleado !== null) return 'Empleado';
+	if (data.id_empleado !== null || data.id_personal !== null) return 'Empleado';
 	if (data.id_cliente !== null) return 'Cliente';
 	return 'Centro de costo destino';
 }
@@ -1193,7 +1268,7 @@ export async function getCentroCostoOptionsProyectos(client: SupabaseClient): Pr
 export async function getCentroCostoOptionsExternos(client: SupabaseClient): Promise<FieldOption[]> {
 	const { data, error } = await client
 		.from('centro_costo')
-		.select(`id_centro_costo, codigo, nombre, id_proveedor, id_cliente, id_empleado, id_proyecto, ${CENTRO_COSTO_PROYECTO_EMBED}, ${CENTRO_COSTO_CLIENTE_EMBED}, ${CENTRO_COSTO_PROVEEDOR_EMBED}, ${CENTRO_COSTO_EMPLEADO_EMBED}`)
+		.select(`id_centro_costo, codigo, nombre, id_proveedor, id_cliente, id_empleado, id_personal, id_proyecto, ${CENTRO_COSTO_PROYECTO_EMBED}, ${CENTRO_COSTO_CLIENTE_EMBED}, ${CENTRO_COSTO_PROVEEDOR_EMBED}, ${CENTRO_COSTO_EMPLEADO_EMBED}`)
 		.order('nombre');
 	if (error) throw error;
 
@@ -1201,11 +1276,11 @@ export async function getCentroCostoOptionsExternos(client: SupabaseClient): Pro
 	const toOption = (c: any): FieldOption => ({ value: String(c.id_centro_costo), label: centroCostoOptionLabel(c) });
 	const proveedores = rows.filter((r) => r.id_proveedor !== null).map(toOption);
 	const clientes = rows.filter((r) => r.id_cliente !== null).map(toOption);
-	const empleados = rows.filter((r) => r.id_empleado !== null).map(toOption);
+	const empleados = rows.filter((r) => r.id_empleado !== null || r.id_personal !== null).map(toOption);
 	const proyectos = rows.filter((r) => r.id_proyecto !== null).map(toOption);
 	// Centros de costo creados a mano, sin vincular a ninguna entidad — van al final, para no
 	// dejarlos fuera de "todos los centros de costo".
-	const sinVincular = rows.filter((r) => r.id_proveedor === null && r.id_cliente === null && r.id_empleado === null && r.id_proyecto === null).map(toOption);
+	const sinVincular = rows.filter((r) => r.id_proveedor === null && r.id_cliente === null && r.id_empleado === null && r.id_personal === null && r.id_proyecto === null).map(toOption);
 	return [...proveedores, ...clientes, ...empleados, ...proyectos, ...sinVincular];
 }
 
@@ -1216,8 +1291,8 @@ export async function getCentroCostoOptionsExternos(client: SupabaseClient): Pro
 export async function getCentroCostoOptionsExternosOrigen(client: SupabaseClient): Promise<FieldOption[]> {
 	const { data, error } = await client
 		.from('centro_costo')
-		.select(`id_centro_costo, codigo, nombre, id_proveedor, id_cliente, id_empleado, id_proyecto, ${CENTRO_COSTO_PROYECTO_EMBED}, ${CENTRO_COSTO_CLIENTE_EMBED}, ${CENTRO_COSTO_PROVEEDOR_EMBED}, ${CENTRO_COSTO_EMPLEADO_EMBED}`)
-		.or('id_proveedor.not.is.null,id_cliente.not.is.null,id_empleado.not.is.null,id_proyecto.not.is.null')
+		.select(`id_centro_costo, codigo, nombre, id_proveedor, id_cliente, id_empleado, id_personal, id_proyecto, ${CENTRO_COSTO_PROYECTO_EMBED}, ${CENTRO_COSTO_CLIENTE_EMBED}, ${CENTRO_COSTO_PROVEEDOR_EMBED}, ${CENTRO_COSTO_EMPLEADO_EMBED}`)
+		.or('id_proveedor.not.is.null,id_cliente.not.is.null,id_empleado.not.is.null,id_personal.not.is.null,id_proyecto.not.is.null')
 		.order('nombre');
 	if (error) throw error;
 
@@ -1226,7 +1301,7 @@ export async function getCentroCostoOptionsExternosOrigen(client: SupabaseClient
 	const clientes = rows.filter((r) => r.id_cliente !== null).map(toOption);
 	const proyectos = rows.filter((r) => r.id_proyecto !== null).map(toOption);
 	const proveedores = rows.filter((r) => r.id_proveedor !== null).map(toOption);
-	const empleados = rows.filter((r) => r.id_empleado !== null).map(toOption);
+	const empleados = rows.filter((r) => r.id_empleado !== null || r.id_personal !== null).map(toOption);
 	return [...clientes, ...proyectos, ...proveedores, ...empleados];
 }
 

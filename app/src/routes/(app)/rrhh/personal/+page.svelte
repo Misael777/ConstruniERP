@@ -24,10 +24,9 @@
 		type HuelleroElegible
 	} from '$lib/modules/asistencia/services/huelleros.service';
 	import {
-		CATEGORIAS,
 		usaCategoria,
 		etiquetaCategoria,
-		REGIMENES,
+		TODOS_REGIMENES as REGIMENES,
 		etiqueta,
 		nombreCompleto,
 		fichaIncompleta,
@@ -47,12 +46,18 @@
 		empleadorDe,
 		unidadMonto,
 		etiquetaPeriodicidad,
+		getCargosAbiertosTodos,
+		NIVELES_APTITUD,
+		type CargoHistorial,
 		type Personal
 	} from '$lib/modules/personal/services/personal.service';
 	import SelectConSaldo from '$lib/shared/components/SelectConSaldo.svelte';
 	import { toDriveThumbnailUrl } from '$lib/shared/drivePreview';
 	import { fade } from 'svelte/transition';
 	import { EMPRESA_NOMBRE } from '$lib/shared/empresaConstantes';
+	import { getColoresCentrosCosto, guardarColorCentroCosto } from '$lib/shared/colorCentroCosto';
+	import SelectorColor from '$lib/shared/components/SelectorColor.svelte';
+	import { getColoresCargo, colorDeCargo, textoSobre } from '$lib/modules/personal/services/cargoColor';
 
 	let personal = $state<Personal[]>([]);
 	let enHuelleros = $state<Record<string, EstadoEnHuellero>>({});
@@ -64,8 +69,21 @@
 	let busqueda = $state('');
 	const hoy = hoyLima();
 
+	// Ticket #152: cargo principal y secundarios de cada trabajador (con sus aptitudes) para la columna Puesto; al pasar el
+	// cursor por un cargo se ven sus aptitudes con el nivel (panel flotante a la derecha, fuera de la tabla para no cortarse).
+	let cargosAbiertos = $state(new Map<number, CargoHistorial[]>());
+	let aptitudesHover = $state<{ c: CargoHistorial; x: number; y: number } | null>(null);
+	function mostrarAptitudes(e: MouseEvent, c: CargoHistorial) {
+		const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+		const ancho = 264;
+		const x = r.right + 8 + ancho > window.innerWidth ? Math.max(8, r.left - ancho - 8) : r.right + 8;
+		aptitudesHover = { c, x, y: Math.min(r.top - 6, window.innerHeight - 200) };
+	}
 	async function fetchPersonal() {
 		isLoading = true;
+		void getCargosAbiertosTodos(supabase)
+			.then((m) => (cargosAbiertos = m))
+			.catch(() => {});
 		try {
 			[personal, enHuelleros, huelleros, biometria] = await Promise.all([
 				getPersonal(supabase, verEliminados),
@@ -89,6 +107,8 @@
 
 	onMount(async () => {
 		fetchPersonal();
+		void getColoresCentrosCosto(supabase).then((m) => (colores = m));
+		void getColoresCargo(supabase).then((m) => (coloresCargo = m));
 		try {
 			obras = await getObrasParaHuellero(supabase);
 		} catch (err) {
@@ -105,7 +125,7 @@
 	let soloSinHuella = $state(false);
 	let soloSinRostro = $state(false);
 	const NINGUNO = '__ninguno';
-	const FILTROS_VACIOS = { obra: '', empleador: '', huellero: '', cargo: '', regimen: '', categoria: '', ingresoDesde: '', ingresoHasta: '' };
+	const FILTROS_VACIOS = { obra: '', empleador: '', huellero: '', cargo: '', regimen: '', documentos: '', ingresoDesde: '', ingresoHasta: '' };
 	let filtros = $state({ ...FILTROS_VACIOS });
 	let filtrosAbiertos = $state(false);
 	/** Botón compacto de los desplegables dentro de cada píldora de filtro. */
@@ -121,7 +141,7 @@
 	};
 	/** Filtros del panel "Más filtros" (obra y empleador están a la vista). */
 	const filtrosAvanzados = $derived(
-		[filtros.huellero, filtros.cargo, filtros.regimen, filtros.categoria, filtros.ingresoDesde || filtros.ingresoHasta].filter(Boolean).length
+		[filtros.huellero, filtros.cargo, filtros.regimen, filtros.documentos, filtros.ingresoDesde || filtros.ingresoHasta].filter(Boolean).length
 	);
 	const hayFiltros = $derived(!!busqueda.trim() || Object.values(filtros).some(Boolean) || soloSinHuella || soloSinRostro);
 	function limpiarFiltros() {
@@ -162,7 +182,13 @@
 		...[...new Set(personal.map((p) => p.cargo?.trim()).filter((c): c is string => !!c))].sort((a, b) => a.localeCompare(b)).map((c) => ({ value: c, label: c }))
 	]);
 	const opcionesRegimen = [{ value: '', label: 'Todos los regímenes' }, ...REGIMENES];
-	const opcionesCategoria = [{ value: '', label: 'Todas las categorías' }, ...CATEGORIAS];
+	// Ticket #158: en lugar de Categoría (ya no se usa, ticket #157), quién no tiene adjunto su DNI o su Certiadulto/Certijoven.
+	const opcionesDocumentos = [
+		{ value: '', label: 'Todos' },
+		{ value: 'sin_dni', label: 'Sin DNI adjunto' },
+		{ value: 'sin_cert', label: 'Sin Certiadulto / Certijoven' },
+		{ value: 'sin_ninguno', label: 'Sin DNI ni Certiadulto / Certijoven' }
+	];
 
 	/** Filtros activos como etiquetas que se pueden quitar una a una. */
 	const etiquetasFiltro = $derived(
@@ -171,7 +197,7 @@
 				['huellero', 'Huellero', opcionesHuelleroFiltro],
 				['cargo', 'Cargo', opcionesCargo],
 				['regimen', 'Régimen', opcionesRegimen],
-				['categoria', 'Categoría', opcionesCategoria]
+				['documentos', 'Documentos', opcionesDocumentos]
 			] as const
 		)
 			.filter(([clave]) => filtros[clave])
@@ -202,7 +228,9 @@
 			if (f.huellero && (f.huellero === NINGUNO ? suyos.length : !suyos.some((v) => String(v.id_dispositivo) === f.huellero))) return false;
 			if (f.cargo && p.cargo?.trim() !== f.cargo) return false;
 			if (f.regimen && p.regimen !== f.regimen) return false;
-			if (f.categoria && p.categoria !== f.categoria) return false;
+			if (f.documentos === 'sin_dni' && p.dni_url) return false;
+			if (f.documentos === 'sin_cert' && p.certiadulto_url) return false;
+			if (f.documentos === 'sin_ninguno' && (p.dni_url || p.certiadulto_url)) return false;
 			if (f.ingresoDesde && (!p.fecha_ingreso || p.fecha_ingreso < f.ingresoDesde)) return false;
 			if (f.ingresoHasta && (!p.fecha_ingreso || p.fecha_ingreso > f.ingresoHasta)) return false;
 			return true;
@@ -280,9 +308,35 @@
 		void agrupar;
 		pagina = 1;
 	});
-	let colapsados = $state<string[]>([]);
-	const alternarGrupo = (clave: string) =>
-		(colapsados = colapsados.includes(clave) ? colapsados.filter((c) => c !== clave) : [...colapsados, clave]);
+	// Ticket #161: los grupos salen cerrados; al buscar se abren todos para ver los resultados.
+	let abiertos = $state<string[]>([]);
+	let cerradosBuscando = $state<string[]>([]);
+	const buscando = $derived(busqueda.trim() !== '');
+	const cerrado = (clave: string) => agrupar !== 'ninguno' && (buscando ? cerradosBuscando.includes(clave) : !abiertos.includes(clave));
+	const alternar = (lista: string[], clave: string) => (lista.includes(clave) ? lista.filter((c) => c !== clave) : [...lista, clave]);
+	function alternarGrupo(clave: string) {
+		if (buscando) cerradosBuscando = alternar(cerradosBuscando, clave);
+		else abiertos = alternar(abiertos, clave);
+	}
+	$effect(() => {
+		if (!buscando) cerradosBuscando = [];
+	});
+
+	// Ticket #161: salarios ocultos por defecto, con un ojito general.
+	let verSalarios = $state(false);
+
+	// Ticket #161: color de cada obra / área (puntito del grupo).
+	let colores = $state(new Map<number, string>());
+	const idCentroDeGrupo = (clave: string) => (/^cc:\d+$/.test(clave) ? Number(clave.slice(3)) : null);
+	async function guardarColorCentro(id: number, color: string | null) {
+		await guardarColorCentroCosto(supabase, id, color);
+		const m = new Map(colores);
+		if (color) m.set(id, color);
+		else m.delete(id);
+		colores = m;
+	}
+	// Ticket #160: color de cada cargo (el mismo del Tareo).
+	let coloresCargo = $state(new Map<string, string>());
 	/** Huellero en oficina/corporativo (ícono de edificio) o en obra (ícono de ubicación). */
 	const esOficina = (h: HuelleroElegible) => obras.some((o) => o.value === String(h.id_centro_costo) && o.grupo !== 'Obras');
 
@@ -293,7 +347,12 @@
 	const revisionHuellaInactiva = $derived(personal.some((p) => p.personal_huellero?.some((v) => v.huellas === undefined)));
 	const conAlertas = $derived(personal.filter((p) => alertasVencimiento(p, hoy).length > 0).length);
 
+	const NIVEL_CLASE = { basico: 'bg-rose-50 text-rose-700', intermedio: 'bg-amber-50 text-amber-700', avanzado: 'bg-emerald-50 text-emerald-700' } as const;
+
 	function puesto(p: Personal): string {
+		// Ticket #151 (27/11/2026): primero el cargo principal vigente (personal.cargo se sincroniza con el historial de
+		// cargos); antes, con régimen Contrata o Locación salía "Contrata (anterior)" o vacío.
+		if (p.cargo?.trim()) return p.cargo.trim();
 		if (usaCategoria(p.regimen)) return etiquetaCategoria(p.categoria) || etiqueta(REGIMENES, p.regimen);
 		if (p.regimen === 'general') return p.cargo || 'Régimen general';
 		return '';
@@ -423,8 +482,23 @@
 	</div>
 {/snippet}
 
+{#snippet ojoSalarios()}
+	<button type="button" onclick={() => (verSalarios = !verSalarios)} title={verSalarios ? 'Ocultar salarios' : 'Mostrar salarios'} aria-label={verSalarios ? 'Ocultar salarios' : 'Mostrar salarios'} aria-pressed={verSalarios} class={`w-6 h-6 rounded-full inline-flex items-center justify-center hover:bg-slate-200 ${verSalarios ? 'text-orange-600' : 'text-slate-500'}`}>
+		<i class={`fas ${verSalarios ? 'fa-eye' : 'fa-eye-slash'} text-xs`}></i>
+	</button>
+{/snippet}
+
+{#snippet puntoColor(clave: string)}
+	{@const id = idCentroDeGrupo(clave)}
+	{#if id != null}
+		<SelectorColor color={colores.get(id) ?? null} titulo="Color del proyecto" etiqueta="Color de la obra o área" onguardar={(c) => guardarColorCentro(id, c)} />
+	{/if}
+{/snippet}
+
 {#snippet salario(p: Personal)}
-	{#if p.monto_pago != null && p.periodicidad_pago}
+	{#if p.monto_pago != null && p.periodicidad_pago && !verSalarios}
+		<span class="font-bold text-slate-400 tracking-widest select-none" title="Oculto: usa el ojito de la columna Salario vigente">S/ •••••</span>
+	{:else if p.monto_pago != null && p.periodicidad_pago}
 		<div class="flex flex-col items-start gap-1">
 			<span class="font-bold text-slate-800 whitespace-nowrap">{soles(p.monto_pago)}{#if unidadMonto(p.periodicidad_pago)}<span class="text-xs font-semibold text-slate-500"> {unidadMonto(p.periodicidad_pago)}</span>{/if}</span>
 			<span class="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-sky-50 text-sky-700">{etiquetaPeriodicidad(p.periodicidad_pago)}</span>
@@ -487,7 +561,8 @@
 {/snippet}
 
 {#snippet acciones(p: Personal)}
-	<div class="flex items-center justify-end gap-1.5">
+	<!-- Ticket #162: en pantallas medianas las 4 acciones van en 2×2 para que la tabla no se salga por la derecha. -->
+	<div class="flex md:grid md:grid-cols-2 min-[1800px]:flex items-center justify-items-center justify-end gap-1.5">
 		<button onclick={() => (enResumen = p)} title="Ficha" aria-label={`Ver ficha de ${nombreCompleto(p)}`} class="accion text-blue-600 hover:bg-blue-50">
 			<i class="fas fa-circle-info"></i>
 		</button>
@@ -512,8 +587,25 @@
 	</div>
 {/snippet}
 
+
 {#snippet puestoCelda(p: Personal)}
-	<div class="text-sm text-slate-700">{puesto(p) || '—'}</div>
+	{@const cargos = cargosAbiertos.get(p.id_personal) ?? []}
+	{#if cargos.length}
+		<div class="flex flex-col gap-1">
+			{#each cargos as c (c.id_cargo_historial)}
+				{@const principal = c.clasificacion !== 'secundario'}
+				{@const col = colorDeCargo(coloresCargo, c.cargo)}
+				<!-- svelte-ignore a11y_no_static_element_interactions -->
+				<div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 cursor-default" onmouseenter={(e) => mostrarAptitudes(e, c)} onmouseleave={() => (aptitudesHover = null)}>
+					<span class={`text-sm [overflow-wrap:anywhere] ${principal ? 'font-semibold text-slate-800' : 'text-slate-600'}`}>{c.cargo}</span>
+					<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-md border" style:background-color={principal ? col : 'transparent'} style:color={principal ? textoSobre(col) : col} style:border-color={col}>{principal ? 'Principal' : 'Secundario'}</span>
+					{#if c.fecha_inicio > hoy}<span class="text-[10px] text-amber-600" title="Cargo programado">desde {fechaCorta(c.fecha_inicio)}</span>{/if}
+				</div>
+			{/each}
+		</div>
+	{:else}
+		<div class="text-sm text-slate-700">{puesto(p) || '—'}</div>
+	{/if}
 	<div class={`text-[11px] ${p.horario ? 'text-slate-400' : 'text-amber-600'}`}>{p.horario?.nombre ?? 'Sin horario'}</div>
 	{#if agrupar !== 'obra' && p.centro_costo}
 		<div class="text-[11px] text-slate-500 [overflow-wrap:anywhere]"><span class="font-mono text-sky-700">{p.centro_costo.codigo}</span> · {p.centro_costo.nombre}</div>
@@ -618,8 +710,8 @@
 						{@render filtro('f_cargo', 'Cargo', 'violet', 'fa-briefcase', !!filtros.cargo, fCargo)}
 						{#snippet fRegimen()}<SelectConSaldo id="f_regimen" value={filtros.regimen} options={opcionesRegimen} placeholder="Todos" encabezadoNombre="Régimen" claseBoton={CLASE_FILTRO} onchange={(v) => (filtros.regimen = v)} />{/snippet}
 						{@render filtro('f_regimen', 'Régimen', 'amber', 'fa-scale-balanced', !!filtros.regimen, fRegimen)}
-						{#snippet fCategoria()}<SelectConSaldo id="f_categoria" value={filtros.categoria} options={opcionesCategoria} placeholder="Todas" encabezadoNombre="Categoría" claseBoton={CLASE_FILTRO} onchange={(v) => (filtros.categoria = v)} />{/snippet}
-						{@render filtro('f_categoria', 'Categoría', 'orange', 'fa-layer-group', !!filtros.categoria, fCategoria)}
+						{#snippet fDocumentos()}<SelectConSaldo id="f_documentos" value={filtros.documentos} options={opcionesDocumentos} placeholder="Todos" encabezadoNombre="Documentos" claseBoton={CLASE_FILTRO} onchange={(v) => (filtros.documentos = v)} />{/snippet}
+						{@render filtro('f_documentos', 'Documentos', 'orange', 'fa-id-card', !!filtros.documentos, fDocumentos)}
 						{#snippet fIngreso()}
 							<div class="flex items-center gap-1 min-w-0">
 								<input id="f_ingreso" type="date" bind:value={filtros.ingresoDesde} aria-label="Ingreso desde" title="Desde" class="flex-1 md:flex-none md:w-[6.75rem] min-w-0 bg-transparent text-[11px] font-medium text-slate-700 focus:outline-none" />
@@ -666,13 +758,15 @@
 					<table class="hidden md:table w-full text-left text-sm">
 						<thead class="text-xs text-slate-600 font-semibold">
 							<tr>
-								<th class="sticky top-0 z-10 bg-slate-100 px-4 py-3">Trabajador</th>
-								<th class="sticky top-0 z-10 bg-slate-100 px-4 py-3">Vínculo y empleador</th>
-								<th class="sticky top-0 z-10 bg-slate-100 px-4 py-3">Puesto</th>
-								<th class="sticky top-0 z-10 bg-slate-100 px-4 py-3">Salario vigente</th>
-								<th class="sticky top-0 z-10 bg-slate-100 px-4 py-3">Huelleros</th>
-								<th class="sticky top-0 z-10 bg-slate-100 px-4 py-3">Avisos</th>
-								<th class="sticky top-0 z-10 bg-slate-100 px-4 py-3 text-center">Acciones</th>
+								<th class="sticky top-0 z-10 bg-slate-100 px-3 py-3">Trabajador</th>
+								<th class="sticky top-0 z-10 bg-slate-100 px-3 py-3">Vínculo y empleador</th>
+								<th class="sticky top-0 z-10 bg-slate-100 px-3 py-3">Puesto</th>
+								<th class="sticky top-0 z-10 bg-slate-100 px-3 py-3">
+									<span class="inline-flex items-center gap-1.5">Salario vigente {@render ojoSalarios()}</span>
+								</th>
+								<th class="sticky top-0 z-10 bg-slate-100 px-3 py-3">Huelleros</th>
+								<th class="sticky top-0 z-10 bg-slate-100 px-3 py-3">Avisos</th>
+								<th class="sticky top-0 z-10 bg-slate-100 px-3 py-3 text-center">Acciones</th>
 							</tr>
 						</thead>
 						{#each gruposPagina as g (g.clave)}
@@ -680,20 +774,23 @@
 								{#if agrupar !== 'ninguno'}
 									<tr class="bg-slate-50 border-y border-slate-100">
 										<td colspan="7" class="p-0">
-											<button onclick={() => alternarGrupo(g.clave)} aria-expanded={!colapsados.includes(g.clave)} class="w-full flex items-center gap-2 px-4 py-2.5 text-left hover:bg-slate-100/70">
+											<div class="flex items-center pl-4">
+											{@render puntoColor(g.clave)}
+											<button onclick={() => alternarGrupo(g.clave)} aria-expanded={!cerrado(g.clave)} class="flex-1 min-w-0 flex items-center gap-2 px-3 py-2.5 text-left hover:bg-slate-100/70">
 												<i class={`fas ${g.icono} text-slate-500`}></i>
 												<span class="text-xs font-bold text-slate-700 uppercase tracking-wide [overflow-wrap:anywhere]">{g.titulo}</span>
 												<span class="min-w-6 h-5 px-1.5 rounded-full bg-slate-200 text-slate-600 text-[11px] font-bold inline-flex items-center justify-center">{conteoGrupo[g.clave] ?? g.items.length}</span>
-												<i class={`fas fa-chevron-down ml-auto text-slate-400 text-xs transition-transform ${colapsados.includes(g.clave) ? '-rotate-90' : ''}`}></i>
+												<i class={`fas fa-chevron-down ml-auto text-slate-400 text-xs transition-transform ${cerrado(g.clave) ? '-rotate-90' : ''}`}></i>
 											</button>
+											</div>
 										</td>
 									</tr>
 								{/if}
-								{#if !colapsados.includes(g.clave)}
+								{#if !cerrado(g.clave)}
 									{#each g.items as p (p.id_personal)}
 										<tr class="border-b border-slate-100 hover:bg-orange-50/30 align-middle" ondblclick={() => (enResumen = p)}>
-											<td class="px-4 py-3">
-												<div class="flex items-center gap-3 min-w-[12rem]">
+											<td class="px-3 py-3">
+												<div class="flex items-center gap-3 min-w-[11rem]">
 													{@render foto(p, 'w-11 h-11')}
 													<div class="min-w-0">
 														<div class="font-semibold text-slate-800 [overflow-wrap:anywhere]">{nombreCompleto(p)}</div>
@@ -701,12 +798,12 @@
 													</div>
 												</div>
 											</td>
-											<td class="px-4 py-3 min-w-[10rem] max-w-[14rem]">{@render vinculo(p)}</td>
-											<td class="px-4 py-3 min-w-[8rem] max-w-[13rem]">{@render puestoCelda(p)}</td>
-											<td class="px-4 py-3 min-w-[8rem]">{@render salario(p)}</td>
-											<td class="px-4 py-3 min-w-[9rem] max-w-[13rem]">{@render listaHuelleros(p)}</td>
-											<td class="px-4 py-3 min-w-[9rem]">{@render avisos(p)}</td>
-											<td class="px-4 py-3 whitespace-nowrap">{@render acciones(p)}</td>
+											<td class="px-3 py-3 min-w-[10rem] max-w-[14rem]">{@render vinculo(p)}</td>
+											<td class="px-3 py-3 min-w-[8rem] max-w-[13rem]">{@render puestoCelda(p)}</td>
+											<td class="px-3 py-3 min-w-[8rem]">{@render salario(p)}</td>
+											<td class="px-3 py-3 min-w-[9rem] max-w-[13rem]">{@render listaHuelleros(p)}</td>
+											<td class="px-3 py-3 min-w-[9rem]">{@render avisos(p)}</td>
+											<td class="px-3 py-3 whitespace-nowrap w-px">{@render acciones(p)}</td>
 										</tr>
 									{/each}
 								{/if}
@@ -716,16 +813,20 @@
 
 					<!-- Móvil: tarjetas agrupadas -->
 					<div class="md:hidden flex flex-col">
+						<div class="flex items-center justify-end gap-1.5 px-4 py-2 text-xs font-semibold text-slate-500">Salarios {@render ojoSalarios()}</div>
 						{#each gruposPagina as g (g.clave)}
 							{#if agrupar !== 'ninguno'}
-								<button onclick={() => alternarGrupo(g.clave)} aria-expanded={!colapsados.includes(g.clave)} class="flex items-center gap-2 px-4 py-2.5 bg-slate-50 border-y border-slate-100 text-left">
+								<div class="flex items-center pl-4 bg-slate-50 border-y border-slate-100">
+								{@render puntoColor(g.clave)}
+								<button onclick={() => alternarGrupo(g.clave)} aria-expanded={!cerrado(g.clave)} class="flex-1 min-w-0 flex items-center gap-2 px-3 py-2.5 text-left">
 									<i class={`fas ${g.icono} text-slate-500`}></i>
 									<span class="text-xs font-bold text-slate-700 uppercase tracking-wide [overflow-wrap:anywhere]">{g.titulo}</span>
 									<span class="min-w-6 h-5 px-1.5 rounded-full bg-slate-200 text-slate-600 text-[11px] font-bold inline-flex items-center justify-center">{conteoGrupo[g.clave] ?? g.items.length}</span>
-									<i class={`fas fa-chevron-down ml-auto text-slate-400 text-xs transition-transform ${colapsados.includes(g.clave) ? '-rotate-90' : ''}`}></i>
+									<i class={`fas fa-chevron-down ml-auto text-slate-400 text-xs transition-transform ${cerrado(g.clave) ? '-rotate-90' : ''}`}></i>
 								</button>
+								</div>
 							{/if}
-							{#if !colapsados.includes(g.clave)}
+							{#if !cerrado(g.clave)}
 								{#each g.items as p (p.id_personal)}
 									<div class="p-4 flex flex-col gap-2.5 border-b border-slate-100">
 										<div class="flex items-start gap-3">
@@ -878,3 +979,19 @@
 	onConfirm={confirmarEliminar}
 	onClose={() => (paraEliminar = null)}
 />
+
+{#if aptitudesHover}
+	{@const c = aptitudesHover.c}
+	<div class="pointer-events-none fixed z-50 w-64 rounded-xl border border-slate-200 bg-white p-3 shadow-xl" style:left={`${aptitudesHover.x}px`} style:top={`${aptitudesHover.y}px`} transition:fade={{ duration: 100 }}>
+		<p class="mb-1.5 text-xs font-bold text-slate-700">Aptitudes · {c.cargo}</p>
+		{#each (c.aptitudes ?? []).filter((a) => a.actividad?.trim()) as a (a.actividad)}
+			<div class="flex items-center gap-2 py-0.5 text-xs text-slate-700">
+				<i class="fas fa-check text-emerald-500 text-[10px]"></i>
+				<span class="flex-1 min-w-0 [overflow-wrap:anywhere]">{a.actividad}</span>
+				{#if a.nivel}<span class={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${NIVEL_CLASE[a.nivel]}`}>{NIVELES_APTITUD.find((n) => n.value === a.nivel)?.label}</span>{/if}
+			</div>
+		{:else}
+			<p class="text-xs text-slate-400">Sin aptitudes registradas para este cargo.</p>
+		{/each}
+	</div>
+{/if}

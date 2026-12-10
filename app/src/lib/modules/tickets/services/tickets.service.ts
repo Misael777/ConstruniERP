@@ -243,7 +243,7 @@ export async function aprobarTicket(client: SupabaseClient, idTicket: number, ap
 
 /** Admin-only — rechaza un ticket resuelto, vuelve al developer con el motivo. */
 export async function rechazarTicket(client: SupabaseClient, idTicket: number, motivo: string, rechazadoPor: string | null): Promise<ServiceResult<Ticket>> {
-	return cambiarEstado(
+	const r = await cambiarEstado(
 		client,
 		idTicket,
 		'rechazado',
@@ -251,4 +251,11 @@ export async function rechazarTicket(client: SupabaseClient, idTicket: number, m
 		{ aprobado_por: rechazadoPor, aprobado_en: new Date().toISOString(), motivo_rechazo: motivo },
 		motivo
 	);
+	// Ticket #155: motivo_rechazo se limpia al volver a marcarlo resuelto (ver marcarResuelto), así que el motivo
+	// también queda como mensaje en la conversación del ticket, para que se conserve el historial de rechazos.
+	if (r.success) {
+		const c = await agregarComentario(client, idTicket, `Motivo del rechazo: ${motivo}`);
+		if (!c.success) console.warn('[tickets.service] No se pudo guardar el motivo del rechazo en la conversación:', c.message);
+	}
+	return r;
 }

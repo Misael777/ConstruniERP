@@ -11,6 +11,8 @@ import { CENTRO_COSTO_SELECT, nombreCentro } from '$lib/modules/asistencia/servi
 
 export interface Personal {
 	id_personal: number;
+	/** Ticket #118: lo que sabe hacer en campo (etiquetas libres). Sin la migración 20261127120000: undefined. */
+	aptitudes?: string[] | null;
 	pin: string;
 	nombre: string | null;
 	tipo_documento: 'DNI' | 'CE' | 'PAS';
@@ -23,12 +25,25 @@ export interface Personal {
 	direccion: string | null;
 	contacto_emergencia_nombre: string | null;
 	contacto_emergencia_telefono: string | null;
-	regimen: 'construccion_civil' | 'contrata' | 'subcontrata' | 'general' | null;
+	regimen:
+		| 'general'
+		| 'construccion_civil'
+		| 'microempresa'
+		| 'pequena_empresa'
+		| 'locacion_servicios'
+		| 'practicas_preprofesionales'
+		| 'practicas_profesionales'
+		| 'contrata'
+		| 'subcontrata'
+		| null;
 	/** Especialidad (CATEGORIAS) si el régimen es de obreros; ver usaCategoria. */
 	categoria: string | null;
 	cargo: string | null;
 	/** Cada cuánto se le paga; `monto_pago` es lo que recibe por ese periodo. */
 	periodicidad_pago: 'diaria' | 'semanal' | 'quincenal' | 'mensual' | null;
+	/** Ticket #165: días laborables por semana (6 = lunes a sábado, 7 = con domingo) de la remuneración vigente.
+	 * null = por defecto (ver diasLaborables). Migración 20261207100000. */
+	dias_laborables?: 6 | 7 | null;
 	monto_pago: number | null;
 	id_centro_costo: number | null;
 	id_horario: number | null;
@@ -51,9 +66,18 @@ export interface Personal {
 	id_empleado: number | null;
 	/** Foto del trabajador (enlace de Google Drive; ver personalFoto.ts). */
 	foto_url: string | null;
+	/** Ticket #158: DNI (PDF o imagen) y Certiadulto / Certijoven (PDF) adjuntos, enlaces de Drive. Migración 20261207110000. */
+	dni_url?: string | null;
+	certiadulto_url?: string | null;
 	/** Referente: quién lo trajo o responde por él en obra (p. ej. su subcontratista). */
 	referente_nombre: string | null;
 	referente_cargo: string | null;
+	/** Tickets #119/#118: usuario del ERP (empleados.id) que aprueba su tareo. Sin la migración 20261124120000 no viene. */
+	id_jefe_inmediato?: number | null;
+	/** Modalidad de trabajo (se muestra en el tareo de Consultoría). */
+	modalidad?: 'presencial' | 'remoto' | 'hibrido' | null;
+	/** Ticket #110: método "Registro manual": marca su ingreso y salida desde el ERP aunque su horario sea fijo. */
+	registro_manual?: boolean;
 	/** Vínculo: en planilla propia o personal de un subcontratista (null = según el régimen; ver vinculoDe). */
 	vinculo: 'planilla_propia' | 'subcontratista' | null;
 	/** Empresa empleadora si es de un subcontratista (vacío en planilla propia = la propia empresa). */
@@ -96,12 +120,58 @@ export const SEXOS = [
 	{ value: 'M', label: 'Masculino' },
 	{ value: 'F', label: 'Femenino' }
 ];
+/** Ticket #110 (punto 1): regímenes laborales y modalidades contractuales y formativas, como pidió la clienta. */
 export const REGIMENES = [
-	{ value: 'construccion_civil', label: 'Construcción civil' },
-	{ value: 'contrata', label: 'Contrata' },
-	{ value: 'subcontrata', label: 'Subcontrata' },
-	{ value: 'general', label: 'Régimen general' }
+	{ value: 'general', label: 'Régimen general', grupo: 'Regímenes laborales (planilla)' },
+	{ value: 'construccion_civil', label: 'Régimen especial de construcción civil', grupo: 'Regímenes laborales (planilla)' },
+	{ value: 'microempresa', label: 'Régimen especial de microempresa', grupo: 'Regímenes laborales (planilla)' },
+	{ value: 'pequena_empresa', label: 'Régimen especial de pequeña empresa', grupo: 'Regímenes laborales (planilla)' },
+	{ value: 'locacion_servicios', label: 'Locación de servicios', grupo: 'Modalidades de vinculación contractual y formativas' },
+	{ value: 'practicas_preprofesionales', label: 'Convenio de prácticas preprofesionales', grupo: 'Modalidades de vinculación contractual y formativas' },
+	{ value: 'practicas_profesionales', label: 'Convenio de prácticas profesionales', grupo: 'Modalidades de vinculación contractual y formativas' }
 ];
+/** Valores de la versión anterior: se siguen mostrando en las fichas que los tienen hasta que se cambien. */
+export const REGIMENES_ANTERIORES = [
+	{ value: 'contrata', label: 'Contrata (anterior)', grupo: 'Anterior' },
+	{ value: 'subcontrata', label: 'Subcontrata (anterior)', grupo: 'Anterior' }
+];
+export const TODOS_REGIMENES = [...REGIMENES, ...REGIMENES_ANTERIORES];
+/** Ticket #110 (punto 2): cargos sugeridos (el campo sigue aceptando cualquier texto). */
+/** Cargos por área (ticket #110, lista de la clienta del 26/11/2026). En la ficha se eligen de una lista agrupada;
+ * se puede escribir otro con «Otro…». */
+export const CARGOS_POR_AREA: { area: string; grupos: { grupo: string; cargos: string[] }[] }[] = [
+	{
+		area: 'Consultoría',
+		grupos: [
+			{ grupo: 'Dirección y diseño', cargos: ['Director de proyectos', 'Coordinador de proyectos', 'Arquitecto proyectista', 'Ingeniero estructural', 'Ingeniero sanitario', 'Ingeniero electricista', 'Especialista en seguridad', 'Especialista en instalaciones mecánicas', 'Especialista en gas natural'] },
+			{ grupo: 'BIM y dibujo técnico', cargos: ['BIM Manager', 'Coordinador BIM', 'Modelador BIM Arquitectura', 'Modelador BIM Estructural', 'Modelador BIM MEP (general)', 'Modelador BIM Eléctrico', 'Modelador BIM Sanitario', 'Modelador BIM Gas', 'Modelador BIM HVAC (mecánicas)', 'Dibujante CAD'] },
+			{ grupo: 'Asistencia técnica y gestión', cargos: ['Asistente de arquitectura', 'Asistente de ingeniería', 'Especialista en licencias', 'Gestor de trámites', 'Topógrafo', 'Calicatero', 'Practicante de arquitectura', 'Practicante de ingeniería'] }
+		]
+	},
+	{
+		area: 'Obra',
+		grupos: [
+			{ grupo: 'Personal técnico y administrativo', cargos: ['Gerente de obra', 'Ingeniero residente', 'Ingeniero de campo', 'Ingeniero de oficina técnica', 'Ingeniero de calidad', 'Supervisor de obra', 'Prevencionista de riesgos (SSOMA)', 'Asistente de obra', 'Administrador de obra', 'Almacenero', 'Topógrafo'] },
+			{ grupo: 'Personal obrero – Jefatura', cargos: ['Maestro de obra', 'Capataz'] },
+			{ grupo: 'Personal obrero – Operarios', cargos: ['Operario carpintero', 'Operario fierrero', 'Operario albañil', 'Operario gasfitero', 'Operario electricista', 'Operario soldador', 'Operario drywallero', 'Operario andamiero', 'Operario enchapador', 'Operario pintor', 'Operador de maquinaria'] },
+			{ grupo: 'Personal obrero – Oficiales', cargos: ['Oficial carpintero', 'Oficial fierrero', 'Oficial albañil', 'Oficial gasfitero', 'Oficial electricista', 'Oficial soldador', 'Oficial drywallero', 'Oficial andamiero', 'Oficial enchapador', 'Oficial pintor'] },
+			{ grupo: 'Personal obrero – Ayudantes', cargos: ['Ayudante carpintero', 'Ayudante fierrero', 'Ayudante albañil', 'Ayudante gasfitero', 'Ayudante electricista', 'Ayudante soldador', 'Ayudante drywallero', 'Ayudante andamiero', 'Ayudante enchapador', 'Ayudante pintor', 'Ayudante general'] }
+		]
+	},
+	{
+		area: 'Administración y corporativo',
+		grupos: [
+			{ grupo: 'Dirección y gerencia', cargos: ['Director general', 'Gerente general', 'Gerente de operaciones', 'Gerente comercial', 'Gerente de administración y finanzas'] },
+			{ grupo: 'Administración y finanzas', cargos: ['Administrador general', 'Asistente administrativo', 'Auxiliar administrativo', 'Contador', 'Asistente contable', 'Analista financiero', 'Tesorero', 'Practicante administrativo'] },
+			{ grupo: 'Recursos humanos', cargos: ['Jefe de recursos humanos', 'Asistente de recursos humanos'] },
+			{ grupo: 'Logística y compras', cargos: ['Jefe de logística', 'Asistente de logística', 'Encargado de compras', 'Almacenero'] },
+			{ grupo: 'Comercial y marketing', cargos: ['Jefe comercial', 'Asesor comercial', 'Asistente comercial', 'Coordinador de marketing', 'Community manager', 'Diseñador gráfico'] },
+			{ grupo: 'Servicios generales', cargos: ['Recepcionista', 'Personal de limpieza', 'Personal de vigilancia', 'Personal de mantenimiento', 'Conductor'] }
+		]
+	}
+];
+/** Todos los cargos de la lista (sin repetir). */
+export const CARGOS_SUGERIDOS = [...new Set(CARGOS_POR_AREA.flatMap((a) => a.grupos.flatMap((g) => g.cargos)))];
 /** Cargo del referente (a pedido del usuario). Para agregar otro, súmalo aquí. */
 export const CARGOS_REFERENTE = ['Subcontratista', 'Contratista'].map((v) => ({ value: v, label: v }));
 
@@ -130,6 +200,32 @@ export const PERIODICIDADES_PAGO = [
 	{ value: 'quincenal', label: 'Quincenal' },
 	{ value: 'mensual', label: 'Mensual' }
 ];
+/** Ticket #165 (05/12/2026): "semanal es por 6 días trabajados, no 7". Días laborables por semana de una
+ * remuneración: el elegido, o por defecto 6 en semanal (lo que pidió la clienta) y 7 en quincenal/mensual (como
+ * se calculaba hasta ahora). Diaria no aplica (null). */
+export function diasLaborables(periodicidad: string | null | undefined, dias: number | null | undefined): 6 | 7 | null {
+	if (!periodicidad || periodicidad === 'diaria') return null;
+	if (dias === 6 || dias === 7) return dias;
+	return periodicidad === 'semanal' ? 6 : 7;
+}
+/** "Semanal (6 días laborables)", "Diario (jornal)"… */
+export function periodicidadConDias(periodicidad: string | null | undefined, dias?: number | null): string {
+	const base = PERIODICIDADES_PAGO.find((p) => p.value === periodicidad)?.label ?? '';
+	const d = diasLaborables(periodicidad, dias);
+	return d ? `${base} (${d} días laborables)` : base;
+}
+/** Opciones del combo de remuneración: periodicidad + días laborables en una sola lista ("semanal:6"). */
+export const OPCIONES_PERIODICIDAD_DIAS = PERIODICIDADES_PAGO.flatMap((p) =>
+	p.value === 'diaria' ? [{ value: 'diaria', label: p.label }] : [6, 7].map((d) => ({ value: `${p.value}:${d}`, label: `${p.label} (${d} días laborables)` }))
+);
+export const valorPeriodicidadDias = (periodicidad: string | null | undefined, dias?: number | null) => {
+	const d = diasLaborables(periodicidad, dias);
+	return periodicidad ? (d ? `${periodicidad}:${d}` : periodicidad) : '';
+};
+export function leerPeriodicidadDias(valor: string): { periodicidad: 'diaria' | 'semanal' | 'quincenal' | 'mensual'; dias: 6 | 7 | null } {
+	const [per, d] = valor.split(':');
+	return { periodicidad: per as 'diaria' | 'semanal' | 'quincenal' | 'mensual', dias: d === '6' ? 6 : d === '7' ? 7 : null };
+}
 /** Texto del monto según el periodo: "Pago semanal", "Jornal diario"… */
 export const etiquetaMonto = (periodicidad: string | null) =>
 	({ diaria: 'Jornal diario', semanal: 'Pago semanal', quincenal: 'Pago quincenal', mensual: 'Sueldo mensual' })[periodicidad ?? ''] ?? 'Monto de pago';
@@ -303,7 +399,7 @@ async function sincronizarObras(client: SupabaseClient, idPersonal: number, obra
 }
 
 /** Campos de asistencia que se editan desde Asistencia → Configuración. */
-export type DatosAsistenciaPersonal = Pick<DatosPersonal, 'id_horario' | 'id_empleado' | 'consentimiento_biometrico' | 'consentimiento_fecha'>;
+export type DatosAsistenciaPersonal = Pick<DatosPersonal, 'id_horario' | 'id_empleado' | 'consentimiento_biometrico' | 'consentimiento_fecha' | 'registro_manual'>;
 
 /** Guarda solo la configuración de asistencia (horario, usuario del ERP, consentimiento) y los huelleros donde marca. */
 export async function guardarAsistenciaPersonal(client: SupabaseClient, idPersonal: number, datos: DatosAsistenciaPersonal, huelleros: number[]): Promise<void> {
@@ -314,6 +410,8 @@ export async function guardarAsistenciaPersonal(client: SupabaseClient, idPerson
 			id_empleado: datos.id_empleado,
 			consentimiento_biometrico: datos.consentimiento_biometrico,
 			consentimiento_fecha: datos.consentimiento_biometrico ? datos.consentimiento_fecha || null : null,
+			// Base sin la migración 20261125120000: la columna no existe; solo se envía si se activó.
+			...(datos.registro_manual !== undefined ? { registro_manual: datos.registro_manual } : {}),
 			updated_at: new Date().toISOString()
 		})
 		.eq('id_personal', idPersonal);
@@ -388,30 +486,75 @@ export async function eliminarPersonalPermanente(client: SupabaseClient, id: num
 	void borrarArchivosDriveHuerfanos(client, [antes?.foto_url]); // ticket #123
 }
 
-/** Un tramo del historial de cargos (personal_cargo_historial). fecha_fin vacía = cargo actual. */
+/** Ticket #144: aptitud técnica de un cargo con su nivel. */
+export type NivelAptitud = 'basico' | 'intermedio' | 'avanzado';
+export const NIVELES_APTITUD: { value: NivelAptitud; label: string }[] = [
+	{ value: 'basico', label: 'Básico' },
+	{ value: 'intermedio', label: 'Intermedio' },
+	{ value: 'avanzado', label: 'Avanzado' }
+];
+export interface AptitudCargo {
+	actividad: string;
+	nivel: NivelAptitud | null;
+}
+
+/** Un tramo del historial de cargos (personal_cargo_historial). fecha_fin vacía = cargo vigente. Ticket #144: puede haber
+ * un cargo PRINCIPAL vigente y varios SECUNDARIOS a la vez, cada uno con sus aptitudes técnicas. */
 export interface CargoHistorial {
 	id_cargo_historial?: number;
 	cargo: string;
 	fecha_inicio: string;
 	fecha_fin: string | null;
 	observacion: string | null;
+	clasificacion?: 'principal' | 'secundario';
+	aptitudes?: AptitudCargo[];
 }
 
 /** Historial de cargos de un trabajador, del más reciente al más antiguo. */
 export async function getCargosHistorial(client: SupabaseClient, idPersonal: number): Promise<CargoHistorial[]> {
-	const { data, error } = await client
-		.from('personal_cargo_historial')
-		.select('id_cargo_historial, cargo, fecha_inicio, fecha_fin, observacion')
-		.eq('id_personal', idPersonal)
-		.order('fecha_inicio', { ascending: false });
+	const consultar = (cols: string) => client.from('personal_cargo_historial').select(cols).eq('id_personal', idPersonal).order('fecha_inicio', { ascending: false });
+	let { data, error } = await consultar('id_cargo_historial, cargo, fecha_inicio, fecha_fin, observacion, clasificacion, aptitudes');
+	// Sin la migración 20261127140000: sin clasificación ni aptitudes (todos principales).
+	if (error?.code === '42703' || error?.code === 'PGRST204') ({ data, error } = await consultar('id_cargo_historial, cargo, fecha_inicio, fecha_fin, observacion'));
 	if (error) throw error;
-	return (data ?? []) as CargoHistorial[];
+	return ((data ?? []) as any[]).map((t) => ({ ...t, clasificacion: t.clasificacion ?? 'principal', aptitudes: Array.isArray(t.aptitudes) ? t.aptitudes : [] })) as CargoHistorial[];
 }
 
-/** El cargo actual: el tramo sin fecha de fin más reciente (o null si no hay ninguno abierto). */
-export function cargoActual(tramos: CargoHistorial[]): string | null {
-	const abiertos = tramos.filter((t) => !t.fecha_fin && t.cargo.trim()).sort((a, b) => b.fecha_inicio.localeCompare(a.fecha_inicio));
+/** Ticket #152: cargos abiertos (vigentes o programados) de todo el personal, para la lista de Personal: el principal
+ * primero y luego los secundarios, cada uno con sus aptitudes. Sin la migración de clasificación, todos son principales. */
+export async function getCargosAbiertosTodos(client: SupabaseClient, hoy = hoyLima()): Promise<Map<number, CargoHistorial[]>> {
+	const consultar = (cols: string) => client.from('personal_cargo_historial').select(cols).or(`fecha_fin.is.null,fecha_fin.gte.${hoy}`).order('fecha_inicio', { ascending: false });
+	let { data, error } = await consultar('id_personal, id_cargo_historial, cargo, fecha_inicio, fecha_fin, observacion, clasificacion, aptitudes');
+	if (error?.code === '42703' || error?.code === 'PGRST204') ({ data, error } = await consultar('id_personal, id_cargo_historial, cargo, fecha_inicio, fecha_fin, observacion'));
+	if (error) throw error;
+	const mapa = new Map<number, CargoHistorial[]>();
+	for (const t of (data ?? []) as any[]) {
+		if (!String(t.cargo ?? '').trim()) continue;
+		const tramo: CargoHistorial = { ...t, clasificacion: t.clasificacion ?? 'principal', aptitudes: Array.isArray(t.aptitudes) ? t.aptitudes : [] };
+		mapa.set(t.id_personal, [...(mapa.get(t.id_personal) ?? []), tramo]);
+	}
+	for (const [id, lista] of mapa)
+		mapa.set(id, lista.sort((a, b) => Number(a.clasificacion !== 'principal') - Number(b.clasificacion !== 'principal') || Number(a.fecha_inicio > hoy) - Number(b.fecha_inicio > hoy)));
+	return mapa;
+}
+
+/** ¿El tramo sigue abierto (vigente o programado)? */
+export const cargoAbierto = (t: CargoHistorial, hoy: string) => !!t.cargo.trim() && (!t.fecha_fin || t.fecha_fin >= hoy);
+
+/** El cargo PRINCIPAL vigente (el más reciente ya iniciado; si no, el próximo programado), o null. */
+export function cargoActual(tramos: CargoHistorial[], hoy = hoyLima()): string | null {
+	const abiertos = tramos
+		.filter((t) => cargoAbierto(t, hoy) && (t.clasificacion ?? 'principal') === 'principal')
+		.sort((a, b) => Number(a.fecha_inicio > hoy) - Number(b.fecha_inicio > hoy) || b.fecha_inicio.localeCompare(a.fecha_inicio));
 	return abiertos[0]?.cargo.trim() ?? null;
+}
+
+/** Aptitudes de los cargos abiertos (sin repetir): pasan a personal.aptitudes, que usa el tareo. */
+export function aptitudesDeCargos(tramos: CargoHistorial[], hoy = hoyLima()): string[] {
+	const vistos = new Map<string, string>();
+	for (const t of tramos.filter((t) => cargoAbierto(t, hoy)))
+		for (const a of t.aptitudes ?? []) if (a.actividad?.trim()) vistos.set(a.actividad.trim().toLowerCase(), a.actividad.trim());
+	return [...vistos.values()];
 }
 
 /** Guarda el historial tal como quedó en la ficha: borra los tramos quitados, actualiza los existentes e inserta los nuevos. */
@@ -424,20 +567,124 @@ export async function guardarCargosHistorial(client: SupabaseClient, idPersonal:
 		const { error } = await client.from('personal_cargo_historial').delete().in('id_cargo_historial', quitar);
 		if (error) throw error;
 	}
+	let conExtras = true;
 	const fila = (t: CargoHistorial) => ({
 		id_personal: idPersonal,
 		cargo: t.cargo.trim(),
 		fecha_inicio: t.fecha_inicio,
 		fecha_fin: t.fecha_fin || null,
-		observacion: t.observacion?.trim() || null
+		observacion: t.observacion?.trim() || null,
+		...(conExtras
+			? { clasificacion: t.clasificacion ?? 'principal', aptitudes: (t.aptitudes ?? []).filter((a) => a.actividad?.trim()).map((a) => ({ actividad: a.actividad.trim(), nivel: a.nivel ?? null })) }
+			: {})
 	});
+	const sinColumna = (e: { code?: string } | null) => e?.code === '42703' || e?.code === 'PGRST204';
 	for (const t of tramos.filter((t) => t.id_cargo_historial)) {
-		const { error } = await client.from('personal_cargo_historial').update(fila(t)).eq('id_cargo_historial', t.id_cargo_historial!);
+		let { error } = await client.from('personal_cargo_historial').update(fila(t)).eq('id_cargo_historial', t.id_cargo_historial!);
+		if (sinColumna(error)) {
+			conExtras = false;
+			({ error } = await client.from('personal_cargo_historial').update(fila(t)).eq('id_cargo_historial', t.id_cargo_historial!));
+		}
 		if (error) throw error;
 	}
-	const nuevos = tramos.filter((t) => !t.id_cargo_historial).map(fila);
+	const nuevos = tramos.filter((t) => !t.id_cargo_historial);
 	if (nuevos.length) {
-		const { error } = await client.from('personal_cargo_historial').insert(nuevos);
+		let { error } = await client.from('personal_cargo_historial').insert(nuevos.map(fila));
+		if (sinColumna(error)) {
+			conExtras = false;
+			({ error } = await client.from('personal_cargo_historial').insert(nuevos.map(fila)));
+		}
+		if (error) throw error;
+	}
+}
+
+/** Ticket #144: otros trabajadores con ese cargo y aptitudes registradas ("Importar aptitudes de otro trabajador"). */
+export async function aptitudesPorCargo(
+	client: SupabaseClient,
+	cargo: string,
+	excluirIdPersonal: number | null
+): Promise<{ idPersonal: number; nombre: string; aptitudes: AptitudCargo[] }[]> {
+	if (!cargo.trim()) return [];
+	const { data, error } = await client
+		.from('personal_cargo_historial')
+		.select('id_personal, aptitudes, fecha_inicio, personal!inner(nombres, apellidos, nombre, estado)')
+		.ilike('cargo', cargo.trim())
+		.order('fecha_inicio', { ascending: false });
+	if (error) return [];
+	const porPersona = new Map<number, { idPersonal: number; nombre: string; aptitudes: AptitudCargo[] }>();
+	for (const r of (data ?? []) as any[]) {
+		const per = Array.isArray(r.personal) ? r.personal[0] : r.personal;
+		if (r.id_personal === excluirIdPersonal || per?.estado === 'baja' || porPersona.has(r.id_personal)) continue;
+		const aptitudes = (Array.isArray(r.aptitudes) ? r.aptitudes : []) as AptitudCargo[];
+		if (!aptitudes.length) continue;
+		porPersona.set(r.id_personal, {
+			idPersonal: r.id_personal,
+			nombre: [per?.nombres, per?.apellidos].filter(Boolean).join(' ').trim() || per?.nombre || 'Trabajador',
+			aptitudes
+		});
+	}
+	return [...porPersona.values()];
+}
+
+/** Ticket #144: un tramo del historial de remuneraciones. fecha_fin vacía = vigente. */
+export interface RemuneracionHistorial {
+	id_remuneracion?: number;
+	fecha_inicio: string;
+	fecha_fin: string | null;
+	periodicidad: 'diaria' | 'semanal' | 'quincenal' | 'mensual';
+	/** Ticket #165: 6 o 7 días laborables por semana; null = por defecto (ver diasLaborables). */
+	dias_laborables?: 6 | 7 | null;
+	monto: number;
+	observacion: string | null;
+}
+
+/** Historial de remuneraciones (del más reciente al más antiguo). null si la base aún no tiene la tabla (migración
+ * 20261127140000): entonces la ficha sigue con los campos de "Condiciones actuales". */
+export async function getRemuneraciones(client: SupabaseClient, idPersonal: number): Promise<RemuneracionHistorial[] | null> {
+	const consulta = (campos: string) =>
+		client.from('personal_remuneracion_historial').select(campos).eq('id_personal', idPersonal).order('fecha_inicio', { ascending: false });
+	let { data, error } = await consulta('id_remuneracion, fecha_inicio, fecha_fin, periodicidad, dias_laborables, monto, observacion');
+	// Sin la migración 20261207100000 (columna dias_laborables) se sigue mostrando el historial, con el valor por defecto.
+	if (error && (error.code === '42703' || error.code === 'PGRST204')) ({ data, error } = await consulta('id_remuneracion, fecha_inicio, fecha_fin, periodicidad, monto, observacion'));
+	if (error) {
+		if (error.code === '42P01' || error.code === 'PGRST205' || error.code === 'PGRST204') return null;
+		throw error;
+	}
+	return ((data ?? []) as any[]).map((r) => ({ ...r, monto: Number(r.monto) }));
+}
+
+/** La remuneración vigente hoy (la más reciente ya iniciada y sin cerrar; si no, la más reciente). */
+export function remuneracionVigente(tramos: RemuneracionHistorial[], hoy = hoyLima()): RemuneracionHistorial | null {
+	const orden = [...tramos].sort((a, b) => b.fecha_inicio.localeCompare(a.fecha_inicio));
+	return orden.find((t) => t.fecha_inicio <= hoy && (!t.fecha_fin || t.fecha_fin >= hoy)) ?? orden[0] ?? null;
+}
+
+export async function guardarRemuneraciones(client: SupabaseClient, idPersonal: number, tramos: RemuneracionHistorial[], usuario: string | null): Promise<void> {
+	const { data: actuales, error: e0 } = await client.from('personal_remuneracion_historial').select('id_remuneracion').eq('id_personal', idPersonal);
+	if (e0) throw e0;
+	const quedan = new Set(tramos.filter((t) => t.id_remuneracion).map((t) => t.id_remuneracion));
+	const quitar = (actuales ?? []).map((a) => a.id_remuneracion as number).filter((id) => !quedan.has(id));
+	if (quitar.length) {
+		const { error } = await client.from('personal_remuneracion_historial').delete().in('id_remuneracion', quitar);
+		if (error) throw error;
+	}
+	const fila = (t: RemuneracionHistorial) => ({
+		id_personal: idPersonal,
+		fecha_inicio: t.fecha_inicio,
+		fecha_fin: t.fecha_fin || null,
+		periodicidad: t.periodicidad,
+		// Solo si se eligió (así una base sin la migración 20261207100000 no rechaza el guardado).
+		...(t.dias_laborables !== undefined ? { dias_laborables: t.periodicidad === 'diaria' ? null : t.dias_laborables } : {}),
+		monto: Math.round(Number(t.monto) * 100) / 100,
+		observacion: t.observacion?.trim() || null
+	});
+	for (const t of tramos.filter((t) => t.id_remuneracion)) {
+		const { error } = await client.from('personal_remuneracion_historial').update(fila(t)).eq('id_remuneracion', t.id_remuneracion!);
+		if (error) throw error;
+	}
+	const nuevos = tramos.filter((t) => !t.id_remuneracion).map((t) => ({ ...fila(t), usuario }));
+	if (nuevos.length) {
+		const { error } = await client.from('personal_remuneracion_historial').insert(nuevos);
 		if (error) throw error;
 	}
 }

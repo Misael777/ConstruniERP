@@ -6,17 +6,25 @@
 	 * "Huelleros donde marca" no depende de la obra: al elegir obra o área se marcan solos sus huelleros (y se
 	 * desmarcan los de la anterior), pero se puede elegir cualquiera, p. ej. el de oficina.
 	 */
+	import { untrack } from 'svelte';
 	import { fade, scale } from 'svelte/transition';
 	import { supabase } from '$lib/supabaseClient';
 	import { toast } from '$lib/stores/toast';
 	import { describeError } from '$lib/shared/describeError';
 	import SelectConSaldo from '$lib/shared/components/SelectConSaldo.svelte';
 	import HistorialAsignaciones from './HistorialAsignaciones.svelte';
+	import AptitudesInput from '$lib/modules/asistencia/components/AptitudesInput.svelte';
+	import InputConLista from '$lib/shared/components/InputConLista.svelte';
+	import CargoModal from './CargoModal.svelte';
+	import RemuneracionModal from './RemuneracionModal.svelte';
+	import { catalogoAptitudes } from '$lib/modules/asistencia/services/tareo.service';
 	import {
 		TIPOS_DOCUMENTO,
 		SEXOS,
 		REGIMENES,
-		CATEGORIAS,
+		REGIMENES_ANTERIORES,
+		CARGOS_SUGERIDOS,
+		CARGOS_POR_AREA,
 		CARGOS_REFERENTE,
 		VINCULOS,
 		TAMANOS_EMPRESA,
@@ -32,6 +40,14 @@
 		getCargosHistorial,
 		guardarCargosHistorial,
 		cargoActual,
+		cargoAbierto,
+		aptitudesDeCargos,
+		getRemuneraciones,
+		guardarRemuneraciones,
+		remuneracionVigente,
+		periodicidadConDias,
+		NIVELES_APTITUD,
+		type RemuneracionHistorial,
 		type CargoHistorial,
 		type Personal,
 		type DatosPersonal
@@ -42,9 +58,25 @@
 	import { reportarDiagnostico } from '$lib/shared/auditoria';
 	import { cargarFotoUsuario } from '$lib/stores/permisos.svelte';
 	import { borrarArchivosDriveHuerfanos } from '$lib/shared/borrarArchivosDrive';
+	import { uploadProjectDocument } from '$lib/shared/uploadProjectDocument';
 	import { toDriveThumbnailUrl } from '$lib/shared/drivePreview';
 	import { esTelefono } from '$lib/shared/accesoRapido';
 	import { EMPRESA_NOMBRE } from '$lib/shared/empresaConstantes';
+	import { permisosState } from '$lib/stores/permisos.svelte';
+	import EvaluarCargoModal from './EvaluarCargoModal.svelte';
+	import {
+		getDocumentosPersonal,
+		guardarDocumentosPersonal,
+		subirArchivoPersonal,
+		TIPOS_SEGURO,
+		BANCOS,
+		ASEGURADORAS,
+		DIAS_AVISO_SEGURO,
+		DIAS_AVISO_CONTRATO,
+		type ContratoPersonal,
+		type CuentaBancariaPersonal,
+		type SeguroPersonal
+	} from '$lib/modules/personal/services/personalDocumentos.service';
 
 	let {
 		open,
@@ -99,8 +131,12 @@
 		consentimiento_fecha: null,
 		id_empleado: null,
 		foto_url: null,
+		dni_url: null,
+		certiadulto_url: null,
 		referente_nombre: '',
 		referente_cargo: null,
+		id_jefe_inmediato: null,
+		modalidad: null,
 		vinculo: null,
 		empleador_nombre: '',
 		empleador_ruc: '',
@@ -110,18 +146,29 @@
 
 	let form = $state<DatosPersonal>({ ...VACIO });
 
-	/** Si la ficha tiene una categoría antigua (sin especialidad), se muestra igual para no perderla sin querer. */
-	const opcionesCategoria = $derived(
-		form.categoria && !CATEGORIAS.some((c) => c.value === form.categoria)
-			? [...CATEGORIAS, { value: form.categoria, label: `${etiquetaCategoria(form.categoria)} (anterior, elige la especialidad)`, grupo: 'Anterior' }]
-			: CATEGORIAS
-	);
 	let errores = $state<Record<string, string>>({});
 	let guardando = $state(false);
 	let huellerosElegidos = $state<number[]>([]);
 
 	$effect(() => {
 		if (!open) return;
+		const p = personal;
+		// Ticket #121 (la foto "no aparece"): este efecto solo debe correr al abrir la ficha o cambiar de trabajador.
+		// quitarFotoNueva() lee fotoNuevaUrl, y sin untrack el efecto quedaba suscrito a ella: al elegir una foto se
+		// volvía a ejecutar, borraba la foto recién elegida y reiniciaba el formulario (sin ningún error visible).
+		untrack(() => iniciarFicha(p));
+	});
+
+	// Ticket #118 (26/11/2026): aptitudes del trabajador (lo que sabe en campo); el tareo de Obra las compara con las que
+	// piden los requerimientos de personal. Ticket #144: las de cada cargo (con su nivel) se registran en el cargo; aquí
+	// quedan las "otras". personal.aptitudes = las de los cargos vigentes + las otras. Sin la migración 20261127120000
+	// no se guardan.
+	let aptitudes = $state<string[]>([]);
+	let aptitudesSugeridas = $state<string[]>([]);
+
+	function iniciarFicha(personal: Personal | null) {
+		aptitudes = [...(personal?.aptitudes ?? [])];
+		void catalogoAptitudes(supabase).then((a) => (aptitudesSugeridas = a)).catch(() => {});
 		const base: DatosPersonal = { ...VACIO };
 		if (personal) for (const k of Object.keys(VACIO) as (keyof DatosPersonal)[]) (base as any)[k] = personal[k] ?? VACIO[k];
 		// Llegó desde el huellero (solo trae su nombre en un texto): se propone primera palabra = nombres, resto =
@@ -133,11 +180,63 @@
 		}
 		form = base;
 		errores = {};
+		dniNuevo = null;
+		certNuevo = null;
 		huellerosElegidos = (personal?.personal_huellero ?? []).map((v) => v.id_dispositivo);
 		quitarFotoNueva();
 		obrasElegidas = personal ? obrasDe(personal) : [];
 		cargarCargos(personal?.id_personal ?? null);
-	});
+		cargarDocumentos(personal);
+	}
+
+	// ── Ticket #110: contratos, cuentas bancarias y seguros (historiales; se guardan con la ficha) ──
+	let contratos = $state<ContratoPersonal[]>([]);
+	let cuentas = $state<CuentaBancariaPersonal[]>([]);
+	let seguros = $state<SeguroPersonal[]>([]);
+	let docsDisponible = $state(true);
+	let subiendo = $state<string | null>(null);
+
+	async function cargarDocumentos(p: Personal | null) {
+		contratos = [];
+		seguros = [];
+		// Ficha con banco de la versión anterior (un solo campo): se propone como su cuenta principal.
+		const legado = (x: Personal | null): CuentaBancariaPersonal[] =>
+			x?.banco || x?.numero_cuenta || x?.cci ? [{ banco: x.banco ?? '', moneda: 'PEN', numero_cuenta: x.numero_cuenta ?? '', cci: x.cci ?? '', principal: true }] : [];
+		cuentas = legado(p);
+		if (!p) return;
+		try {
+			const d = await getDocumentosPersonal(supabase, p.id_personal);
+			if (personal?.id_personal !== p.id_personal) return;
+			docsDisponible = d.disponible;
+			contratos = d.contratos;
+			seguros = d.seguros;
+			cuentas = d.cuentas.length ? d.cuentas : legado(p);
+		} catch {
+			docsDisponible = false;
+		}
+	}
+
+	async function subirArchivo(e: Event, tipo: 'contrato' | 'seguro', fila: { archivo_url: string | null }, clave: string) {
+		const input = e.currentTarget as HTMLInputElement;
+		const archivo = input.files?.[0];
+		input.value = '';
+		if (!archivo) return;
+		if (archivo.size > 20 * 1024 * 1024) return void toast.error('El archivo pesa más de 20 MB.');
+		subiendo = clave;
+		try {
+			fila.archivo_url = await subirArchivoPersonal(archivo, form.numero_documento ?? '', tipo);
+			toast.success('Archivo subido. Se guarda al pulsar «Guardar cambios».');
+		} catch (err) {
+			reportarDiagnostico(`Personal: no se pudo subir el ${tipo}`, describeError(err));
+			toast.error(`No se pudo subir el archivo. ${describeError(err)}`);
+		} finally {
+			subiendo = null;
+		}
+	}
+	const elegirPrincipal = (i: number) => (cuentas = cuentas.map((c, j) => ({ ...c, principal: i === j })));
+	const opcionesRegimen = $derived(
+		form.regimen && REGIMENES_ANTERIORES.some((r) => r.value === form.regimen) ? [...REGIMENES, ...REGIMENES_ANTERIORES.filter((r) => r.value === form.regimen)] : REGIMENES
+	);
 
 	// Historial de cargos (personal_cargo_historial): varios por trabajador, cada uno con sus fechas. El tramo sin
 	// fecha "hasta" es el cargo actual y se copia a personal.cargo al guardar.
@@ -146,14 +245,25 @@
 	let erroresCargos = $state<Record<number, string>>({});
 	const hoyIso = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Lima' });
 
+	// Ticket #144: historial de remuneraciones. null = la base aún no tiene la tabla (migración 20261127140000): entonces
+	// se usan los campos de "Condiciones actuales" como antes, y los cargos no tienen clasificación ni aptitudes.
+	let remuneraciones = $state<RemuneracionHistorial[] | null>(null);
+	const conHistorialNuevo = $derived(remuneraciones !== null);
+	const diaAntes = (f: string) => new Date(Date.parse(`${f}T12:00:00Z`) - 86400000).toISOString().slice(0, 10);
+
 	async function cargarCargos(id: number | null) {
 		cargos = [];
 		erroresCargos = {};
-		if (!id) return;
+		remuneraciones = null;
 		cargandoCargos = true;
 		try {
-			const lista = await getCargosHistorial(supabase, id);
-			if (personal?.id_personal === id) cargos = lista;
+			const [lista, remus] = await Promise.all([id ? getCargosHistorial(supabase, id) : Promise.resolve([]), getRemuneraciones(supabase, id ?? 0).catch(() => null)]);
+			if ((personal?.id_personal ?? null) !== id) return;
+			cargos = lista;
+			remuneraciones = remus;
+			// Las aptitudes de los cargos se muestran con su cargo; aquí quedan solo las "otras".
+			const delCargo = new Set(aptitudesDeCargos(lista).map((a) => a.toLowerCase()));
+			aptitudes = (personal?.aptitudes ?? []).filter((a) => !delCargo.has(a.toLowerCase()));
 		} catch (err) {
 			toast.error(`No se pudo leer el historial de cargos. ${describeError(err)}`);
 		} finally {
@@ -161,19 +271,79 @@
 		}
 	}
 
-	/** Nuevo cargo: cierra el actual el día anterior (si no tenía fecha de fin) y abre uno desde hoy. */
+	// ── Registrar / editar / ver un cargo (modal con sus aptitudes técnicas) ──
+	let cargoModal = $state<{ c: CargoHistorial; indice: number | null; soloLectura: boolean } | null>(null);
+	// Ticket #152: "Evaluar cargo" (solo cargos ya guardados: la evaluación queda ligada al tramo).
+	let evaluarTramo = $state<CargoHistorial | null>(null);
 	function agregarCargo() {
-		const hoy = hoyIso();
-		const ayer = new Date(Date.parse(`${hoy}T12:00:00Z`) - 86400000).toISOString().slice(0, 10);
-		cargos = [
-			{ cargo: '', fecha_inicio: hoy, fecha_fin: null, observacion: null },
-			...cargos.map((c) => (!c.fecha_fin && c.fecha_inicio <= ayer ? { ...c, fecha_fin: ayer } : c))
-		];
+		const hayPrincipal = cargos.some((c) => cargoAbierto(c, hoyIso()) && (c.clasificacion ?? 'principal') === 'principal');
+		cargoModal = {
+			c: { cargo: '', fecha_inicio: hoyIso(), fecha_fin: null, observacion: null, clasificacion: conHistorialNuevo && hayPrincipal ? 'secundario' : 'principal', aptitudes: [] },
+			indice: null,
+			soloLectura: false
+		};
 	}
-
+	function guardarCargoModal(c: CargoHistorial) {
+		if (!cargoModal) return;
+		if (cargoModal.indice != null) {
+			const i = cargoModal.indice;
+			cargos = cargos.map((x, j) => (j === i ? c : x));
+		} else {
+			// Un nuevo cargo PRINCIPAL cierra el principal vigente el día anterior (los secundarios siguen). Sin la migración,
+			// como antes: cierra el cargo vigente.
+			const esPrincipal = (c.clasificacion ?? 'principal') === 'principal';
+			const ayer = diaAntes(c.fecha_inicio);
+			cargos = [
+				c,
+				...cargos.map((x) =>
+					esPrincipal && !x.fecha_fin && (!conHistorialNuevo || (x.clasificacion ?? 'principal') === 'principal') && x.fecha_inicio <= ayer ? { ...x, fecha_fin: ayer } : x
+				)
+			];
+		}
+		erroresCargos = {};
+		cargoModal = null;
+	}
+	/** Dar de baja un cargo vigente: queda cerrado hoy (se guarda con la ficha). */
+	function darDeBajaCargo(i: number) {
+		const hoy = hoyIso();
+		cargos = cargos.map((c, j) => (j === i ? { ...c, fecha_fin: c.fecha_inicio > hoy ? c.fecha_inicio : hoy } : c));
+	}
 	function quitarCargo(i: number) {
 		cargos = cargos.filter((_, j) => j !== i);
 		erroresCargos = {};
+	}
+
+	// ── Historial de remuneraciones ──
+	let remuModal = $state<{ r: RemuneracionHistorial; indice: number | null; soloLectura: boolean } | null>(null);
+	const remuVigente = $derived(remuneraciones ? remuneracionVigente(remuneraciones, hoyIso()) : null);
+	function nuevaRemuneracion() {
+		const v = remuVigente;
+		remuModal = { r: { fecha_inicio: hoyIso(), fecha_fin: null, periodicidad: v?.periodicidad ?? (form.periodicidad_pago as RemuneracionHistorial['periodicidad']) ?? 'semanal', monto: 0, observacion: null }, indice: null, soloLectura: false };
+	}
+	function guardarRemuModal(r: RemuneracionHistorial) {
+		if (!remuModal || !remuneraciones) return;
+		if (remuModal.indice != null) {
+			const i = remuModal.indice;
+			remuneraciones = remuneraciones.map((x, j) => (j === i ? r : x));
+		} else {
+			const ayer = diaAntes(r.fecha_inicio);
+			remuneraciones = [r, ...remuneraciones.map((x) => (!x.fecha_fin && x.fecha_inicio <= ayer ? { ...x, fecha_fin: ayer } : x))].sort((a, b) => b.fecha_inicio.localeCompare(a.fecha_inicio));
+		}
+		remuModal = null;
+		// La vigente se refleja en las condiciones de la ficha (periodicidad, monto y desde), que usan el tareo y la planilla.
+		const v = remuneracionVigente(remuneraciones, hoyIso());
+		if (v) {
+			form.periodicidad_pago = v.periodicidad as DatosPersonal['periodicidad_pago'];
+			if (v.dias_laborables !== undefined) form.dias_laborables = v.dias_laborables;
+			form.monto_pago = v.monto;
+			form.monto_pago_desde = v.fecha_inicio;
+		}
+	}
+	function estadoTramo(desde: string, hasta: string | null): { texto: string; clase: string } {
+		const hoy = hoyIso();
+		if (desde > hoy) return { texto: 'Programado', clase: 'bg-orange-50 text-orange-700 border-orange-200' };
+		if (!hasta || hasta >= hoy) return { texto: 'Vigente', clase: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+		return { texto: 'Finalizado', clase: 'bg-slate-100 text-slate-600 border-slate-200' };
 	}
 
 	function duracionCargo(c: CargoHistorial): string {
@@ -201,6 +371,19 @@
 		.eq('estado', 'activo')
 		.order('nombre')
 		.then(({ data }) => (responsablesErp = (data ?? []).filter((e) => e.nombre).map((e) => ({ value: e.nombre as string, label: e.nombre as string }))));
+	// Tickets #119/#118: usuarios del ERP (por id) para "Jefe inmediato": solo él (o un administrador) aprueba su tareo.
+	let jefesErp = $state<{ value: string; label: string }[]>([]);
+	void supabase
+		.from('empleados')
+		.select('id, nombre')
+		.eq('estado', 'activo')
+		.order('nombre')
+		.then(({ data }) => (jefesErp = (data ?? []).filter((e) => e.nombre).map((e) => ({ value: String(e.id), label: e.nombre as string }))));
+	const MODALIDADES = [
+		{ value: 'presencial', label: 'Presencial' },
+		{ value: 'remoto', label: 'Remoto' },
+		{ value: 'hibrido', label: 'Híbrido' }
+	];
 	let telefono = $state(false);
 	void esTelefono().then((v) => (telefono = v)).catch(() => {});
 	const fotoVista = $derived(fotoNuevaUrl ?? (form.foto_url ? toDriveThumbnailUrl(form.foto_url, 300) : null));
@@ -240,6 +423,35 @@
 	function quitarFoto() {
 		quitarFotoNueva();
 		form.foto_url = null;
+	}
+
+	// Ticket #158: DNI (PDF o imagen) y Certiadulto / Certijoven (PDF) adjuntos. Se suben a Drive al pulsar Guardar.
+	let dniNuevo = $state<File | null>(null);
+	let certNuevo = $state<File | null>(null);
+	/** Certijoven si tiene menos de 28 años, Certiadulto si no (es el mismo certificado). */
+	const nombreCert = $derived.by(() => {
+		if (!form.fecha_nacimiento) return 'Certiadulto / Certijoven';
+		const n = new Date(`${form.fecha_nacimiento}T12:00:00`);
+		const h = new Date();
+		const edad = h.getFullYear() - n.getFullYear() - (h.getMonth() < n.getMonth() || (h.getMonth() === n.getMonth() && h.getDate() < n.getDate()) ? 1 : 0);
+		return edad < 28 ? 'Certijoven' : 'Certiadulto';
+	});
+	function elegirDocumento(e: Event, cual: 'dni' | 'cert') {
+		const input = e.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		input.value = '';
+		if (!file) return;
+		const esPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+		const esImagen = file.type.startsWith('image/') || /\.(jpe?g|png)$/i.test(file.name);
+		if (cual === 'cert' && !esPdf) return void toast.error(`El ${nombreCert} va en PDF.`);
+		if (cual === 'dni' && !esPdf && !esImagen) return void toast.error('El DNI va en PDF o en imagen (JPG o PNG).');
+		if (file.size > 15 * 1024 * 1024) return void toast.error('El archivo pesa más de 15 MB.');
+		if (cual === 'dni') dniNuevo = file;
+		else certNuevo = file;
+	}
+	async function subirDocumentoPersonal(file: File, tipo: string): Promise<string> {
+		const { url } = await uploadProjectDocument(file, { type: 'documento', documentType: tipo, documentName: (form.numero_documento ?? '').trim() || 'sin-doc', projectName: 'Personal' });
+		return url;
 	}
 
 	// Obras o áreas (varias, a pedido del usuario 16/11/2026; personal_obra). La principal es form.id_centro_costo:
@@ -283,7 +495,9 @@
 		if (!texto(form.apellidos)) e.apellidos = 'Ingresa los apellidos.';
 		if (!form.regimen) e.regimen = 'Elige el régimen.';
 		if (form.monto_pago && !form.periodicidad_pago) e.periodicidad_pago = 'Elige cada cuánto se le paga ese monto.';
-		if (form.cci && !/^\d{20}$/.test(form.cci.trim())) e.cci = 'El CCI tiene 20 dígitos.';
+		// Ticket #110: el CCI se valida en cada cuenta bancaria de la lista.
+		const cciMal = cuentas.find((c) => c.cci.trim() && !/^\d{20}$/.test(c.cci.trim()));
+		if (cciMal) e.cci = `El CCI de la cuenta ${cciMal.banco || 'sin banco'} tiene que tener 20 dígitos.`;
 		if (form.empleador_ruc && !/^\d{11}$/.test(form.empleador_ruc.trim())) e.empleador_ruc = 'El RUC tiene 11 dígitos.';
 		if (form.fecha_cese && form.fecha_ingreso && form.fecha_cese < form.fecha_ingreso) e.fecha_cese = 'No puede ser anterior al ingreso.';
 		const ec: Record<number, string> = {};
@@ -292,7 +506,10 @@
 			else if (!c.fecha_inicio) ec[i] = 'Indica desde cuándo.';
 			else if (c.fecha_fin && c.fecha_fin < c.fecha_inicio) ec[i] = '"Hasta" no puede ser anterior a "Desde".';
 		});
-		if (cargos.filter((c) => !c.fecha_fin).length > 1) e.cargos = 'Solo un cargo puede quedar sin fecha "Hasta" (el actual).';
+		if (conHistorialNuevo) {
+			if (cargos.filter((c) => !c.fecha_fin && (c.clasificacion ?? 'principal') === 'principal').length > 1)
+				e.cargos = 'Solo un cargo PRINCIPAL puede quedar vigente (sin fecha "Hasta"); los demás deben ser secundarios o cerrarse.';
+		} else if (cargos.filter((c) => !c.fecha_fin).length > 1) e.cargos = 'Solo un cargo puede quedar sin fecha "Hasta" (el actual).';
 		erroresCargos = ec;
 		errores = e;
 		return Object.keys(e).length === 0 && Object.keys(ec).length === 0;
@@ -303,6 +520,13 @@
 			toast.error('Revisa los campos marcados en rojo.');
 			irAPrimerError();
 			return;
+		}
+		// Ticket #144: la remuneración vigente del historial es la que rige en la ficha (tareo y planilla).
+		if (remuneraciones && remuVigente) {
+			form.periodicidad_pago = remuVigente.periodicidad as DatosPersonal['periodicidad_pago'];
+			if (remuVigente.dias_laborables !== undefined) form.dias_laborables = remuVigente.dias_laborables;
+			form.monto_pago = remuVigente.monto;
+			form.monto_pago_desde = remuVigente.fecha_inicio;
 		}
 		const esCivil = usaCategoria(form.regimen);
 		const datos: DatosPersonal = {
@@ -317,6 +541,8 @@
 			contacto_emergencia_telefono: texto(form.contacto_emergencia_telefono),
 			referente_nombre: texto(form.referente_nombre),
 			referente_cargo: form.referente_cargo || null,
+			id_jefe_inmediato: form.id_jefe_inmediato ? Number(form.id_jefe_inmediato) : null,
+			modalidad: form.modalidad || null,
 			vinculo: form.vinculo || null,
 			empleador_nombre: texto(form.empleador_nombre),
 			empleador_ruc: texto(form.empleador_ruc),
@@ -353,26 +579,68 @@
 					return;
 				}
 			}
+			// Ticket #158: DNI y Certiadulto / Certijoven adjuntos.
+			for (const [nuevo, campo, tipo] of [[dniNuevo, 'dni_url', 'DNI'], [certNuevo, 'certiadulto_url', 'Certiadulto']] as const) {
+				if (!nuevo) continue;
+				try {
+					datos[campo] = await subirDocumentoPersonal(nuevo, tipo);
+				} catch (err) {
+					toast.error(`No se pudo subir el ${tipo === 'DNI' ? 'DNI' : nombreCert}. ${describeError(err)}`);
+					return;
+				}
+			}
+			// Base sin la migración 20261207110000: si la ficha nunca tuvo esos adjuntos, no se envían los campos.
+			for (const campo of ['dni_url', 'certiadulto_url'] as const) if (!datos[campo] && !personal?.[campo]) delete (datos as Partial<DatosPersonal>)[campo];
 			// Al editar, horario, usuario del ERP, consentimiento y huelleros se configuran en Asistencia → Configuración:
 			// no se envían para no pisar lo que se cambió ahí. En un alta van los huelleros de su obra o área.
 			if (personal) for (const k of ['id_horario', 'id_empleado', 'consentimiento_biometrico', 'consentimiento_fecha'] as const) delete (datos as Partial<DatosPersonal>)[k];
 			// Base sin la migración 20261121130000 (columna nueva): si no se eligió responsable, no se envía el campo.
 			if (!datos.responsable_vencimientos) delete (datos as Partial<DatosPersonal>).responsable_vencimientos;
+			// Igual con jefe inmediato y modalidad (migración 20261124120000), si la ficha nunca los tuvo.
+			if (!datos.id_jefe_inmediato && !personal?.id_jefe_inmediato) delete (datos as Partial<DatosPersonal>).id_jefe_inmediato;
+			if (!datos.modalidad && !personal?.modalidad) delete (datos as Partial<DatosPersonal>).modalidad;
 			// Huelleros: en un alta, los de su obra o área; al editar solo si cambió de obra (se cambian los de la anterior
 			// por los de la nueva, igual que «Mover»); si no, se dejan como estén en Asistencia → Configuración.
+			// Ticket #110: la cuenta principal también queda en los campos de siempre (banco, cuenta, CCI).
+			const principal = cuentas.find((c) => c.principal && c.banco.trim()) ?? cuentas.find((c) => c.banco.trim());
+			if (principal) {
+				datos.banco = principal.banco.trim() || null;
+				datos.numero_cuenta = principal.numero_cuenta.trim() || null;
+				datos.cci = principal.cci.trim() || null;
+			}
 			const obrasFinal = datos.id_centro_costo && !obrasElegidas.includes(datos.id_centro_costo) ? [datos.id_centro_costo, ...obrasElegidas] : obrasElegidas;
 			const cambioDeObra = !!personal && [...obrasDe(personal)].sort().join(',') !== [...obrasFinal].sort().join(',');
 			const fotoAnterior = personal?.foto_url ?? null;
 			const idGuardado = await guardarPersonal(supabase, personal?.id_personal ?? null, datos, !personal || cambioDeObra ? huellerosElegidos : null, obrasFinal);
 			// Ticket #123: la foto reemplazada o quitada se borra también de Drive.
 			if (fotoAnterior && datos.foto_url !== fotoAnterior) void borrarArchivosDriveHuerfanos(supabase, [fotoAnterior]);
+			for (const campo of ['dni_url', 'certiadulto_url'] as const) {
+				const antes = personal?.[campo] ?? null;
+				if (antes && datos[campo] !== antes) void borrarArchivosDriveHuerfanos(supabase, [antes]);
+			}
+			const todasAptitudes = [...new Map([...aptitudesDeCargos(cargos, hoyIso()), ...aptitudes].map((a) => [a.trim().toLowerCase(), a.trim()])).values()].filter(Boolean);
+			if (todasAptitudes.join('|') !== (personal?.aptitudes ?? []).join('|')) {
+				const { error: eApt } = await supabase.from('personal').update({ aptitudes: todasAptitudes }).eq('id_personal', idGuardado);
+				if (eApt && eApt.code !== '42703' && eApt.code !== 'PGRST204') toast.error(`La ficha se guardó, pero no sus aptitudes. ${describeError(eApt)}`);
+			}
 			try {
 				await guardarCargosHistorial(supabase, idGuardado, cargos);
+				if (remuneraciones) await guardarRemuneraciones(supabase, idGuardado, remuneraciones, permisosState.userName || null);
 			} catch (err) {
-				toast.error(`La ficha se guardó, pero no el historial de cargos. ${describeError(err)}`);
+				toast.error(`La ficha se guardó, pero no el historial de cargos o remuneraciones. ${describeError(err)}`);
 				onSaved();
 				onClose();
 				return;
+			}
+			if (docsDisponible && (contratos.length || cuentas.length || seguros.length || personal)) {
+				try {
+					await guardarDocumentosPersonal(supabase, idGuardado, { contratos, cuentas, seguros }, permisosState.userName || null);
+				} catch (err) {
+					toast.error(`La ficha se guardó, pero no los contratos, cuentas o seguros. ${describeError(err)}`);
+					onSaved();
+					onClose();
+					return;
+				}
 			}
 			toast.success(personal ? 'Ficha actualizada.' : 'Trabajador registrado.');
 			// Ticket #121: si es la ficha del propio usuario, su foto se ve al instante en la cabecera y el menú.
@@ -395,11 +663,12 @@
 		`w-full px-3 py-2.5 border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 ${errores[campo] ? 'border-rose-400' : 'border-slate-200'}`;
 
 	// ── Submenú de la ficha (a pedido del usuario, 11/11/2026): una sección a la vez, como en el diseño de referencia.
-	type Seccion = 'personales' | 'vinculo' | 'cargo' | 'beneficios' | 'pagos';
+	type Seccion = 'personales' | 'vinculo' | 'cargo' | 'aptitudes' | 'beneficios' | 'pagos';
 	const SECCIONES: { id: Seccion; titulo: string; subtitulo: string; icono: string }[] = [
 		{ id: 'personales', titulo: 'Datos personales', subtitulo: 'Identificación y contacto del trabajador.', icono: 'fa-user' },
 		{ id: 'vinculo', titulo: 'Vínculo laboral', subtitulo: 'Define la relación laboral y su vigencia.', icono: 'fa-briefcase' },
-		{ id: 'cargo', titulo: 'Cargo y remuneración', subtitulo: 'Condiciones vigentes e historial de cargos con sus fechas.', icono: 'fa-coins' },
+		{ id: 'cargo', titulo: 'Cargo y remuneración', subtitulo: 'Condiciones vigentes e historial de cargos y remuneraciones.', icono: 'fa-coins' },
+		{ id: 'aptitudes', titulo: 'Aptitudes y actitudes', subtitulo: 'Lo que sabe hacer en campo, por cargo y con su nivel.', icono: 'fa-chart-simple' },
 		{ id: 'beneficios', titulo: 'Beneficios y proyección', subtitulo: 'Beneficios y anticipo de los próximos pagos.', icono: 'fa-gift' },
 		{ id: 'pagos', titulo: 'Pagos y seguros', subtitulo: 'Abono de remuneraciones y coberturas.', icono: 'fa-shield-halved' }
 	];
@@ -475,6 +744,20 @@
 		<h4 class="text-base font-bold text-slate-800">{titulo}</h4>
 		{#if accion}{@render accion()}{/if}
 	</div>
+{/snippet}
+
+{#snippet archivo(fila: { archivo_url: string | null }, tipo: 'contrato' | 'seguro', clave: string)}
+	<span class="flex items-center gap-1.5 min-w-0">
+		{#if fila.archivo_url}
+			<a href={fila.archivo_url} target="_blank" rel="noopener noreferrer" class="text-xs text-blue-600 hover:underline truncate"><i class="fas fa-paperclip"></i> Ver</a>
+			<button type="button" onclick={() => (fila.archivo_url = null)} class="text-[11px] text-slate-400 hover:text-rose-600" title="Quitar archivo" aria-label="Quitar archivo"><i class="fas fa-xmark"></i></button>
+		{:else}
+			<label class={`text-xs font-semibold cursor-pointer ${subiendo === clave ? 'text-slate-400' : 'text-orange-600 hover:underline'}`}>
+				{#if subiendo === clave}<i class="fas fa-spinner fa-spin"></i> Subiendo…{:else}<i class="fas fa-upload"></i> Adjuntar{/if}
+				<input type="file" accept=".pdf,image/*,.doc,.docx" class="hidden" disabled={!!subiendo} onchange={(e) => subirArchivo(e, tipo, fila, clave)} />
+			</label>
+		{/if}
+	</span>
 {/snippet}
 
 {#snippet nota(texto: string)}
@@ -608,6 +891,31 @@
 								<input id="numero_documento" bind:value={form.numero_documento} maxlength="12" inputmode={form.tipo_documento === 'DNI' ? 'numeric' : 'text'} class={inputClase('numero_documento')} />
 							{/snippet}
 							{@render campo('numero_documento', 'Número de documento', true, ctlDoc)}
+							<!-- Ticket #158: documentos adjuntos del trabajador. -->
+							<div class="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
+								{#each [{ cual: 'dni' as const, titulo: 'DNI', ayuda: 'PDF o imagen (JPG o PNG)', accept: 'application/pdf,image/*', nuevo: dniNuevo, url: form.dni_url, campo: 'dni_url' as const }, { cual: 'cert' as const, titulo: nombreCert, ayuda: 'PDF', accept: 'application/pdf', nuevo: certNuevo, url: form.certiadulto_url, campo: 'certiadulto_url' as const }] as d (d.cual)}
+									<div class="flex items-center gap-3 rounded-xl border border-slate-200 px-3 py-2 min-w-0">
+										<i class={`fas ${d.cual === 'dni' ? 'fa-id-card' : 'fa-file-shield'} text-lg ${d.nuevo || d.url ? 'text-emerald-600' : 'text-slate-300'}`}></i>
+										<div class="flex-1 min-w-0">
+											<p class="text-xs font-semibold text-slate-700">{d.titulo}</p>
+											{#if d.nuevo}
+												<p class="text-[11px] text-emerald-700 truncate" title={d.nuevo.name}>✓ {d.nuevo.name} · se guarda al pulsar Guardar cambios</p>
+											{:else if d.url}
+												<a href={d.url} target="_blank" rel="noopener noreferrer" class="text-[11px] font-semibold text-blue-600 hover:underline">Ver adjunto</a>
+											{:else}
+												<p class="text-[11px] text-slate-400">Sin adjuntar · {d.ayuda}</p>
+											{/if}
+										</div>
+										<label class={`cursor-pointer shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 text-xs font-semibold hover:bg-blue-100 ${guardando ? 'opacity-50 pointer-events-none' : ''}`}>
+											<input type="file" accept={d.accept} class="hidden" onchange={(e) => elegirDocumento(e, d.cual)} disabled={guardando} />
+											<i class="fas fa-paperclip"></i> {d.nuevo || d.url ? 'Cambiar' : 'Adjuntar'}
+										</label>
+										{#if d.nuevo || d.url}
+											<button type="button" onclick={() => (d.cual === 'dni' ? (dniNuevo = null) : (certNuevo = null), (form[d.campo] = d.nuevo ? form[d.campo] : null))} disabled={guardando} title="Quitar" aria-label={`Quitar ${d.titulo}`} class="shrink-0 w-7 h-7 rounded-full text-rose-500 hover:bg-rose-50 disabled:opacity-50"><i class="fas fa-trash-alt text-xs"></i></button>
+										{/if}
+									</div>
+								{/each}
+							</div>
 							{#snippet ctlNombres()}<input id="nombres" bind:value={form.nombres} maxlength="100" class={inputClase('nombres')} />{/snippet}
 							{@render campo('nombres', 'Nombres', true, ctlNombres)}
 							{#snippet ctlApellidos()}<input id="apellidos" bind:value={form.apellidos} maxlength="100" class={inputClase('apellidos')} />{/snippet}
@@ -669,22 +977,26 @@
 								<SelectConSaldo id="referente_cargo" value={form.referente_cargo ?? ''} options={[{ value: '', label: 'Sin cargo' }, ...CARGOS_REFERENTE]} placeholder="Selecciona el cargo" encabezadoNombre="Cargo del referente" onchange={(v) => (form.referente_cargo = v || null)} />
 							{/snippet}
 							{@render campo('referente_cargo', 'Cargo del referente', false, ctlRefCargo)}
+							{#snippet ctlJefe()}
+								<SelectConSaldo id="id_jefe_inmediato" value={form.id_jefe_inmediato ? String(form.id_jefe_inmediato) : ''} options={[{ value: '', label: 'Sin jefe inmediato' }, ...jefesErp]} placeholder="Sin jefe inmediato" encabezadoNombre="Usuario" onchange={(v) => (form.id_jefe_inmediato = v ? Number(v) : null)} />
+							{/snippet}
+							{@render campo('id_jefe_inmediato', 'Jefe inmediato', false, ctlJefe, 'Usuario del ERP que aprueba su tareo (además del administrador).')}
+							{#snippet ctlModalidad()}
+								<SelectConSaldo id="modalidad" value={form.modalidad ?? ''} options={[{ value: '', label: 'Sin indicar' }, ...MODALIDADES]} placeholder="Sin indicar" encabezadoNombre="Modalidad" onchange={(v) => (form.modalidad = (v || null) as DatosPersonal['modalidad'])} />
+							{/snippet}
+							{@render campo('modalidad', 'Modalidad', false, ctlModalidad, 'Presencial, remoto o híbrido.')}
 
 							{@render subtitulo('Régimen')}
 							{#snippet ctlRegimen()}
-								<SelectConSaldo id="regimen" value={form.regimen ?? ''} options={REGIMENES} placeholder="Selecciona el régimen" hasError={!!errores.regimen} encabezadoNombre="Régimen" onchange={elegirRegimen} />
+								<SelectConSaldo id="regimen" value={form.regimen ?? ''} options={opcionesRegimen} placeholder="Selecciona el régimen" hasError={!!errores.regimen} encabezadoNombre="Régimen" onchange={elegirRegimen} />
 							{/snippet}
 							{@render campo('regimen', 'Régimen laboral', true, ctlRegimen)}
 							{#snippet ctlTamano()}
 								<SelectConSaldo id="empleador_tamano" value={form.empleador_tamano ?? ''} options={[{ value: '', label: 'Sin indicar' }, ...TAMANOS_EMPRESA]} placeholder="Sin indicar" encabezadoNombre="Régimen de la empresa" onchange={(v) => (form.empleador_tamano = (v || null) as DatosPersonal['empleador_tamano'])} />
 							{/snippet}
 							{@render campo('empleador_tamano', 'Régimen de la empresa', false, ctlTamano, 'MYPE (micro o pequeña empresa) o régimen general.')}
-							{#if usaCategoria(form.regimen)}
-								{#snippet ctlCat()}
-									<SelectConSaldo id="categoria" value={form.categoria ?? ''} options={opcionesCategoria} placeholder="Selecciona la categoría" encabezadoNombre="Categoría" onchange={(v) => (form.categoria = v as DatosPersonal['categoria'])} />
-								{/snippet}
-								{@render campo('categoria', 'Categoría (construcción civil)', false, ctlCat)}
-							{/if}
+							<!-- Ticket #157: ya no se pide "Categoría (construcción civil)" — el cargo y su remuneración se manejan en
+							     "Cargo y remuneración". El valor que ya tuviera guardado se conserva (respaldo de "Cargo vigente"). -->
 
 							{@render subtitulo('Fechas y estado')}
 							{#snippet ctlIngreso()}<input id="fecha_ingreso" type="date" bind:value={form.fecha_ingreso} class={inputClase('fecha_ingreso')} />{/snippet}
@@ -707,6 +1019,32 @@
 								<span class="text-xs text-slate-400">Se calcula con la fecha de cese.</span>
 							</div>
 
+							{#snippet accionContrato()}{@render botonNaranja('Agregar contrato', () => (contratos = [{ numero: '', fecha_inicio: hoyIso(), fecha_fin: null, archivo_url: null, observacion: '' }, ...contratos]))}{/snippet}
+							{@render subtitulo('Contratos', docsDisponible ? accionContrato : undefined)}
+							<div class="sm:col-span-2 flex flex-col gap-2">
+								{#if !docsDisponible}
+									<span class="text-xs text-amber-700">Falta actualizar la base de datos para registrar contratos.</span>
+								{:else if !contratos.length}
+									<span class="text-xs text-slate-400 italic">Sin contratos. Pulsa «Agregar contrato»: guarda su número, vigencia y el archivo; el ERP avisa 1 mes antes de que venza.</span>
+								{:else}
+									<div class="border border-slate-200 rounded-xl overflow-hidden">
+										<div class="hidden sm:grid grid-cols-[minmax(0,1fr)_9rem_9rem_8rem_6.5rem_2.5rem] gap-2 px-3 py-2 bg-slate-100 text-xs font-semibold text-slate-600">
+											<span>N.º de contrato</span><span>Desde</span><span>Vence</span><span>Archivo</span><span>Estado</span><span class="sr-only">Quitar</span>
+										</div>
+										{#each contratos as c, i (c.id_contrato ?? `n${i}`)}
+											<div class="grid grid-cols-2 sm:grid-cols-[minmax(0,1fr)_9rem_9rem_8rem_6.5rem_2.5rem] items-center gap-2 px-3 py-2 border-t border-slate-100 first:border-t-0 text-sm">
+												<input bind:value={c.numero} maxlength="60" placeholder="Ej. 015-2026" aria-label="Número de contrato" class="col-span-2 sm:col-span-1 px-2.5 py-1.5 border border-slate-200 rounded-lg text-sm" />
+												<input type="date" bind:value={c.fecha_inicio} aria-label="Desde" class="px-2 py-1.5 border border-slate-200 rounded-lg text-sm" />
+												<input type="date" value={c.fecha_fin ?? ''} oninput={(e) => (c.fecha_fin = e.currentTarget.value || null)} aria-label="Vencimiento" class="px-2 py-1.5 border border-slate-200 rounded-lg text-sm" />
+												{@render archivo(c, 'contrato', `c${i}`)}
+												<span>{@render insignia(estadoVence(c.fecha_fin, DIAS_AVISO_CONTRATO))}</span>
+												<button type="button" onclick={() => (contratos = contratos.filter((_, j) => j !== i))} title="Quitar contrato" aria-label="Quitar contrato" class="justify-self-end w-8 h-8 rounded-full text-rose-500 hover:bg-rose-50"><i class="fas fa-trash-can text-xs"></i></button>
+											</div>
+										{/each}
+									</div>
+								{/if}
+							</div>
+
 							{@render subtitulo('Historial de obras, huelleros y referentes')}
 							<div class="sm:col-span-2">
 								{#if personal}
@@ -716,11 +1054,12 @@
 								{/if}
 							</div>
 						{:else if seccion === 'cargo'}
+							{@const secundarios = cargos.filter((c) => cargoAbierto(c, hoyIso()) && c.clasificacion === 'secundario').length}
 							<div class="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
 								{#each [
-									{ icono: 'fa-briefcase', titulo: 'Cargo vigente', valor: cargoVigente || (usaCategoria(form.regimen) && form.categoria ? etiquetaCategoria(form.categoria) : null), extra: null },
-									{ icono: 'fa-coins', titulo: 'Remuneración vigente', valor: form.periodicidad_pago ? soles(form.monto_pago) : null, extra: form.periodicidad_pago ? etiqueta(PERIODICIDADES_PAGO, form.periodicidad_pago) : null },
-									{ icono: 'fa-calendar', titulo: 'Vigencia actual', valor: form.monto_pago_desde ? `Desde ${fechaCorta(form.monto_pago_desde)}` : null, extra: null }
+									{ icono: 'fa-briefcase', titulo: conHistorialNuevo ? 'Cargo principal vigente' : 'Cargo vigente', valor: cargoVigente || (usaCategoria(form.regimen) && form.categoria ? etiquetaCategoria(form.categoria) : null), extra: secundarios ? `+ ${secundarios} cargo${secundarios === 1 ? '' : 's'} secundario${secundarios === 1 ? '' : 's'}` : null },
+									{ icono: 'fa-coins', titulo: 'Remuneración vigente', valor: form.periodicidad_pago ? soles(form.monto_pago) : null, extra: form.periodicidad_pago ? periodicidadConDias(form.periodicidad_pago, form.dias_laborables) : null },
+									{ icono: 'fa-calendar', titulo: 'Vigente desde', valor: form.monto_pago_desde ? fechaCorta(form.monto_pago_desde) : null, extra: null }
 								] as t}
 									<div class="flex items-center gap-3 rounded-xl border border-slate-200 p-3 min-w-0">
 										<span class="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0"><i class={`fas ${t.icono}`}></i></span>
@@ -733,52 +1072,146 @@
 								{/each}
 							</div>
 
-							{@render subtitulo('Condiciones actuales')}
-							{#snippet ctlPeriodicidad()}
-								<SelectConSaldo id="periodicidad_pago" value={form.periodicidad_pago ?? ''} options={PERIODICIDADES_PAGO} placeholder="Selecciona la periodicidad" hasError={!!errores.periodicidad_pago} encabezadoNombre="Periodicidad" onchange={(v) => (form.periodicidad_pago = (v || null) as DatosPersonal['periodicidad_pago'])} />
-							{/snippet}
-							{@render campo('periodicidad_pago', 'Periodicidad', false, ctlPeriodicidad)}
-							{#snippet ctlMonto()}<input id="monto_pago" type="number" min="0" step="0.01" bind:value={form.monto_pago} disabled={!form.periodicidad_pago} placeholder={form.periodicidad_pago ? '0.00' : 'Elige primero la periodicidad'} class={`${inputClase('monto_pago')} disabled:bg-slate-50`} />{/snippet}
-							{@render campo('monto_pago', `${etiquetaMonto(form.periodicidad_pago)} (S/)`, false, ctlMonto, form.periodicidad_pago ? 'Monto bruto que recibe en cada periodo de pago.' : undefined)}
-							{#snippet ctlMontoDesde()}<input id="monto_pago_desde" type="date" bind:value={form.monto_pago_desde} disabled={!form.periodicidad_pago} class={`${inputClase('monto_pago_desde')} disabled:bg-slate-50`} />{/snippet}
-							{@render campo('monto_pago_desde', 'Vigente desde', false, ctlMontoDesde, 'Desde cuándo rige este monto.')}
+							{#if !conHistorialNuevo}
+								{@render subtitulo('Condiciones actuales')}
+								{#snippet ctlPeriodicidad()}
+									<SelectConSaldo id="periodicidad_pago" value={form.periodicidad_pago ?? ''} options={PERIODICIDADES_PAGO} placeholder="Selecciona la periodicidad" hasError={!!errores.periodicidad_pago} encabezadoNombre="Periodicidad" onchange={(v) => (form.periodicidad_pago = (v || null) as DatosPersonal['periodicidad_pago'])} />
+								{/snippet}
+								{@render campo('periodicidad_pago', 'Periodicidad', false, ctlPeriodicidad)}
+								{#snippet ctlMonto()}<input id="monto_pago" type="number" min="0" step="0.01" bind:value={form.monto_pago} disabled={!form.periodicidad_pago} placeholder={form.periodicidad_pago ? '0.00' : 'Elige primero la periodicidad'} class={`${inputClase('monto_pago')} disabled:bg-slate-50`} />{/snippet}
+								{@render campo('monto_pago', `${etiquetaMonto(form.periodicidad_pago)} (S/)`, false, ctlMonto, form.periodicidad_pago ? 'Monto bruto que recibe en cada periodo de pago.' : undefined)}
+								{#snippet ctlMontoDesde()}<input id="monto_pago_desde" type="date" bind:value={form.monto_pago_desde} disabled={!form.periodicidad_pago} class={`${inputClase('monto_pago_desde')} disabled:bg-slate-50`} />{/snippet}
+								{@render campo('monto_pago_desde', 'Vigente desde', false, ctlMontoDesde, 'Desde cuándo rige este monto.')}
+							{/if}
 
-							{#snippet accionCargo()}{@render botonNaranja('Registrar cambio de cargo', agregarCargo)}{/snippet}
+							{#snippet accionCargo()}{@render botonNaranja('Registrar cargo', agregarCargo)}{/snippet}
 							{@render subtitulo('Historial de cargos', accionCargo)}
 							<div class="sm:col-span-2 flex flex-col gap-2">
 								{#if cargandoCargos}
 									<span class="text-xs text-slate-400"><i class="fas fa-spinner fa-spin"></i> Cargando historial…</span>
 								{:else if !cargos.length}
-									<span class="text-xs text-slate-400 italic">Sin cargos registrados. Pulsa «Registrar cambio de cargo».</span>
+									<span class="text-xs text-slate-400 italic">Sin cargos registrados. Pulsa «Registrar cargo».</span>
 								{:else}
-									<div class="border border-slate-200 rounded-xl overflow-hidden">
-										<div class="hidden sm:grid grid-cols-[9rem_9rem_minmax(0,1fr)_6.5rem_2.5rem] gap-2 px-3 py-2 bg-slate-100 text-xs font-semibold text-slate-600">
-											<span>Desde</span><span>Hasta</span><span>Cargo</span><span>Estado</span><span class="sr-only">Acciones</span>
-										</div>
-										{#each cargos as c, i (c.id_cargo_historial ?? `n${i}`)}
-											<div class={`grid grid-cols-2 sm:grid-cols-[9rem_9rem_minmax(0,1fr)_6.5rem_2.5rem] items-center gap-2 px-3 py-2 border-t border-slate-100 first:border-t-0 ${erroresCargos[i] ? 'bg-rose-50/50' : ''}`}>
-												<label class="flex flex-col gap-0.5 text-[11px] text-slate-500 sm:contents">
-													<span class="sm:hidden">Desde</span>
-													<input type="date" bind:value={c.fecha_inicio} aria-label="Desde" class="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-sm text-slate-700" />
-												</label>
-												<label class="flex flex-col gap-0.5 text-[11px] text-slate-500 sm:contents">
-													<span class="sm:hidden">Hasta</span>
-													<input type="date" value={c.fecha_fin ?? ''} oninput={(e) => (c.fecha_fin = e.currentTarget.value || null)} aria-label="Hasta" class="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-sm text-slate-700" />
-												</label>
-												<span class="col-span-2 sm:col-span-1 flex flex-col gap-0.5 min-w-0">
-													<input id={`cargo_${i}`} bind:value={c.cargo} maxlength="100" placeholder="Ej. Maestro de obra" aria-label="Cargo" class="w-full min-w-0 px-2.5 py-1.5 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-400" />
-													<span class="text-[11px] text-slate-400">{duracionCargo(c)}</span>
-												</span>
-												<span>{@render insignia(estadoCargo(c))}</span>
-												<button type="button" onclick={() => quitarCargo(i)} title="Quitar este tramo" aria-label="Quitar este tramo" class="justify-self-end w-8 h-8 rounded-full text-rose-500 hover:bg-rose-50"><i class="fas fa-trash-can text-xs"></i></button>
-												{#if erroresCargos[i]}<span class="col-span-2 sm:col-span-5 text-xs text-rose-600">{erroresCargos[i]}</span>{/if}
-											</div>
-										{/each}
+									<div class="border border-slate-200 rounded-xl overflow-x-auto">
+										<table class="w-full text-sm">
+											<thead class="bg-slate-100 text-xs text-slate-600">
+												<tr>
+													<th class="px-3 py-2 text-left font-semibold">Desde</th>
+													<th class="px-3 py-2 text-left font-semibold">Hasta</th>
+													<th class="px-3 py-2 text-left font-semibold">Cargo</th>
+													{#if conHistorialNuevo}<th class="px-3 py-2 text-left font-semibold">Clasificación</th>{/if}
+													<th class="px-3 py-2 text-left font-semibold">Estado</th>
+													<th class="px-3 py-2 text-center font-semibold">Acción</th>
+												</tr>
+											</thead>
+											<tbody>
+												{#each cargos as c, i (c.id_cargo_historial ?? `n${i}`)}
+													{@const est = estadoTramo(c.fecha_inicio, c.fecha_fin)}
+													<tr class={`border-t border-slate-100 ${erroresCargos[i] ? 'bg-rose-50/50' : est.texto === 'Vigente' ? 'bg-emerald-50/40' : ''}`}>
+														<td class="px-3 py-2 tabular-nums">{fechaCorta(c.fecha_inicio) ?? '—'}</td>
+														<td class="px-3 py-2 tabular-nums">{c.fecha_fin ? fechaCorta(c.fecha_fin) : '—'}</td>
+														<td class="px-3 py-2">
+															<span class="font-medium text-slate-800">{c.cargo || '—'}</span>
+															{#if c.aptitudes?.length}<span class="block text-[11px] text-slate-400">{c.aptitudes.length} aptitud{c.aptitudes.length === 1 ? '' : 'es'} · {duracionCargo(c)}</span>{:else}<span class="block text-[11px] text-slate-400">{duracionCargo(c)}</span>{/if}
+														</td>
+														{#if conHistorialNuevo}<td class="px-3 py-2 text-slate-600">{c.clasificacion === 'secundario' ? 'Secundario' : 'Principal'}</td>{/if}
+														<td class="px-3 py-2">{@render insignia(est)}</td>
+														<td class="px-3 py-2">
+															<div class="flex items-center justify-center gap-1">
+																<button type="button" onclick={() => (cargoModal = { c: { ...c, aptitudes: [...(c.aptitudes ?? [])] }, indice: i, soloLectura: true })} title="Ver" aria-label="Ver cargo" class="w-8 h-8 rounded-full text-blue-600 hover:bg-blue-50"><i class="fas fa-eye text-xs"></i></button>
+																{#if c.id_cargo_historial && personal?.id_personal}
+																	<button type="button" onclick={() => (evaluarTramo = c)} title="Evaluar cargo" aria-label="Evaluar cargo" class="w-8 h-8 rounded-full text-blue-600 hover:bg-blue-50"><i class="fas fa-clipboard-check text-xs"></i></button>
+																{/if}
+																<button type="button" onclick={() => (cargoModal = { c: { ...c, aptitudes: [...(c.aptitudes ?? [])] }, indice: i, soloLectura: false })} title="Editar" aria-label="Editar cargo" class="w-8 h-8 rounded-full text-blue-600 hover:bg-blue-50"><i class="fas fa-pen text-xs"></i></button>
+																{#if !c.id_cargo_historial}
+																	<button type="button" onclick={() => quitarCargo(i)} title="Quitar (aún no se guardó)" aria-label="Quitar cargo" class="w-8 h-8 rounded-full text-rose-500 hover:bg-rose-50"><i class="fas fa-trash-can text-xs"></i></button>
+																{:else if est.texto !== 'Finalizado'}
+																	<button type="button" onclick={() => darDeBajaCargo(i)} title="Cierra el cargo con la fecha de hoy" class="px-2 py-0.5 rounded-md border border-rose-300 text-rose-600 text-xs font-semibold hover:bg-rose-50">Dar de baja</button>
+																{/if}
+															</div>
+														</td>
+													</tr>
+													{#if erroresCargos[i]}<tr><td colspan="6" class="px-3 pb-2 text-xs text-rose-600">{erroresCargos[i]}</td></tr>{/if}
+												{/each}
+											</tbody>
+										</table>
 									</div>
 								{/if}
 								{#if errores.cargos}<span class="text-xs text-rose-600">{errores.cargos}</span>{/if}
 							</div>
-							{@render nota('Cada tramo conserva su cargo, sin fechas superpuestas. El que no tiene fecha «Hasta» es el cargo vigente; si su «Desde» es futuro queda como Programado.')}
+							{@render nota(conHistorialNuevo ? 'Un cargo principal vigente y los secundarios que haga a la vez. Al registrar un nuevo cargo principal, el anterior se cierra el día antes. Los cambios se guardan con «Guardar».' : 'Cada tramo conserva su cargo, sin fechas superpuestas. El que no tiene fecha «Hasta» es el cargo vigente.')}
+
+							{#if conHistorialNuevo}
+								{#snippet accionRemu()}{@render botonNaranja('Registrar cambio de remuneración', nuevaRemuneracion)}{/snippet}
+								{@render subtitulo('Historial de remuneraciones', accionRemu)}
+								<div class="sm:col-span-2 flex flex-col gap-2">
+									{#if !remuneraciones?.length}
+										<span class="text-xs text-slate-400 italic">Sin remuneraciones registradas. Pulsa «Registrar cambio de remuneración».</span>
+									{:else}
+										<div class="border border-slate-200 rounded-xl overflow-x-auto">
+											<table class="w-full text-sm">
+												<thead class="bg-slate-100 text-xs text-slate-600">
+													<tr>
+														<th class="px-3 py-2 text-left font-semibold">Desde</th>
+														<th class="px-3 py-2 text-left font-semibold">Hasta</th>
+														<th class="px-3 py-2 text-left font-semibold">Periodicidad</th>
+														<th class="px-3 py-2 text-right font-semibold">Monto base (S/)</th>
+														<th class="px-3 py-2 text-left font-semibold">Estado</th>
+														<th class="px-3 py-2 text-center font-semibold">Acción</th>
+													</tr>
+												</thead>
+												<tbody>
+													{#each remuneraciones as r, i (r.id_remuneracion ?? `r${i}`)}
+														{@const est = estadoTramo(r.fecha_inicio, r.fecha_fin)}
+														<tr class={`border-t border-slate-100 ${est.texto === 'Vigente' ? 'bg-emerald-50/40' : ''}`}>
+															<td class="px-3 py-2 tabular-nums">{fechaCorta(r.fecha_inicio)}</td>
+															<td class="px-3 py-2 tabular-nums">{r.fecha_fin ? fechaCorta(r.fecha_fin) : '—'}</td>
+															<td class="px-3 py-2">{periodicidadConDias(r.periodicidad, r.dias_laborables)}</td>
+															<td class="px-3 py-2 text-right tabular-nums">{Number(r.monto).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+															<td class="px-3 py-2">{@render insignia(est)}</td>
+															<td class="px-3 py-2">
+																<div class="flex items-center justify-center gap-1">
+																	<button type="button" onclick={() => (remuModal = { r: { ...r }, indice: i, soloLectura: true })} title="Ver" aria-label="Ver remuneración" class="w-8 h-8 rounded-full text-blue-600 hover:bg-blue-50"><i class="fas fa-eye text-xs"></i></button>
+																	<button type="button" onclick={() => (remuModal = { r: { ...r }, indice: i, soloLectura: false })} title="Editar" aria-label="Editar remuneración" class="w-8 h-8 rounded-full text-blue-600 hover:bg-blue-50"><i class="fas fa-pen text-xs"></i></button>
+																	{#if !r.id_remuneracion}<button type="button" onclick={() => (remuneraciones = remuneraciones!.filter((_, j) => j !== i))} title="Quitar (aún no se guardó)" aria-label="Quitar remuneración" class="w-8 h-8 rounded-full text-rose-500 hover:bg-rose-50"><i class="fas fa-trash-can text-xs"></i></button>{/if}
+																</div>
+															</td>
+														</tr>
+													{/each}
+												</tbody>
+											</table>
+										</div>
+									{/if}
+								</div>
+								{@render nota('La remuneración vigente es la que usan el tareo y la planilla. Al registrar un cambio, la anterior se cierra el día antes.')}
+							{/if}
+						{:else if seccion === 'aptitudes'}
+							{@render subtitulo('Aptitudes por cargo')}
+							<div class="sm:col-span-2 flex flex-col gap-2">
+								{#each cargos.filter((c) => cargoAbierto(c, hoyIso())) as c, k (c.id_cargo_historial ?? `a${k}`)}
+									<div class="rounded-xl border border-slate-200 p-3">
+										<div class="flex items-center gap-2 mb-2">
+											<span class="font-semibold text-slate-800">{c.cargo}</span>
+											{#if conHistorialNuevo}<span class="text-xs text-slate-500">· {c.clasificacion === 'secundario' ? 'Secundario' : 'Principal'}</span>{/if}
+											<button type="button" onclick={() => { const i = cargos.indexOf(c); cargoModal = { c: { ...c, aptitudes: [...(c.aptitudes ?? [])] }, indice: i, soloLectura: false }; }} class="ml-auto text-xs text-blue-600 hover:underline">Editar aptitudes</button>
+										</div>
+										<div class="flex flex-wrap gap-1.5">
+											{#each c.aptitudes ?? [] as a (a.actividad)}
+												<span class="inline-flex items-center gap-1 rounded-full bg-blue-50 border border-blue-200 px-2 py-0.5 text-xs text-blue-700">{a.actividad}{#if a.nivel}<b class="font-semibold">· {NIVELES_APTITUD.find((n) => n.value === a.nivel)?.label}</b>{/if}</span>
+											{:else}
+												<span class="text-xs text-slate-400 italic">Sin aptitudes registradas para este cargo.</span>
+											{/each}
+										</div>
+									</div>
+								{:else}
+									<span class="text-xs text-slate-400 italic">Sin cargos vigentes. Registra su cargo en «Cargo y remuneración».</span>
+								{/each}
+							</div>
+							{@render subtitulo('Otras aptitudes')}
+							<div class="sm:col-span-2 flex flex-col gap-1">
+								<AptitudesInput id="aptitudes_personal" bind:value={aptitudes} sugerencias={aptitudesSugeridas} placeholder="Ej. Lectura de planos… y pulsa Enter" />
+								<span class="text-xs text-slate-400">Lo que sabe hacer en campo fuera de sus cargos. En el tareo (Proyección) todas sus aptitudes se comparan con las que pide cada requerimiento de personal.</span>
+							</div>
 						{:else if seccion === 'beneficios'}
 							<div class="sm:col-span-2 flex flex-col items-center text-center gap-3 rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 px-6 py-10">
 								<span class="w-12 h-12 rounded-2xl bg-orange-50 text-orange-500 flex items-center justify-center text-xl"><i class="fas fa-gift"></i></span>
@@ -786,13 +1219,32 @@
 								<p class="text-sm text-slate-500 max-w-md">Esta sección queda reservada para gratificaciones, bonos y su proyección en cuentas por pagar. Todavía no se guardan en el ERP.</p>
 							</div>
 						{:else if seccion === 'pagos'}
-							{@render subtitulo('Datos de pago')}
-							{#snippet ctlBanco()}<input id="banco" bind:value={form.banco} maxlength="60" placeholder="Ej. BCP" class={inputClase('banco')} />{/snippet}
-							{@render campo('banco', 'Banco', false, ctlBanco)}
-							{#snippet ctlCuenta()}<input id="numero_cuenta" bind:value={form.numero_cuenta} maxlength="30" class={inputClase('numero_cuenta')} />{/snippet}
-							{@render campo('numero_cuenta', 'Número de cuenta (haberes)', false, ctlCuenta)}
-							{#snippet ctlCci()}<input id="cci" bind:value={form.cci} maxlength="20" inputmode="numeric" class={inputClase('cci')} />{/snippet}
-							{@render campo('cci', 'CCI', false, ctlCci, '20 dígitos.')}
+							{#snippet accionCuenta()}{@render botonNaranja('Agregar cuenta', () => (cuentas = [...cuentas, { banco: '', moneda: 'PEN', numero_cuenta: '', cci: '', principal: !cuentas.length }]))}{/snippet}
+							{@render subtitulo('Cuentas bancarias', docsDisponible ? accionCuenta : undefined)}
+							<div class="sm:col-span-2 flex flex-col gap-2">
+								{#if !docsDisponible}
+									<span class="text-xs text-amber-700">Falta actualizar la base de datos para registrar varias cuentas.</span>
+								{:else if !cuentas.length}
+									<span class="text-xs text-slate-400 italic">Sin cuentas. Puede tener varias (BCP, BBVA, Interbank…); la principal es la que se usa para pagarle.</span>
+								{:else}
+									<div class="border border-slate-200 rounded-xl overflow-hidden">
+										<div class="hidden sm:grid grid-cols-[minmax(0,1fr)_5.5rem_minmax(0,1fr)_minmax(0,1fr)_6rem_2.5rem] gap-2 px-3 py-2 bg-slate-100 text-xs font-semibold text-slate-600">
+											<span>Banco</span><span>Moneda</span><span>N.º de cuenta</span><span>CCI</span><span>Principal</span><span class="sr-only">Quitar</span>
+										</div>
+										{#each cuentas as c, i (c.id_cuenta ?? `n${i}`)}
+											<div class="grid grid-cols-2 sm:grid-cols-[minmax(0,1fr)_5.5rem_minmax(0,1fr)_minmax(0,1fr)_6rem_2.5rem] items-center gap-2 px-3 py-2 border-t border-slate-100 first:border-t-0 text-sm">
+												<InputConLista bind:value={c.banco} opciones={BANCOS} maxlength={60} placeholder="Banco" ariaLabel="Banco" class="w-full min-w-0 px-2.5 py-1.5 border border-slate-200 rounded-lg text-sm" />
+												<select bind:value={c.moneda} aria-label="Moneda" class="px-2 py-1.5 border border-slate-200 rounded-lg text-sm"><option value="PEN">S/</option><option value="USD">US$</option></select>
+												<input bind:value={c.numero_cuenta} maxlength="30" placeholder="N.º de cuenta" aria-label="Número de cuenta" class="px-2.5 py-1.5 border border-slate-200 rounded-lg text-sm" />
+												<input bind:value={c.cci} maxlength="20" inputmode="numeric" placeholder="CCI (20 dígitos)" aria-label="CCI" class="px-2.5 py-1.5 border border-slate-200 rounded-lg text-sm" />
+												<label class="flex items-center gap-1.5 text-xs text-slate-600"><input type="radio" name="cuenta-principal" checked={c.principal} onchange={() => elegirPrincipal(i)} /> Principal</label>
+												<button type="button" onclick={() => (cuentas = cuentas.filter((_, j) => j !== i))} title="Quitar cuenta" aria-label="Quitar cuenta" class="justify-self-end w-8 h-8 rounded-full text-rose-500 hover:bg-rose-50"><i class="fas fa-trash-can text-xs"></i></button>
+											</div>
+										{/each}
+									</div>
+								{/if}
+								{#if errores.cci}<span class="text-xs text-rose-600">{errores.cci}</span>{/if}
+							</div>
 
 							{@render subtitulo('Afiliación previsional')}
 							{#snippet ctlPension()}
@@ -804,18 +1256,53 @@
 								{@render campo('cuspp', 'CUSPP', false, ctlCuspp)}
 							{/if}
 
-							{@render subtitulo('Seguros y salud ocupacional')}
+							<!-- Ticket #110 (26/11/2026, "que no esté todo amontonado"): un bloque por seguro, cada uno con su historial. -->
+							{#each TIPOS_SEGURO as ts (ts.value)}
+								{@const filasTipo = seguros.map((s, i) => ({ s, i })).filter((x) => x.s.tipo === ts.value)}
+								{#snippet accionSeguro()}{@render botonNaranja(`Agregar ${ts.label}`, () => (seguros = [{ tipo: ts.value, aseguradora: '', poliza: '', fecha_inicio: hoyIso(), fecha_fin: null, archivo_url: null }, ...seguros]))}{/snippet}
+								{@render subtitulo(ts.label, docsDisponible ? accionSeguro : undefined)}
+								<div class="sm:col-span-2 flex flex-col gap-2">
+									{#if !docsDisponible}
+										<span class="text-xs text-amber-700">Falta actualizar la base de datos para registrar el historial de seguros.</span>
+									{:else if !filasTipo.length}
+										<span class="text-xs text-slate-400 italic">Sin registros de {ts.label}.{ts.value === 'vida_ley' ? '' : ' Se agrega cada renovación con su archivo; el historial queda completo.'}</span>
+									{:else}
+										<div class="border border-slate-200 rounded-xl overflow-hidden">
+											<div class="hidden sm:grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8.5rem_8.5rem_7rem_6rem_2.5rem] gap-2 px-3 py-2 bg-slate-100 text-xs font-semibold text-slate-600">
+												<span>Aseguradora</span><span>Póliza</span><span>Desde</span><span>Hasta</span><span>Archivo</span><span>Estado</span><span class="sr-only">Quitar</span>
+											</div>
+											{#each filasTipo as { s, i }, k (s.id_seguro ?? `n${i}`)}
+												<div class="grid grid-cols-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8.5rem_8.5rem_7rem_6rem_2.5rem] items-center gap-2 px-3 py-2 border-t border-slate-100 first:border-t-0 text-sm">
+													<InputConLista bind:value={s.aseguradora} opciones={ASEGURADORAS} maxlength={100} placeholder="Aseguradora" ariaLabel="Aseguradora" class="w-full min-w-0 px-2.5 py-1.5 border border-slate-200 rounded-lg text-sm" />
+													<input bind:value={s.poliza} maxlength="40" placeholder="N.º de póliza" aria-label="Póliza" class="px-2.5 py-1.5 border border-slate-200 rounded-lg text-sm" />
+													<input type="date" bind:value={s.fecha_inicio} aria-label="Desde" class="px-2 py-1.5 border border-slate-200 rounded-lg text-sm" />
+													<input type="date" value={s.fecha_fin ?? ''} oninput={(e) => (s.fecha_fin = e.currentTarget.value || null)} aria-label="Hasta" class="px-2 py-1.5 border border-slate-200 rounded-lg text-sm" />
+													{@render archivo(s, 'seguro', `s${i}`)}
+													<span>{@render insignia(k === 0 ? estadoVence(s.fecha_fin, DIAS_AVISO_SEGURO[s.tipo]) : { texto: 'Anterior', clase: 'bg-slate-100 text-slate-500 border-slate-200' })}</span>
+													<button type="button" onclick={() => (seguros = seguros.filter((_, j) => j !== i))} title="Quitar" aria-label="Quitar" class="justify-self-end w-8 h-8 rounded-full text-rose-500 hover:bg-rose-50"><i class="fas fa-trash-can text-xs"></i></button>
+												</div>
+											{/each}
+										</div>
+									{/if}
+								</div>
+							{/each}
+
+							{@render subtitulo('Salud ocupacional')}
 							<div class="sm:col-span-2 border border-slate-200 rounded-xl overflow-hidden">
 								<div class="hidden sm:grid grid-cols-[10rem_minmax(0,1fr)_10rem_7rem] gap-2 px-3 py-2 bg-slate-100 text-xs font-semibold text-slate-600">
-									<span>Cobertura</span><span>Póliza o documento</span><span>Vencimiento</span><span>Estado</span>
+									<span>Examen</span><span>Documento</span><span>Vencimiento</span><span>Estado</span>
 								</div>
-								<div class="grid grid-cols-2 sm:grid-cols-[10rem_minmax(0,1fr)_10rem_7rem] items-center gap-2 px-3 py-2 text-sm">
-									<span class="font-medium text-slate-800">SCTR</span>
+								<!-- Ticket #110: en Salud ocupacional queda solo el examen médico; el SCTR va en Seguros. La fila antigua
+								     solo aparece si la ficha tiene datos del registro anterior. -->
+								{#if form.sctr_poliza || form.sctr_vencimiento}
+								<div class="grid grid-cols-2 sm:grid-cols-[10rem_minmax(0,1fr)_10rem_7rem] items-center gap-2 px-3 py-2 border-b border-slate-100 text-sm">
+									<span class="font-medium text-slate-800">SCTR <span class="block text-[11px] font-normal text-slate-400">registro anterior</span></span>
 									<span class="justify-self-end sm:justify-self-auto sm:order-last">{@render insignia(estadoVence(form.sctr_vencimiento, 7))}</span>
 									<input id="sctr_poliza" bind:value={form.sctr_poliza} maxlength="40" placeholder="N.º de póliza" aria-label="Póliza SCTR" class="col-span-2 sm:col-span-1 px-2.5 py-1.5 border border-slate-200 rounded-lg text-sm" />
 									<input id="sctr_vencimiento" type="date" bind:value={form.sctr_vencimiento} aria-label="Vencimiento del SCTR" class="col-span-2 sm:col-span-1 px-2 py-1.5 border border-slate-200 rounded-lg text-sm text-slate-700" />
 								</div>
-								<div class="grid grid-cols-2 sm:grid-cols-[10rem_minmax(0,1fr)_10rem_7rem] items-center gap-2 px-3 py-2 border-t border-slate-100 text-sm">
+								{/if}
+								<div class="grid grid-cols-2 sm:grid-cols-[10rem_minmax(0,1fr)_10rem_7rem] items-center gap-2 px-3 py-2 text-sm">
 									<span class="font-medium text-slate-800">Examen médico ocupacional</span>
 									<span class="justify-self-end sm:justify-self-auto sm:order-last">{@render insignia(estadoVence(form.examen_medico_vencimiento))}</span>
 									<span class="hidden sm:block text-slate-300">—</span>
@@ -827,7 +1314,7 @@
 								<SelectConSaldo id="responsable_vencimientos" value={form.responsable_vencimientos ?? ''} options={responsablesErp} placeholder="Sin responsable" encabezadoNombre="Usuario" onchange={(v) => (form.responsable_vencimientos = v || null)} />
 							{/snippet}
 							{@render campo('responsable_vencimientos', 'Responsable de los vencimientos', false, ctlResponsableVence)}
-							{@render nota('El ERP avisa 1 semana antes del vencimiento del SCTR y 30 días antes del examen médico, en la lista de Personal y en Alertas de tareas (en "Mis tareas" del responsable).')}
+							{@render nota('El ERP avisa 1 semana antes del vencimiento del SCTR, 30 días antes de Vida Ley, del examen médico y de los contratos, en Alertas de tareas ("Mis tareas" del responsable de los vencimientos).')}
 						{/if}
 					</div>
 				</div>
@@ -841,4 +1328,26 @@
 			</div>
 		</div>
 	</div>
+{/if}
+
+<CargoModal
+	open={!!cargoModal}
+	inicial={cargoModal?.c ?? null}
+	idPersonal={personal?.id_personal ?? null}
+	sugerencias={aptitudesSugeridas}
+	soloLectura={cargoModal?.soloLectura ?? false}
+	conClasificacion={conHistorialNuevo}
+	onguardar={guardarCargoModal}
+	oncerrar={() => (cargoModal = null)}
+/>
+<RemuneracionModal open={!!remuModal} inicial={remuModal?.r ?? null} soloLectura={remuModal?.soloLectura ?? false} onguardar={guardarRemuModal} oncerrar={() => (remuModal = null)} />
+
+{#if evaluarTramo && personal?.id_personal}
+	<EvaluarCargoModal
+		idPersonal={personal.id_personal}
+		nombre={nombreFicha}
+		tramo={evaluarTramo}
+		esObra={personal.centro_costo?.tipo === 'proyecto'}
+		onClose={() => (evaluarTramo = null)}
+	/>
 {/if}

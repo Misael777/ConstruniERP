@@ -67,8 +67,11 @@ export const ESTILOS_VOUCHER_BASE = `
 	.v-caja-vertical { display: flex; flex-direction: column; }
 	.v-caja-vertical .v-col + .v-col { border-left: none; border-top: 1.5px solid #dbe3ec; }
 	.v-col-label { font-size: 9.5px; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: 0.02em; margin-bottom: 4px; }
-	.v-col-codigo { font-weight: 700; font-size: 13.5px; color: #0f3b5e; }
+	.v-col-codigo { font-weight: 700; font-size: 13.5px; color: #0f3b5e; overflow-wrap: anywhere; word-break: break-word; }
 	.v-col-nombre { font-size: 11px; color: #334155; margin-top: 2px; word-break: break-word; }
+	/* Caja Desde/Hacia: espacio libre a ambos lados de la flecha para que el círculo no tape el texto. */
+	.v-caja-flecha > .v-col:first-child { padding-right: 26px; }
+	.v-caja-flecha > .v-col + .v-col { padding-left: 28px; }
 	.v-flecha { width: 26px; height: 26px; border-radius: 50%; background: #0f3b5e; color: #fff; display: flex; align-items: center; justify-content: center; font-size: 13px; position: absolute; left: -13px; top: 50%; transform: translateY(-50%); z-index: 1; box-shadow: 0 0 0 3px #f8fafc; }
 	.v-importe { font-weight: 700; font-size: 26px; color: #0f3b5e; line-height: 1.1; }
 	.v-importe-letras { font-size: 9.5px; font-style: italic; color: #64748b; margin-top: 3px; }

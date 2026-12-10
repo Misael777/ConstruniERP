@@ -26,8 +26,12 @@ export interface AlertaTarea {
 	/** Fecha que manda (la más antigua vencida o la próxima), 'AAAA-MM-DD'. */
 	fecha: string;
 	prioridad: PrioridadAlerta;
+	/** true: la prioridad la puso alguien (en la cuenta o en tarea_prioridad); false: automática por fecha. */
+	prioridadManual?: boolean;
 	responsable: string | null;
 	registradoPor: string | null;
+	/** Ticket #128: quién la delegó (tabla tarea_delegacion); con delegación, `responsable` es la persona elegida. */
+	delegadoPor?: string | null;
 	href: string;
 }
 
@@ -63,9 +67,45 @@ export async function getAlertasTareas(client: SupabaseClient, modulos: Record<M
 	if (modulos.proyectos) tareas.push(alertasCronograma(client, hoy));
 	if (modulos.finanzas) tareas.push(alertasCobros(client, hoy), alertasPagos(client, hoy));
 	// Un módulo que falla no tumba a los demás (el panel muestra lo que sí cargó).
-	const resultados = await Promise.allSettled(tareas);
+	const [resultados, manuales, delegaciones] = await Promise.all([Promise.allSettled(tareas), getPrioridadesManuales(client), getDelegaciones(client)]);
 	resultados.forEach((r) => r.status === 'rejected' && console.error('[alertas] No se pudo cargar un grupo de alertas:', r.reason));
-	return resultados.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])).sort((a, b) => a.fecha.localeCompare(b.fecha));
+	return resultados
+		.flatMap((r) => (r.status === 'fulfilled' ? r.value : []))
+		.map((a) => {
+			// Finanzas guarda la prioridad en la cuenta (ya viene aplicada); el resto, en tarea_prioridad.
+			const m = a.modulo !== 'finanzas' ? manuales.get(a.id) : undefined;
+			const d = delegaciones.get(a.id);
+			const conDelegacion = d ? { ...a, responsable: d.responsable, delegadoPor: d.delegado_por } : a;
+			return m ? { ...conDelegacion, prioridad: m, prioridadManual: true } : conDelegacion;
+		})
+		.sort((a, b) => a.fecha.localeCompare(b.fecha));
+}
+
+const palabrasNombre = (s: string | null | undefined) =>
+	(s ?? '')
+		.normalize('NFD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.toLowerCase()
+		.split(/[^a-z0-9]+/)
+		.filter(Boolean);
+/**
+ * Ticket #125 (rechazo 27/11/2026): ¿el responsable guardado (texto) es esta persona? Antes se comparaba el nombre
+ * exacto y una ficha con "Romina Casallo Echegaray" no le llegaba a "Romina Fiorella Casallo Echegaray". Ahora
+ * coincide si todas las palabras del nombre más corto están en el otro (sin tildes ni mayúsculas), con al menos 2. Pura.
+ */
+export function mismoNombre(a: string | null | undefined, b: string | null | undefined): boolean {
+	const pa = palabrasNombre(a);
+	const pb = palabrasNombre(b);
+	if (!pa.length || !pb.length) return false;
+	const [corto, largo] = pa.length <= pb.length ? [pa, pb] : [pb, pa];
+	if (corto.length < 2 && pa.length !== pb.length) return false;
+	const resto = [...largo];
+	return corto.every((w) => {
+		const i = resto.indexOf(w);
+		if (i < 0) return false;
+		resto.splice(i, 1);
+		return true;
+	});
 }
 
 async function alertasPersonal(client: SupabaseClient, hoy: string): Promise<AlertaTarea[]> {
@@ -81,10 +121,47 @@ async function alertasPersonal(client: SupabaseClient, hoy: string): Promise<Ale
 	if (error?.code === '42703' || error?.code === 'PGRST204') ({ data, error } = await consultar(BASE));
 	if (error) throw error;
 	const out: AlertaTarea[] = [];
+	const nombreDe = (p: any) => [p?.nombres, p?.apellidos].filter(Boolean).join(' ').trim() || p?.nombre || 'Trabajador';
+
+	// Ticket #110: seguros (SCTR salud, SCTR pensión, Vida Ley) y contratos — avisa por el ÚLTIMO de cada tipo.
+	const SEGURO: Record<string, [string, number]> = { sctr_salud: ['SCTR salud', 7], sctr_pension: ['SCTR pensión', 7], vida_ley: ['Vida Ley', 30] };
+	const conSctrNuevo = new Set<number>();
+	const [{ data: segs }, { data: conts }] = await Promise.all([
+		client.from('personal_seguro').select('id_personal, tipo, fecha_fin, personal!inner(nombres, apellidos, nombre, estado, responsable_vencimientos)').not('fecha_fin', 'is', null).neq('personal.estado', 'baja'),
+		client.from('personal_contrato').select('id_personal, numero, fecha_fin, personal!inner(nombres, apellidos, nombre, estado, responsable_vencimientos)').not('fecha_fin', 'is', null).neq('personal.estado', 'baja')
+	]);
+	const ultimo = new Map<string, any>();
+	for (const s of (segs ?? []) as any[]) {
+		if (s.tipo !== 'vida_ley') conSctrNuevo.add(s.id_personal);
+		const k = `${s.id_personal}:${s.tipo}`;
+		if (!ultimo.has(k) || ultimo.get(k).fecha_fin < s.fecha_fin) ultimo.set(k, s);
+	}
+	for (const c of (conts ?? []) as any[]) {
+		const k = `${c.id_personal}:contrato`;
+		if (!ultimo.has(k) || ultimo.get(k).fecha_fin < c.fecha_fin) ultimo.set(k, { ...c, tipo: 'contrato' });
+	}
+	for (const [k, x] of ultimo) {
+		const [que, aviso] = x.tipo === 'contrato' ? [`Contrato${x.numero ? ` ${x.numero}` : ''}`, 30] : SEGURO[x.tipo] ?? [x.tipo, 7];
+		const per = Array.isArray(x.personal) ? x.personal[0] : x.personal;
+		if (diasHasta(x.fecha_fin, hoy) > aviso) continue;
+		out.push({
+			id: `rrhh-${k}`,
+			modulo: 'rrhh',
+			titulo: `${que} · ${nombreDe(per)}`,
+			detalle: diasHasta(x.fecha_fin, hoy) < 0 ? 'Renovar: ya venció' : 'Renovar antes del vencimiento',
+			fecha: x.fecha_fin,
+			prioridad: diasHasta(x.fecha_fin, hoy) <= 3 ? 'alta' : 'media',
+			responsable: per?.responsable_vencimientos ?? null,
+			registradoPor: null,
+			href: '/rrhh/personal'
+		});
+	}
+
 	for (const p of (data ?? []) as any[]) {
 		const nombre = [p.nombres, p.apellidos].filter(Boolean).join(' ').trim() || p.nombre || `Trabajador #${p.id_personal}`;
 		const items: [string, string | null, number][] = [
-			['SCTR', p.sctr_vencimiento, DIAS_AVISO_SCTR],
+			// El SCTR de la versión anterior (un solo campo) solo avisa si aún no tiene SCTR en el historial de seguros.
+			['SCTR', conSctrNuevo.has(p.id_personal) ? null : p.sctr_vencimiento, DIAS_AVISO_SCTR],
 			['Examen médico', p.examen_medico_vencimiento, DIAS_AVISO_VENCIMIENTO]
 		];
 		for (const [que, fecha, aviso] of items) {
@@ -96,7 +173,8 @@ async function alertasPersonal(client: SupabaseClient, hoy: string): Promise<Ale
 				detalle: diasHasta(fecha, hoy) < 0 ? 'Renovar: ya venció' : 'Renovar antes del vencimiento',
 				fecha,
 				prioridad: diasHasta(fecha, hoy) <= 3 ? 'alta' : 'media',
-				responsable: null,
+				// Ticket #125 (rechazado 24/11/2026): la alerta va a "Mis tareas" del responsable de los vencimientos.
+				responsable: p.responsable_vencimientos ?? null,
 				registradoPor: null,
 				href: '/rrhh/personal'
 			});
@@ -162,6 +240,7 @@ async function alertasCobros(client: SupabaseClient, hoy: string): Promise<Alert
 			detalle: g.detalle,
 			fecha: g.fecha,
 			prioridad: prioridadDe(cc?.prioridad, g.fecha, hoy),
+			prioridadManual: !!cc?.prioridad,
 			responsable: cc?.responsable ?? null,
 			registradoPor: cc?.usuario_registro ?? null,
 			href: `/finanzas/cuentas-cobrar?resumenCuenta=${id}`
@@ -190,6 +269,7 @@ async function alertasPagos(client: SupabaseClient, hoy: string): Promise<Alerta
 			detalle: g.detalle,
 			fecha: g.fecha,
 			prioridad: prioridadDe(cp?.prioridad, g.fecha, hoy),
+			prioridadManual: !!cp?.prioridad,
 			responsable: cp?.responsable ?? null,
 			registradoPor: cp?.usuario_registro ?? null,
 			href: '/finanzas/cuentas-pagar'
@@ -205,4 +285,127 @@ export function etiquetaVencimiento(fecha: string, hoy = hoyLima()): { texto: st
 	if (d === 1) return { texto: 'Vence mañana', urgente: true };
 	const f = new Date(`${fecha}T12:00:00Z`);
 	return { texto: f.toLocaleDateString('es-PE', { day: 'numeric', month: 'short', timeZone: 'UTC' }), urgente: false };
+}
+
+// ─────────────── Ticket #112: "Tareas de hoy" — aplazar o completar una alerta (por usuario) ───────────────
+
+export interface EstadoTarea {
+	id_alerta: string;
+	estado: 'aplazada' | 'completada';
+	aplazada_hasta: string | null;
+	fecha_alerta: string | null;
+}
+
+/** Lo que el usuario hizo con sus alertas. Sin la migración 20261127150000: vacío (todas pendientes). */
+export async function getEstadosTareas(client: SupabaseClient): Promise<Map<string, EstadoTarea>> {
+	const { data, error } = await client.from('tarea_estado').select('id_alerta, estado, aplazada_hasta, fecha_alerta');
+	if (error) return new Map();
+	return new Map(((data ?? []) as EstadoTarea[]).map((e) => [e.id_alerta, e]));
+}
+
+/** Aplaza (hasta una fecha), completa o devuelve a pendiente (estado null) una alerta. */
+export async function guardarEstadoTarea(client: SupabaseClient, alerta: AlertaTarea, estado: 'aplazada' | 'completada' | null, aplazadaHasta: string | null = null): Promise<void> {
+	if (!estado) {
+		const { error } = await client.from('tarea_estado').delete().eq('id_alerta', alerta.id);
+		if (error) throw error;
+		return;
+	}
+	const { data: u } = await client.auth.getUser();
+	const { error } = await client.from('tarea_estado').upsert(
+		{ auth_user_id: u.user?.id, id_alerta: alerta.id, estado, aplazada_hasta: estado === 'aplazada' ? aplazadaHasta : null, fecha_alerta: alerta.fecha, updated_at: new Date().toISOString() },
+		{ onConflict: 'auth_user_id,id_alerta' }
+	);
+	if (error) throw error;
+}
+
+/** En qué pestaña va una alerta: completada (si no cambió de fecha), aplazada (hasta una fecha futura) o hoy. */
+export function pestanaTarea(a: AlertaTarea, e: EstadoTarea | undefined, hoy = hoyLima()): 'hoy' | 'aplazada' | 'completada' {
+	if (!e || (e.fecha_alerta && e.fecha_alerta !== a.fecha)) return 'hoy';
+	if (e.estado === 'completada') return 'completada';
+	return e.aplazada_hasta && e.aplazada_hasta > hoy ? 'aplazada' : 'hoy';
+}
+
+// ─────────────── Ticket #128: delegar una tarea a otro usuario (compartido) ───────────────
+
+/** Delegaciones vigentes (tabla tarea_delegacion). Sin la migración 20261128090000: vacío. */
+async function getDelegaciones(client: SupabaseClient): Promise<Map<string, { responsable: string; delegado_por: string | null }>> {
+	const { data, error } = await client.from('tarea_delegacion').select('id_alerta, responsable, delegado_por');
+	if (error) return new Map();
+	return new Map(((data ?? []) as { id_alerta: string; responsable: string; delegado_por: string | null }[]).map((r) => [r.id_alerta, r]));
+}
+
+/** Delega la tarea a `responsable` (nombre del usuario del ERP), o quita la delegación con null. */
+export async function delegarTarea(client: SupabaseClient, alerta: AlertaTarea, responsable: string | null, usuario: string | null): Promise<void> {
+	const { error } = responsable
+		? await client
+				.from('tarea_delegacion')
+				.upsert({ id_alerta: alerta.id, responsable, delegado_por: usuario, updated_at: new Date().toISOString() }, { onConflict: 'id_alerta' })
+		: await client.from('tarea_delegacion').delete().eq('id_alerta', alerta.id);
+	if (error) throw error;
+}
+
+/** Usuarios activos del ERP a quienes se puede delegar (por nombre, el mismo que usa `responsable`). */
+export async function usuariosParaDelegar(client: SupabaseClient): Promise<string[]> {
+	const { data, error } = await client.from('empleados').select('nombre').eq('estado', 'activo').order('nombre');
+	if (error) return [];
+	return [...new Set(((data ?? []) as { nombre: string | null }[]).map((e) => (e.nombre ?? '').trim()).filter(Boolean))];
+}
+
+// ─────────────── Pedido 27/11/2026: prioridad a mano (compartida) y orden a mano (personal) ───────────────
+
+/** Prioridades puestas a mano en RRHH/Proyectos (tabla tarea_prioridad). Sin la migración 20261127180000: vacío. */
+async function getPrioridadesManuales(client: SupabaseClient): Promise<Map<string, PrioridadAlerta>> {
+	const { data, error } = await client.from('tarea_prioridad').select('id_alerta, prioridad');
+	if (error) return new Map();
+	return new Map(((data ?? []) as { id_alerta: string; prioridad: PrioridadAlerta }[]).map((r) => [r.id_alerta, r.prioridad]));
+}
+
+/**
+ * Cambia la prioridad de una tarea para todos (null = volver a automática, por fecha). En Finanzas se guarda en la
+ * cuenta por cobrar/pagar (la misma prioridad que se ve en esos módulos; CxC usa alto/medio/bajo y CxP alto/media/bajo).
+ */
+export async function guardarPrioridadTarea(client: SupabaseClient, alerta: AlertaTarea, prioridad: PrioridadAlerta | null, usuario: string | null = null): Promise<void> {
+	const m = /^cx([cp])-(\d+)$/.exec(alerta.id);
+	if (m) {
+		const cobrar = m[1] === 'c';
+		const valor = !prioridad ? null : prioridad === 'alta' ? 'alto' : prioridad === 'baja' ? 'bajo' : cobrar ? 'medio' : 'media';
+		const { error } = await client
+			.from(cobrar ? 'cuentas_cobrar' : 'cuentas_pagar')
+			.update({ prioridad: valor })
+			.eq(cobrar ? 'id_cuenta_cobrar' : 'id_cuenta_pagar', Number(m[2]));
+		if (error) throw error;
+		return;
+	}
+	const { error } = prioridad
+		? await client.from('tarea_prioridad').upsert({ id_alerta: alerta.id, prioridad, usuario, updated_at: new Date().toISOString() }, { onConflict: 'id_alerta' })
+		: await client.from('tarea_prioridad').delete().eq('id_alerta', alerta.id);
+	if (error) throw error;
+}
+
+/** Orden manual del usuario (id de alerta → posición). Sin la migración 20261127180000: vacío. */
+export async function getOrdenTareas(client: SupabaseClient): Promise<Map<string, number>> {
+	const { data, error } = await client.from('tarea_orden').select('id_alerta, orden');
+	if (error) return new Map();
+	return new Map(((data ?? []) as { id_alerta: string; orden: number }[]).map((r) => [r.id_alerta, r.orden]));
+}
+
+/** Guarda el orden manual de una lista de tareas (la posición en el arreglo). */
+export async function guardarOrdenTareas(client: SupabaseClient, ids: string[]): Promise<void> {
+	if (!ids.length) return;
+	const { data: u } = await client.auth.getUser();
+	const ahora = new Date().toISOString();
+	const { error } = await client
+		.from('tarea_orden')
+		.upsert(ids.map((id_alerta, orden) => ({ auth_user_id: u.user?.id, id_alerta, orden, updated_at: ahora })), { onConflict: 'auth_user_id,id_alerta' });
+	if (error) throw error;
+}
+
+/**
+ * Día en que la tarea va en el calendario: el día al que se movió (tarea_estado 'aplazada', aplazada_hasta) o su fecha;
+ * nunca antes de hoy (lo vencido va en hoy, marcado como vencido). Si la alerta cambió de fecha, se ignora lo guardado.
+ */
+export function diaPlanTarea(a: AlertaTarea, e: EstadoTarea | undefined, hoy = hoyLima()): string {
+	const vigente = e && (!e.fecha_alerta || e.fecha_alerta === a.fecha);
+	const dia = vigente && e!.estado === 'aplazada' && e!.aplazada_hasta ? e!.aplazada_hasta : a.fecha;
+	return dia < hoy ? hoy : dia;
 }

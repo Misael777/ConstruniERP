@@ -61,7 +61,7 @@
 	import DocumentPreviewModal from '$lib/shared/components/DocumentPreviewModal.svelte';
 	import SelectConSaldo from '$lib/shared/components/SelectConSaldo.svelte';
 	import { toDriveThumbnailUrl } from '$lib/shared/drivePreview';
-	import { registrarPagoDesdeTransaccion, buscarCuentasPagarVinculables, getCuentaPagarPorTransaccion } from '$lib/modules/cuentas-pagar/services/cuentasPagar.service';
+	import { registrarPagoDesdeTransaccion, buscarCuentasPagarVinculables, getCuentaPagarPorTransaccion, tiposVinculablesPorClase } from '$lib/modules/cuentas-pagar/services/cuentasPagar.service';
 	import { registrarCobroDesdeTransaccion, buscarCuentasCobrarVinculables, getCuentaCobrarPorTransaccion } from '$lib/modules/cuentas-cobrar/services/cuentasCobrar.service';
 	import { renderPdfFirstPageToDataUrl } from '$lib/shared/pdfPreview';
 	import { COMPROBANTE_POR_TIPO_DOCUMENTO } from '$lib/modules/facturacion/services/facturacion.service';
@@ -435,7 +435,7 @@
 	// varios comprobantes) — ver condición de render en el template. registrarPagoDesdeTransaccion/
 	// registrarCobroDesdeTransaccion (cuentasPagar/cuentasCobrar.service.ts) hacen el trabajo real:
 	// crean la transacción Y un pago/cobro 'pagado'/'cobrado' ya vinculado, en el mismo paso.
-	type CuentaVinculadaOpcion = { id: number; label: string; saldo: number; idCentroCosto: number | null; centro: string | null; idProveedor?: number | null };
+	type CuentaVinculadaOpcion = { id: number; label: string; saldo: number; idCentroCosto: number | null; centro: string | null; idProveedor?: number | null; idCliente?: number | null };
 	let cuentaVinculadaBusqueda = $state('');
 	let cuentaVinculadaResultados = $state<CuentaVinculadaOpcion[]>([]);
 	let cuentaVinculadaSeleccionada = $state<CuentaVinculadaOpcion | null>(null);
@@ -474,6 +474,11 @@
 				if (String(formValues.id_centro_costo_destino) !== String(cc.id_centro_costo)) handleInput('id_centro_costo_destino', String(cc.id_centro_costo));
 			}
 		}
+		// Ticket #156: en Ingreso, la Persona/Empresa (centro de costo de origen) es el cliente de la cuenta por cobrar.
+		if (formValues.tipo === 'ingreso' && opcion.idCliente && !formValues.id_centro_costo_origen) {
+			const { data: ccCliente } = await supabase.from('centro_costo').select('id_centro_costo').eq('id_cliente', opcion.idCliente).limit(1).maybeSingle();
+			if (ccCliente) handleInput('id_centro_costo_origen', String(ccCliente.id_centro_costo));
+		}
 		cuentaVinculadaSeleccionada = opcion;
 		cuentaVinculadaAbierta = false;
 		cuentaVinculadaBusqueda = '';
@@ -500,7 +505,8 @@
 		cuentaVinculadaBuscando = true;
 		try {
 			if (formValues.tipo === 'egreso') {
-				const items = await buscarCuentasPagarVinculables(supabase, query, idCentroCostoParaVinculo);
+				// 27/11/2026: solo las cuentas que corresponden a la Clase (y Categoría) elegidas.
+				const items = await buscarCuentasPagarVinculables(supabase, query, idCentroCostoParaVinculo, tiposVinculablesPorClase(claseDestino, formValues.categoria));
 				cuentaVinculadaResultados = items.map((it) => ({
 					id: it.id_cuenta_pagar,
 					label: `${it.proveedorNombre}${it.num_documento ? ' · ' + it.num_documento : ''}`,
@@ -513,10 +519,12 @@
 				const items = await buscarCuentasCobrarVinculables(supabase, query, idCentroCostoParaVinculo);
 				cuentaVinculadaResultados = items.map((it) => ({
 					id: it.id_cuenta_cobrar,
-					label: `${it.clienteNombre}${it.num_documento ? ' · ' + it.num_documento : ''}`,
+					// Ticket #156: se muestra el proyecto (antes solo el cliente y el id del centro de costo, "· 278").
+					label: `${it.proyectoNombre ?? it.clienteNombre}${it.num_documento ? ' · ' + it.num_documento : ''}`,
 					saldo: it.saldo_pendiente,
 					idCentroCosto: it.id_centro_costo,
-					centro: it.centroCostoNombre
+					centro: it.proyectoNombre ? it.clienteNombre : null,
+					idCliente: it.id_cliente
 				}));
 			} else {
 				cuentaVinculadaResultados = [];
@@ -537,6 +545,9 @@
 	// Precarga los resultados apenas hay un Centro de Costo válido, sin esperar el foco.
 	$effect(() => {
 		idCentroCostoParaVinculo;
+		// 27/11/2026: también al cambiar la Clase o la Categoría (filtran la lista en Egreso).
+		claseDestino;
+		formValues.categoria;
 		if (!muestraVinculo) return;
 		ejecutarBusquedaCuentaVinculada('');
 	});
@@ -1423,10 +1434,9 @@
 		// esta Categoría se alcanza tanto con Origen=Corporativo como con Clase=Otro en Destino), NO se
 		// limpia — mismo criterio, poder reasignar cuál de nuestros centros financia el préstamo, o a
 		// quién se le presta, sin perder la Categoría ya elegida.
-		const mantenerPrestamoOtorgado =
-			(key === 'id_centro_costo_origen' || key === 'id_centro_costo_destino') &&
-			formValues.tipo === 'egreso' &&
-			((claseEsOtroPrestamoOTributo && formValues.categoria === 'Préstamo') || formValues.categoria === 'Préstamo Otorgado');
+		// Clasificación 24/11/2026: en Egreso la Categoría depende solo de la Clase, así que cambiar Origen o Destino ya
+		// no la invalida.
+		const mantenerPrestamoOtorgado = (key === 'id_centro_costo_origen' || key === 'id_centro_costo_destino') && formValues.tipo === 'egreso';
 		if ((key === 'tipo' || key === 'id_centro_costo_origen' || key === 'id_centro_costo_destino') && !mantenerPrestamo && !mantenerPrestamoOtorgado) {
 			formValues.categoria = '';
 			categoriaObraGrupo = '';
@@ -1484,7 +1494,15 @@
 		// El buscador de vínculo filtra por centro de costo (ver idCentroCostoParaVinculo) — si Tipo u
 		// alguno de los dos Centro de Costo cambia, lo ya elegido/buscado puede ya no calzar, así que se
 		// limpia para no dejar una cuenta vinculada de un centro de costo distinto al actual.
-		if (key === 'tipo' || key === 'id_centro_costo_origen' || key === 'id_centro_costo_destino') {
+		// Ticket #156: solo si de verdad cambia el centro de costo que define el vínculo (en Ingreso, el destino; la
+		// Persona/Empresa de origen no lo afecta) y ya no es el de la cuenta elegida — antes, volver a elegir la
+		// persona o el proyecto abajo borraba la cuenta por cobrar ya vinculada.
+		const afectaVinculo =
+			key === 'tipo' ||
+			(cuentaVinculadaSeleccionada && formValues.tipo === 'ingreso'
+				? key === 'id_centro_costo_destino' && String(rawValue ?? '') !== String(cuentaVinculadaSeleccionada.idCentroCosto ?? '')
+				: key === 'id_centro_costo_origen' || key === 'id_centro_costo_destino');
+		if (afectaVinculo) {
 			cuentaVinculadaSeleccionada = null;
 			cuentaVinculadaBusqueda = '';
 			cuentaVinculadaResultados = [];
@@ -1571,8 +1589,45 @@
 	// categoriaEsPrestamoOtorgado, justo abajo, ya necesita leerlo — TypeScript exige que un `let`
 	// exista antes de su primera referencia en el archivo, aunque sea dentro de un $derived que recién
 	// se evalúa después.
-	type ClaseDestino = '' | 'proveedores' | 'subcontratista' | 'empleados' | 'cliente' | 'otro' | 'prestamo' | 'tributo';
+	type ClaseDestino = '' | 'proveedores' | 'subcontratista' | 'empleados' | 'cliente' | 'otro' | 'prestamo' | 'tributo' | 'obra_caridad' | 'accionistas';
 	let claseDestino = $state<ClaseDestino>('');
+	// Clasificación de transacciones (Excel de la clienta, 24/11/2026): en un EGRESO la Categoría depende SOLO de la
+	// Clase ("no habrá más categorías para esta clase") — ya no del tipo de proyecto del Centro de Costo Origen
+	// (Obra/Consultoría/Corporativo). Las transacciones antiguas conservan su categoría (se sigue mostrando al editar).
+	const OTROS_EGRESO = ['Honorarios', 'Alquileres', 'Servicios', 'Subcontrata', 'Compras', 'Movilidad', 'Préstamo', 'Otros'];
+	const CATEGORIAS_POR_CLASE: Record<Exclude<ClaseDestino, ''>, string[]> = {
+		cliente: ['Devolución'],
+		empleados: ['Honorarios', 'Préstamos otorgado'],
+		prestamo: ['Reembolso'],
+		proveedores: ['Alquileres', 'Servicios', 'Subcontrata', 'Compras', 'Movilidad'],
+		subcontratista: ['Planilla', 'Reembolso - Compra de materiales', 'Máquinas y herramientas', 'Otros'],
+		tributo: ['IGV', 'Renta', 'Multa', 'Fraccionamiento', 'Otros'],
+		otro: OTROS_EGRESO,
+		// Ticket #139 (25/11/2026): "Donación" y "Diezmo" pasan a ser categorías de la Clase "Obra de caridad".
+		obra_caridad: ['Donación', 'Diezmo'],
+		// Ticket #140: Clase "Accionistas" con la Categoría "Utilidad".
+		accionistas: ['Utilidad']
+	};
+	/** Clases cuyo Centro de Costo Destino es el mismo que "Otro" (Obra, Consultoría, Corporativo, tipo Otro). */
+	const claseComoOtro = (c: string) => c === 'otro' || c === 'tributo' || c === 'obra_caridad' || c === 'accionistas';
+	/** Centros "propios" de cada Clase (los que antes eran la lista completa del Destino); ahora van primero y debajo
+	 * el resto de centros activos (pedido de la clienta, 27/11/2026). */
+	function opcionesPropiasDeClase(clase: ClaseDestino): FieldOption[] {
+		if (clase === 'proveedores') return centroCostoOptionsProveedores;
+		if (clase === 'subcontratista') return centroCostoOptionsSubcontratistas;
+		if (clase === 'cliente') return centroCostoOptionsClientes;
+		if (clase === 'empleados') return centroCostoOptionsEmpleados;
+		if (clase === 'prestamo' || clase === 'accionistas') return centroCostoOptionsTodos.filter((o) => centroCostoTipoMap[o.value] === 'prestamo');
+		const TIPOS_CLASE_OTRO = new Set(['otro', 'consultoria', 'obra', 'bolsa general']);
+		return centroCostoOptionsTodos.filter((o) => TIPOS_CLASE_OTRO.has(centroCostoTipoMap[o.value]));
+	}
+	/** Grupo de la lista (ver GRUPO_CENTRO_POR_TIPO) que va primero en el Destino según la Clase. */
+	function grupoPrimeroDeClase(clase: ClaseDestino): string | null {
+		const tipo: Partial<Record<ClaseDestino, string>> = { proveedores: 'proveedor', subcontratista: 'subcontratista', cliente: 'cliente', prestamo: 'prestamo', accionistas: 'prestamo', obra_caridad: 'otro' };
+		return tipo[clase] ? (GRUPO_CENTRO_POR_TIPO[tipo[clase]!] ?? null) : null;
+	}
+	/** Centros dados de baja: no se ofrecen en el Destino ampliado (salvo el ya guardado). */
+	let centrosDeBaja = $state<Set<string>>(new Set());
 	// "Otro", "Préstamo" y "Tributo" disparan el mismo comportamiento especial de Categoría/Detalle (ver
 	// optionsFor/catalogoDetalleActual más abajo): Categoría vuelve a ser un selector PLANO (sin la
 	// cascada Grupo→Subcategoría de Obra/Consultoría/Corporativo) — la diferencia entre las tres está en
@@ -1581,7 +1636,7 @@
 	// de Costo Destino" (ver optionsFor: "Otro"/"Tributo" muestran Obra/Consultoría/Corporativo/Otro,
 	// "Préstamo" muestra específicamente los de tipo 'prestamo', ej. "Persona Externa"). Se agrupan acá
 	// para no repetir la triple condición en cada sitio.
-	const claseEsOtroPrestamoOTributo = $derived(claseDestino === 'otro' || claseDestino === 'prestamo' || claseDestino === 'tributo');
+	const claseEsOtroPrestamoOTributo = $derived(claseComoOtro(claseDestino) || claseDestino === 'prestamo');
 
 	// A pedido explícito del usuario: en Ingreso, apenas Categoría="Préstamo" (en Nueva Y en Editar) —
 	// ver optionsFor, que deja de acotar "Proyecto" a solo Corporativo y muestra TODOS los centros de
@@ -1620,9 +1675,13 @@
 	// A pedido explícito del usuario, al CREAR (no al editar) una transacción Egreso con cualquiera de
 	// las dos, tampoco se crea la transacción acá: se registra como Cuenta por Cobrar (ver handleSubmit
 	// y el botón "Cuentas por Cobrar" más abajo en el template).
+	// Clasificación 24/11/2026 (decisión del usuario): "Préstamos otorgado" (Clase Empleados) y "Préstamo" (Clase Otro,
+	// Donación o Diezmo) abren el flujo de préstamo otorgado; Clase Préstamo + "Reembolso" es un egreso normal.
 	const categoriaEsPrestamoOtorgado = $derived(
 		formValues.tipo === 'egreso' &&
-			((claseEsOtroPrestamoOTributo && formValues.categoria === 'Préstamo') || formValues.categoria === 'Préstamo Otorgado')
+			((claseDestino === 'otro' && formValues.categoria === 'Préstamo') ||
+				(claseDestino === 'empleados' && formValues.categoria === 'Préstamos otorgado') ||
+				formValues.categoria === 'Préstamo Otorgado')
 	);
 	// Confirmar el pago de una cuota (onConfirm) con Categoría "Préstamo" es devolver un préstamo RECIBIDO,
 	// no otorgar uno: no se desvía a Cuentas por Cobrar.
@@ -2034,9 +2093,11 @@
 				getCentroCostoOptionsEmpleados(supabase),
 				getCentroCostoOptionsClientesYCorporativoUOtro(supabase),
 				getCentroCostoOptions(supabase),
-				getCentroCostoOptionsSoloCentros(supabase)
+				getCentroCostoOptionsSoloCentros(supabase),
+				supabase.from('centro_costo').select('id_centro_costo').eq('estado', 'baja')
 			])
-				.then(([opciones, mapa, proveedores, subcontratistas, empleados, personaEmpresa, todos, soloCentros]) => {
+				.then(([opciones, mapa, proveedores, subcontratistas, empleados, personaEmpresa, todos, soloCentros, baja]) => {
+					centrosDeBaja = new Set(((baja.data ?? []) as { id_centro_costo: number }[]).map((c) => String(c.id_centro_costo)));
 					centroCostoOptionsClientes = opciones;
 					centroCostoClienteIdMap = mapa;
 					centroCostoOptionsProveedores = proveedores;
@@ -2065,20 +2126,10 @@
 		// limpia, igual que el resto de campos que dependen de Destino en handleInput, para no dejar
 		// guardado un valor que ya no aparece en la lista de opciones. Si esCorporativo sigue siendo true
 		// (Origen=Corporativo), esa lista sigue aplicando igual, no se limpia.
-		const clasePreviaEraPlana = clasePrevia === 'otro' || clasePrevia === 'prestamo' || clasePrevia === 'tributo';
-		const claseNuevaEsPlana = value === 'otro' || value === 'prestamo' || value === 'tributo';
-		if (clasePreviaEraPlana && !claseNuevaEsPlana && !esCorporativo) {
-			formValues.categoria = '';
-		}
-		// Espejo, al ENTRAR a "Otro"/"Préstamo"/"Tributo": si la Categoría ya elegida no es una de las del
-		// catálogo reducido que corresponde (Inyecciones/Préstamo para Otro/Préstamo, ver
-		// CATEGORIA_OTRO_EGRESO; IGV/Renta/Multa para Tributo, ver CATEGORIA_TRIBUTO_EGRESO) — ej. venía
-		// de las 8 de Corporativo — se limpia, para no dejar seleccionado un valor que ya no aparece en la
-		// lista que se va a mostrar.
-		const categoriasValidas = value === 'tributo' ? ['IGV', 'Renta', 'Multa'] : ['Inyecciones', 'Préstamo'];
-		if (claseNuevaEsPlana && !categoriasValidas.includes(formValues.categoria)) {
-			formValues.categoria = '';
-		}
+		void clasePrevia;
+		// Clasificación 24/11/2026: la Categoría sale de la Clase; si la elegida no está en la lista de la nueva, se limpia.
+		const validas = value ? (CATEGORIAS_POR_CLASE[value as Exclude<ClaseDestino, ''>] ?? []) : [];
+		if (formValues.categoria && !validas.includes(formValues.categoria)) formValues.categoria = '';
 	}
 	// "Subcontratista" filtra los centros de costo de proveedores cuyo "Producto y Servicio" es
 	// 'SUBCONTRATISTA - OBRA' (centro_costo.tipo='subcontratista', ver sincronizarTipoCentroCostoProveedor
@@ -2095,8 +2146,11 @@
 	// Ticket #55: orden A-Z por label, con "Otro" siempre al final (a pedido explícito del usuario) — antes
 	// el orden era arbitrario (proveedores, subcontratista, empleados, cliente, otro, prestamo, tributo).
 	const OPCIONES_CLASE_DESTINO: { value: ClaseDestino; label: string }[] = [
+		{ value: 'accionistas', label: 'Accionistas' },
 		{ value: 'cliente', label: 'Cliente' },
+
 		{ value: 'empleados', label: 'Empleados' },
+		{ value: 'obra_caridad', label: 'Obra de caridad' },
 		{ value: 'prestamo', label: 'Préstamo' },
 		{ value: 'proveedores', label: 'Proveedores' },
 		{ value: 'subcontratista', label: 'Subcontratista' },
@@ -2125,14 +2179,24 @@
 			Object.keys(centroCostoTipoMap).length > 0
 		) {
 			const destinoId = mode === 'edit' && transaccion ? String(transaccion.id_centro_costo_destino) : destinoPrecargado;
-			if (centroCostoOptionsProveedores.some((o) => o.value === destinoId)) claseDestino = 'proveedores';
+			// Pedido de la clienta (27/11/2026): el Destino ya no depende de la Clase (se puede elegir cualquier centro),
+			// así que primero manda la Categoría guardada cuando pertenece a una sola Clase (ej. Utilidad a Guillermo,
+			// que es un centro de Préstamo, se abre como Accionistas).
+			const categoriaGuardada = String((transaccion as any)?.categoria ?? formValues.categoria ?? '');
+			const clasesDeCategoria = (Object.keys(CATEGORIAS_POR_CLASE) as Exclude<ClaseDestino, ''>[]).filter((c) => CATEGORIAS_POR_CLASE[c].includes(categoriaGuardada));
+			if (categoriaGuardada && clasesDeCategoria.length === 1) claseDestino = clasesDeCategoria[0];
+			else if (centroCostoOptionsProveedores.some((o) => o.value === destinoId)) claseDestino = 'proveedores';
 			else if (centroCostoOptionsSubcontratistas.some((o) => o.value === destinoId)) claseDestino = 'subcontratista';
 			else if (centroCostoOptionsEmpleados.some((o) => o.value === destinoId)) claseDestino = 'empleados';
 			else if (centroCostoOptionsClientes.some((o) => o.value === destinoId)) claseDestino = 'cliente';
 			else if (centroCostoTipoMap[destinoId] === 'prestamo') claseDestino = 'prestamo';
 			// "Tributo" no tiene un tipo de Centro de Costo dedicado (mismo Destino que "Otro", ver
 			// optionsFor) — se distingue por la Categoría ya guardada, único indicio disponible al editar.
-			else if (['IGV', 'Renta', 'Multa'].includes((transaccion as any)?.categoria ?? formValues.categoria ?? '')) claseDestino = 'tributo';
+			else if (['IGV', 'Renta', 'Multa', 'Fraccionamiento'].includes((transaccion as any)?.categoria ?? formValues.categoria ?? '')) claseDestino = 'tributo';
+			// Observación de la clienta (26/11/2026): Obra de caridad y Accionistas tampoco tienen centro propio (mismo
+			// Destino que "Otro"): se reconocen por su Categoría; antes se abrían como "Otro".
+			else if (['Donación', 'Diezmo'].includes((transaccion as any)?.categoria ?? formValues.categoria ?? '')) claseDestino = 'obra_caridad';
+			else if (((transaccion as any)?.categoria ?? formValues.categoria ?? '') === 'Utilidad') claseDestino = 'accionistas';
 			else claseDestino = 'otro';
 		}
 	});
@@ -2410,8 +2474,10 @@
 	// "Préstamo" elegido ahí terminaba siendo solo el GRUPO — la Categoría real quedaba en la
 	// Subcategoría elegida (ej. "Tarjeta de Crédito Pierina"), nunca el literal "Préstamo" que
 	// categoriaEsPrestamoOtorgado espera.
+	// Clasificación 24/11/2026: en Egreso la Categoría sale de la Clase — ya no hay cascada por tipo de proyecto
+	// (el Detalle se llena a mano). Se conserva el código de los catálogos por si se vuelve a pedir.
 	const catalogoDetalleActual = $derived(
-		formValues.tipo !== 'egreso' || claseEsOtroPrestamoOTributo
+		formValues.tipo !== 'egreso' || claseEsOtroPrestamoOTributo || true
 			? []
 			: esProyectoDeObra
 				? TIPOS_GASTO_OBRA
@@ -2648,38 +2714,16 @@
 			}
 			if (formValues.tipo === 'egreso' && formValues.tipo_alcance === 'externa') {
 				if (field.key === 'id_centro_costo_origen') return soloNombreCentro(dynamicOptions.id_centro_costo_destino_solo_centros || []);
-				if (claseDestino === 'proveedores') return soloNombreCentro(centroCostoOptionsProveedores);
-				if (claseDestino === 'subcontratista') return soloNombreCentro(centroCostoOptionsSubcontratistas);
-				if (claseDestino === 'empleados') return soloNombreCentro(centroCostoOptionsEmpleados);
-				if (claseDestino === 'cliente') return soloNombreCentro(centroCostoOptionsClientes);
-				// "Otro"/"Tributo" (a pedido explícito del usuario) — cuentas externas de tipo 'otro',
-				// 'consultoria', 'obra' o 'bolsa general' (Corporativo): cubre el caso de un Egreso cuyo
-				// destino no es un proveedor/subcontratista/empleado/cliente registrado (ej. un préstamo
-				// que se le da a una persona sin vínculo formal en el sistema, o el pago de un tributo —
-				// ver categoria más abajo, esCorporativo). "Tributo" no tiene un tipo de Centro de Costo
-				// propio, reusa esta misma lista sin restringir más.
-				if (claseDestino === 'otro' || claseDestino === 'tributo') {
-					const TIPOS_CLASE_OTRO = new Set(['otro', 'consultoria', 'obra', 'bolsa general']);
-					const opcionesOtro = centroCostoOptionsTodos.filter((o) => TIPOS_CLASE_OTRO.has(centroCostoTipoMap[o.value]));
-					// Si el Destino ya guardado (ver el fallback a 'otro' en el $effect de arriba, al editar)
-					// no calza con ninguno de esos 4 tipos, se agrega igual — sin esto, el campo quedaría con
-					// un valor elegido que no aparece en su propia lista de opciones.
-					if (formValues.id_centro_costo_destino && !opcionesOtro.some((o) => o.value === formValues.id_centro_costo_destino)) {
-						const actual = centroCostoOptionsTodos.find((o) => o.value === formValues.id_centro_costo_destino);
-						if (actual) opcionesOtro.push(actual);
-					}
-					return soloNombreCentro(opcionesOtro);
-				}
-				// "Préstamo" (a pedido explícito del usuario) — a diferencia de "Otro" de arriba, filtra
-				// específicamente a los centros de costo de tipo 'prestamo' (ej. "Persona Externa"), las
-				// cuentas creadas a mano justo para representar a quien recibe un préstamo otorgado.
-				if (claseDestino === 'prestamo') {
-					const opcionesPrestamo = centroCostoOptionsTodos.filter((o) => centroCostoTipoMap[o.value] === 'prestamo');
-					if (formValues.id_centro_costo_destino && !opcionesPrestamo.some((o) => o.value === formValues.id_centro_costo_destino)) {
-						const actual = centroCostoOptionsTodos.find((o) => o.value === formValues.id_centro_costo_destino);
-						if (actual) opcionesPrestamo.push(actual);
-					}
-					return soloNombreCentro(opcionesPrestamo);
+				// Pedido de la clienta (27/11/2026): "deberían aparecer todos los Centros de Costos y Proveedores, para que quien
+				// registre elija al acreedor; solo en Empleados serían los empleados". Con cualquier otra Clase el Destino
+				// ofrece TODOS los centros activos, con los de esa Clase primero (ver opcionesPropiasDeClase/opcionesConSaldo).
+				// Empleados: usuarios del ERP y trabajadores de Personal (27/11/2026); los dados de baja no se ofrecen (salvo el ya guardado).
+				if (claseDestino === 'empleados') return soloNombreCentro(centroCostoOptionsEmpleados.filter((o) => !centrosDeBaja.has(o.value) || o.value === formValues.id_centro_costo_destino));
+				if (claseDestino) {
+					const propias = opcionesPropiasDeClase(claseDestino);
+					const yaEstan = new Set(propias.map((o) => o.value));
+					const resto = centroCostoOptionsTodos.filter((o) => !yaEstan.has(o.value) && (!centrosDeBaja.has(o.value) || o.value === formValues.id_centro_costo_destino));
+					return soloNombreCentro([...propias, ...resto]);
 				}
 				return [];
 			}
@@ -2728,8 +2772,13 @@
 		// o Corporativo, con Clase="Otro"/"Préstamo"/"Tributo" igual se muestra la lista reducida, no
 		// CATEGORIA_OBRA_EGRESO/CATEGORIA_CORPORATIVO_EGRESO. Tributo reemplaza a la categoría genérica
 		// "Impuestos" (ya quitada de esos catálogos) para TODOS los tipos de Centro de Costo.
-		if (field.key === 'categoria' && formValues.tipo === 'egreso' && claseDestino === 'tributo') return CATEGORIA_TRIBUTO_EGRESO;
-		if (field.key === 'categoria' && formValues.tipo === 'egreso' && claseEsOtroPrestamoOTributo) return CATEGORIA_OTRO_EGRESO;
+		// Clasificación 24/11/2026: en Egreso la lista sale SOLO de la Clase (sin Clase todavía, vacía). Si la transacción
+		// ya tenía otra categoría (versiones anteriores o la que trae una cuota de CxP), se agrega para no perderla.
+		if (field.key === 'categoria' && formValues.tipo === 'egreso') {
+			const lista = (claseDestino ? (CATEGORIAS_POR_CLASE[claseDestino] ?? []) : []).map((v) => ({ value: v, label: v }));
+			if (formValues.categoria && !lista.some((o) => o.value === formValues.categoria)) lista.push({ value: formValues.categoria, label: formValues.categoria });
+			return lista;
+		}
 		// A pedido del usuario: Ingreso con Persona/Empresa de tipo Préstamo usa las categorías de
 		// Corporativo (Inyecciones/Préstamo), sin importar a qué Proyecto vaya el ingreso.
 		if (field.key === 'categoria' && origenEsTipoPrestamo) return CATEGORIA_CORPORATIVO_INGRESO;
@@ -2824,7 +2873,9 @@
 	function opcionesConSaldo(field: (typeof formFields)[number]) {
 		const opciones = optionsFor(field).map((opt) => ({ value: opt.value, label: opt.label, nombre: opt.nombre, detalle: opt.detalle, saldo: saldoParaOpcion(field, opt), grupo: grupoParaOpcion(field, opt), simbolo: simboloParaOpcion(field, opt) }));
 		if (!esCampoCentroCosto(field) || usaGrupoReceptorPrestamo(field)) return opciones;
+		const primero = field.key === 'id_centro_costo_destino' && formValues.tipo === 'egreso' ? grupoPrimeroDeClase(claseDestino) : null;
 		const rango = (g: string | undefined) => {
+			if (primero && g === primero) return -1;
 			const i = ORDEN_GRUPO_CENTRO.indexOf(g ?? '');
 			return i === -1 ? ORDEN_GRUPO_CENTRO.length : i;
 		};
@@ -3342,7 +3393,7 @@
 					{#if cuentaVinculadaBuscando}
 						<p class="px-3 py-2 text-xs text-slate-400 flex items-center gap-1.5"><Loader2 size={12} class="animate-spin" /> Buscando…</p>
 					{:else if cuentaVinculadaResultados.length === 0}
-						<p class="px-3 py-2 text-xs text-slate-400">Sin cuentas por {lado.toLowerCase()} con saldo pendiente{idCentroCostoParaVinculo ? ' en ese centro de costo' : ''}.</p>
+						<p class="px-3 py-2 text-xs text-slate-400">Sin cuentas por {lado.toLowerCase()} con saldo pendiente{formValues.tipo === 'egreso' && claseDestino ? ' para esta clase' : ''}{idCentroCostoParaVinculo ? ' en ese centro de costo' : ''}.</p>
 					{:else}
 						{#each cuentaVinculadaResultados as opcion (opcion.id)}
 							<button type="button" onclick={() => seleccionarCuentaVinculada(opcion)} class="w-full text-left px-3 py-2 text-sm hover:bg-slate-50 border-b border-slate-100 last:border-0">
@@ -3580,11 +3631,9 @@
 						     Categoría | Clase, Ver comprobante | Adjuntar nuevo comprobante — y debajo los centros
 						     de costo. En celular todo baja a una columna (los dos botones siguen lado a lado). -->
 						<div class="flex flex-col gap-3 sm:gap-4">
-							<div class="grid grid-cols-2 gap-x-3 gap-y-3 sm:gap-4 items-end sm:items-start">
-								{@render fieldBlock(tipoField)}
-								{#if muestraVinculo}{@render vinculoBlock()}{/if}
-							</div>
-							<div class="grid grid-cols-2 gap-x-3 gap-y-3 sm:gap-4 items-end sm:items-start">
+							<!-- Ticket #147: en Egreso el orden es Tipo | Clase y debajo Categoría | Vincular con cuenta por pagar
+							     (la Categoría depende de la Clase). En Ingreso sigue Tipo | Categoría y debajo Vincular. -->
+							{#snippet categoriaBloque()}
 								{#if catalogoDetalleActual.length > 0}
 									<!-- Categoría en cascada (a pedido explícito del usuario, vuelve a ser interactiva
 									     acá — no solo de lectura): reusa el mismo estado de Grupo que la sección
@@ -3613,7 +3662,8 @@
 								{:else}
 									{@render fieldBlock(categoriaField)}
 								{/if}
-									{#if formValues.tipo === 'egreso'}
+							{/snippet}
+							{#snippet claseBloque()}
 										<div>
 											<label for="tr-clase-destino" class="text-xs sm:text-sm leading-tight font-bold text-[#0f3b5e] mb-1 block">Clase</label>
 											<div class="relative">
@@ -3628,7 +3678,14 @@
 											</div>
 											<p class="hidden sm:block mt-1 text-xs text-slate-400">Clasifica qué muestra Centro de Costo Destino.</p>
 										</div>
-									{/if}
+							{/snippet}
+							<div class="grid grid-cols-2 gap-x-3 gap-y-3 sm:gap-4 items-end sm:items-start">
+								{@render fieldBlock(tipoField)}
+								{#if formValues.tipo === 'egreso'}{@render claseBloque()}{:else}{@render categoriaBloque()}{/if}
+							</div>
+							<div class="grid grid-cols-2 gap-x-3 gap-y-3 sm:gap-4 items-end sm:items-start">
+								{#if formValues.tipo === 'egreso'}{@render categoriaBloque()}{/if}
+								{#if muestraVinculo}{@render vinculoBlock()}{/if}
 							</div>
 								{#if esDetraccion}
 									<div>
