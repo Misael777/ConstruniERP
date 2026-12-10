@@ -40,6 +40,8 @@ export interface Ticket {
 	created_at: string;
 	imagen_url: string | null;
 	plataforma?: PlataformaTicket | null;
+	/** Orden de atención de los pendientes (1 = primero). null = sin ordenar todavía (va al final). */
+	orden_prioridad?: number | null;
 }
 
 export interface TicketComentario {
@@ -258,4 +260,31 @@ export async function rechazarTicket(client: SupabaseClient, idTicket: number, m
 		if (!c.success) console.warn('[tickets.service] No se pudo guardar el motivo del rechazo en la conversación:', c.message);
 	}
 	return r;
+}
+
+/** Ordena por orden de prioridad (1 primero); los que no tienen orden van al final, del más antiguo al más nuevo. */
+export function ordenarPorPrioridad(lista: Ticket[]): Ticket[] {
+	return [...lista].sort((a, b) => {
+		const oa = a.orden_prioridad ?? Number.POSITIVE_INFINITY;
+		const ob = b.orden_prioridad ?? Number.POSITIVE_INFINITY;
+		if (oa !== ob) return oa - ob;
+		return a.created_at.localeCompare(b.created_at);
+	});
+}
+
+/** Guarda el orden de prioridad (pedido de Romina, 10/12/2026): `ids` en el orden nuevo, el primero queda como 1. */
+export async function guardarOrdenPrioridad(client: SupabaseClient, ids: number[]): Promise<ServiceResult> {
+	try {
+		const resultados = await Promise.all(
+			ids.map((id, i) => client.from(TABLE_NAME).update({ orden_prioridad: i + 1 }).eq('id_ticket', id))
+		);
+		const fallo = resultados.find((r) => r.error);
+		if (fallo?.error) {
+			const falta = /orden_prioridad/i.test(fallo.error.message);
+			return { success: false, message: falta ? 'Falta correr la migración del orden de prioridad en la base.' : fallo.error.message };
+		}
+		return { success: true };
+	} catch (err: any) {
+		return { success: false, message: err?.message || String(err) };
+	}
 }

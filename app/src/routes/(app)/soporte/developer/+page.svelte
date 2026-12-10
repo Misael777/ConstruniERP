@@ -7,10 +7,11 @@
 	// progreso/resuelto. Un ticket 'aprobado' queda esperando al script de deploy (fuera de la app, ver
 	// Documentacion/MecanismoCICD.md), que lo agrupa en el próximo release y lo cierra automáticamente.
 	import { onMount } from 'svelte';
-	import { Code2 } from '@lucide/svelte';
+	import { Code2, GripVertical, ChevronUp, ChevronDown } from '@lucide/svelte';
+	import { isAdmin } from '$lib/stores/permisos.svelte';
 	import { supabase } from '$lib/supabaseClient';
 	import { toast } from '$lib/stores/toast';
-	import { getTicketsDeveloper, type Ticket, type EstadoTicket } from '$lib/modules/tickets/services/tickets.service';
+	import { getTicketsDeveloper, ordenarPorPrioridad, guardarOrdenPrioridad, type Ticket, type EstadoTicket } from '$lib/modules/tickets/services/tickets.service';
 	import TicketDetalleModal from '$lib/modules/tickets/components/TicketDetalleModal.svelte';
 	import { getUltimoRelease, getVersionesInstaladas, type VersionUsuario } from '$lib/modules/tickets/services/releases.service';
 	import { esVersionMasNueva } from '$lib/shared/appVersion';
@@ -103,18 +104,49 @@
 	// tan urgente es cada grupo: primero lo que el developer todavía tiene que trabajar, después lo que
 	// espera al admin, y al final lo ya cerrado. Con un filtro puntual elegido (no "Todos") no tiene
 	// sentido agrupar una lista que ya es de un solo estado — ahí se sigue mostrando plana, como antes.
-	const GRUPOS_ESTADO: { titulo: string; estados: EstadoTicket[] }[] = [
-		{ titulo: 'Pendientes', estados: ['abierto', 'en_progreso'] },
+	// Pedido de Romina (10/12/2026): Pendientes y Rechazados van en orden de prioridad (1 = lo primero a
+	// atender) y el Admin lo mueve arrastrando la fila (o con las flechas, en el celular).
+	const GRUPOS_ESTADO: { titulo: string; estados: EstadoTicket[]; ordenable?: boolean }[] = [
+		{ titulo: 'Pendientes', estados: ['abierto', 'en_progreso'], ordenable: true },
 		{ titulo: 'Resueltos — esperando aprobación', estados: ['resuelto'] },
-		{ titulo: 'Rechazados', estados: ['rechazado'] },
+		{ titulo: 'Rechazados', estados: ['rechazado'], ordenable: true },
 		{ titulo: 'Aprobados — esperando release', estados: ['aprobado'] },
 		{ titulo: 'Cerrados', estados: ['cerrado'] }
 	];
 	const ticketsAgrupados = $derived(
 		filtroEstado
 			? null
-			: GRUPOS_ESTADO.map((g) => ({ ...g, tickets: tickets.filter((t) => g.estados.includes(t.estado)) })).filter((g) => g.tickets.length > 0)
+			: GRUPOS_ESTADO.map((g) => {
+					const delGrupo = tickets.filter((t) => g.estados.includes(t.estado));
+					return { ...g, tickets: g.ordenable ? ordenarPorPrioridad(delGrupo) : delGrupo };
+				}).filter((g) => g.tickets.length > 0)
 	);
+	// Con un filtro puntual de un estado pendiente, la lista plana también sale en orden de prioridad.
+	const ESTADOS_CON_ORDEN: EstadoTicket[] = ['abierto', 'en_progreso', 'rechazado'];
+	const ticketsPlanos = $derived(filtroEstado && ESTADOS_CON_ORDEN.includes(filtroEstado) ? ordenarPorPrioridad(tickets) : tickets);
+
+	const puedeOrdenar = $derived(isAdmin());
+	let arrastrando = $state<{ grupo: string; desde: number } | null>(null);
+	let sobre = $state<{ grupo: string; pos: number } | null>(null);
+
+	/** Mueve un ticket dentro de su grupo y guarda el orden nuevo (1..n) de todo el grupo. */
+	async function moverTicket(lista: Ticket[], desde: number, hasta: number) {
+		if (desde === hasta || hasta < 0 || hasta >= lista.length) return;
+		const nueva = [...lista];
+		const [movido] = nueva.splice(desde, 1);
+		nueva.splice(hasta, 0, movido);
+		const ids = nueva.map((t) => t.id_ticket);
+		const antes = tickets;
+		tickets = tickets.map((t) => {
+			const i = ids.indexOf(t.id_ticket);
+			return i === -1 ? t : { ...t, orden_prioridad: i + 1 };
+		});
+		const r = await guardarOrdenPrioridad(supabase, ids);
+		if (!r.success) {
+			tickets = antes;
+			toast.error(r.message ?? 'No se pudo guardar el orden de prioridad');
+		}
+	}
 </script>
 
 <svelte:head>
@@ -224,6 +256,48 @@
 	</div>
 </div>
 
+{#snippet filaOrdenable(t: Ticket, pos: number, lista: Ticket[], grupo: string)}
+	<div
+		role="listitem"
+		draggable={puedeOrdenar}
+		ondragstart={(e) => {
+			arrastrando = { grupo, desde: pos };
+			e.dataTransfer?.setData('text/plain', String(t.id_ticket));
+			if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+		}}
+		ondragover={(e) => {
+			if (!arrastrando || arrastrando.grupo !== grupo) return;
+			e.preventDefault();
+			sobre = { grupo, pos };
+		}}
+		ondrop={(e) => {
+			e.preventDefault();
+			if (arrastrando && arrastrando.grupo === grupo) moverTicket(lista, arrastrando.desde, pos);
+			arrastrando = null;
+			sobre = null;
+		}}
+		ondragend={() => {
+			arrastrando = null;
+			sobre = null;
+		}}
+		class={`flex items-stretch ${arrastrando?.grupo === grupo && arrastrando.desde === pos ? 'opacity-40' : ''} ${sobre?.grupo === grupo && sobre.pos === pos && arrastrando?.desde !== pos ? (arrastrando && arrastrando.desde < pos ? 'shadow-[inset_0_-3px_0_#2563eb]' : 'shadow-[inset_0_3px_0_#2563eb]') : ''}`}
+	>
+		<div class="flex items-center gap-1 pl-3 shrink-0">
+			{#if puedeOrdenar}
+				<span class="hidden sm:block text-slate-300 cursor-grab active:cursor-grabbing" title="Arrastra para cambiar la prioridad"><GripVertical size={16} /></span>
+			{/if}
+			<span class="w-7 h-7 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-xs font-bold flex items-center justify-center" title="Orden de prioridad">{pos + 1}</span>
+			{#if puedeOrdenar}
+				<div class="flex flex-col sm:hidden">
+					<button type="button" disabled={pos === 0} onclick={() => moverTicket(lista, pos, pos - 1)} class="p-0.5 text-slate-400 disabled:opacity-30" aria-label="Subir prioridad"><ChevronUp size={16} /></button>
+					<button type="button" disabled={pos === lista.length - 1} onclick={() => moverTicket(lista, pos, pos + 1)} class="p-0.5 text-slate-400 disabled:opacity-30" aria-label="Bajar prioridad"><ChevronDown size={16} /></button>
+				</div>
+			{/if}
+		</div>
+		<div class="flex-1 min-w-0">{@render filaTicket(t)}</div>
+	</div>
+{/snippet}
+
 {#snippet filaTicket(t: Ticket)}
 	<button
 		type="button"
@@ -259,10 +333,19 @@
 	<div class="flex flex-col gap-5">
 		{#each ticketsAgrupados as grupo (grupo.titulo)}
 			<div>
-				<p class="px-1 pb-2 text-xs font-bold uppercase tracking-wide text-slate-400">{grupo.titulo} ({grupo.tickets.length})</p>
-				<div class="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100">
-					{#each grupo.tickets as t (t.id_ticket)}
-						{@render filaTicket(t)}
+				<p class="px-1 pb-2 text-xs font-bold uppercase tracking-wide text-slate-400">
+					{grupo.titulo} ({grupo.tickets.length})
+					{#if grupo.ordenable && grupo.tickets.length > 1}
+						<span class="normal-case font-normal tracking-normal text-slate-400">· en orden de prioridad{puedeOrdenar ? ', arrastra para moverlos' : ''}</span>
+					{/if}
+				</p>
+				<div class="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100" role={grupo.ordenable ? 'list' : undefined}>
+					{#each grupo.tickets as t, i (t.id_ticket)}
+						{#if grupo.ordenable}
+							{@render filaOrdenable(t, i, grupo.tickets, grupo.titulo)}
+						{:else}
+							{@render filaTicket(t)}
+						{/if}
 					{/each}
 				</div>
 			</div>
@@ -271,7 +354,7 @@
 {:else}
 	<!-- Filtro puntual elegido (no "Todos") — ya es un solo estado, no hace falta agrupar. -->
 	<div class="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100">
-		{#each tickets as t (t.id_ticket)}
+		{#each ticketsPlanos as t (t.id_ticket)}
 			{@render filaTicket(t)}
 		{/each}
 	</div>
