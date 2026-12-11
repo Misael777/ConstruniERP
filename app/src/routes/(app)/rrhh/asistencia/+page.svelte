@@ -29,6 +29,7 @@
 		resumirAsistencia,
 		minutosProgramados,
 		getMarcas,
+		getMarcasVarios,
 		sumarDias,
 		diaSemana,
 		duracion,
@@ -52,6 +53,7 @@
 	function elegirTab(t: Tab) {
 		if (soloTareo && t !== 'tareo') t = 'tareo';
 		tab = t;
+		if (t === 'config' && idPersonal === TODOS) idPersonal = '';
 		const q = new URLSearchParams(page.url.searchParams);
 		if (t !== 'trabajador') q.set('tab', t);
 		else q.delete('tab');
@@ -81,6 +83,114 @@
 	const opciones = $derived(
 		personal.map((p) => ({ value: String(p.id_personal), label: `${nombreCompleto(p)} · n.º huellero ${p.pin}`, grupo: p.centro_costo?.nombre ?? 'Sin obra o área' }))
 	);
+	// ── "Todos los trabajadores" (pedido del usuario, 11/12/2026): la asistencia de todo el personal en las fechas
+	// elegidas, día por día y ordenada por obra o área. Solo en "Por trabajador" (Configuración es de uno en uno).
+	const TODOS = 'todos';
+	const esTodos = $derived(idPersonal === TODOS);
+	const opcionesConTodos = $derived([
+		{
+			value: TODOS,
+			label: 'Todos los trabajadores',
+			detalle: `Asistencia de los ${personal.length} trabajadores en las fechas elegidas`,
+			icono: 'fa-users',
+			clase: 'bg-gradient-to-r from-indigo-50 to-violet-50 text-indigo-700 hover:from-indigo-100 hover:to-violet-100 border-b-indigo-100'
+		},
+		...opciones
+	]);
+	const CLASE_TODOS = 'h-10 rounded-xl border border-indigo-300 bg-gradient-to-r from-indigo-50 to-violet-50 text-indigo-700 px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-200';
+	type FilaTodos = { p: Personal; d: DiaAsistencia; horario: Horario | null; obra: string };
+	let todos = $state<{ p: Personal; dias: DiaAsistencia[]; horario: Horario | null }[]>([]);
+	type FiltroTodos = 'todos' | 'asistieron' | 'faltas' | 'tardanzas' | 'sin_salida' | 'sin_marcas';
+	let filtroTodos = $state<FiltroTodos>('todos');
+	let diasAbiertos = $state<Record<string, boolean>>({});
+	const obraDe = (p: Personal) => p.centro_costo?.nombre ?? 'Sin obra o área';
+	/** Todas las filas trabajador-día del periodo (sin los días fuera de su contrato). */
+	const filasTodos = $derived(
+		todos.flatMap(({ p, dias: ds, horario: h }) => ds.filter((d) => d.estado !== 'fuera_contrato').map((d): FilaTodos => ({ p, d, horario: h, obra: obraDe(p) })))
+	);
+	const pasaFiltro = (f: FilaTodos, filtro: FiltroTodos) =>
+		filtro === 'todos' ||
+		(filtro === 'asistieron' && f.d.marcas.length > 0) ||
+		(filtro === 'faltas' && f.d.estado === 'falta') ||
+		(filtro === 'tardanzas' && f.d.tardanza > 0) ||
+		(filtro === 'sin_salida' && f.d.estado === 'incompleto') ||
+		(filtro === 'sin_marcas' && !f.d.marcas.length && f.d.estado !== 'descanso');
+	const resumenTodos = $derived({
+		trabajadores: todos.length,
+		asistieron: filasTodos.filter((f) => pasaFiltro(f, 'asistieron')).length,
+		faltas: filasTodos.filter((f) => pasaFiltro(f, 'faltas')).length,
+		tardanzas: filasTodos.filter((f) => pasaFiltro(f, 'tardanzas')).length,
+		sinSalida: filasTodos.filter((f) => pasaFiltro(f, 'sin_salida')).length,
+		sinMarcas: filasTodos.filter((f) => pasaFiltro(f, 'sin_marcas')).length,
+		minutos: filasTodos.reduce((t, f) => t + f.d.trabajados, 0),
+		extra: filasTodos.reduce((t, f) => t + f.d.extra, 0)
+	});
+	const FILTROS_TODOS: { id: FiltroTodos; texto: string; n: () => number; clase: string }[] = [
+		{ id: 'todos', texto: 'Todos', n: () => filasTodos.length, clase: 'bg-indigo-600 text-white border-indigo-600' },
+		{ id: 'asistieron', texto: 'Asistieron', n: () => resumenTodos.asistieron, clase: 'bg-emerald-600 text-white border-emerald-600' },
+		{ id: 'faltas', texto: 'Faltas', n: () => resumenTodos.faltas, clase: 'bg-rose-600 text-white border-rose-600' },
+		{ id: 'tardanzas', texto: 'Tardanzas', n: () => resumenTodos.tardanzas, clase: 'bg-amber-500 text-white border-amber-500' },
+		{ id: 'sin_salida', texto: 'Sin salida', n: () => resumenTodos.sinSalida, clase: 'bg-orange-500 text-white border-orange-500' },
+		{ id: 'sin_marcas', texto: 'Sin marcas', n: () => resumenTodos.sinMarcas, clase: 'bg-slate-600 text-white border-slate-600' }
+	];
+	/** Un bloque por día (el más reciente arriba); dentro, por obra o área y por apellido. */
+	const diasTodos = $derived.by(() => {
+		const porDia = new Map<string, FilaTodos[]>();
+		for (const f of filasTodos) if (pasaFiltro(f, filtroTodos)) porDia.set(f.d.fecha, [...(porDia.get(f.d.fecha) ?? []), f]);
+		return [...porDia.entries()]
+			.sort(([a], [b]) => b.localeCompare(a))
+			.map(([fecha, filas]) => {
+				const orden = [...filas].sort((a, b) => a.obra.localeCompare(b.obra, 'es') || nombreCompleto(a.p).localeCompare(nombreCompleto(b.p), 'es'));
+				const grupos: { obra: string; filas: FilaTodos[] }[] = [];
+				for (const f of orden) {
+					if (grupos.at(-1)?.obra !== f.obra) grupos.push({ obra: f.obra, filas: [] });
+					grupos.at(-1)!.filas.push(f);
+				}
+				const todasDelDia = filasTodos.filter((f) => f.d.fecha === fecha);
+				return {
+					fecha,
+					grupos,
+					total: filas.length,
+					asistieron: todasDelDia.filter((f) => f.d.marcas.length).length,
+					esperados: todasDelDia.filter((f) => f.d.estado !== 'descanso').length,
+					faltas: todasDelDia.filter((f) => f.d.estado === 'falta').length,
+					tardanzas: todasDelDia.filter((f) => f.d.tardanza).length
+				};
+			});
+	});
+	const diaAbierto = (fecha: string, i: number) => diasAbiertos[fecha] ?? i === 0;
+	const horarioTexto = (f: FilaTodos) =>
+		f.d.programado ? `${hhmm(f.d.programado.hora_entrada)}–${hhmm(f.d.programado.hora_salida)}` : esLibre(f.horario) ? 'Libre' : f.horario ? 'Descanso' : 'Sin horario';
+
+	async function cargarTodos() {
+		if (desde > hasta) {
+			toast.error('La fecha "desde" no puede ser posterior a "hasta".');
+			return;
+		}
+		cargando = true;
+		try {
+			const idsHorario = [...new Set(personal.map((p) => p.id_horario).filter((x): x is number => x != null))];
+			const [marcas, horarios] = await Promise.all([
+				getMarcasVarios(supabase, personal.map((p) => p.pin), desde, hasta),
+				idsHorario.length
+					? supabase.from('horario').select('*, horario_dia(*)').in('id_horario', idsHorario).then(({ data, error }) => {
+							if (error) throw error;
+							return (data ?? []) as Horario[];
+						})
+					: Promise.resolve([] as Horario[])
+			]);
+			const porId = new Map(horarios.map((h) => [h.id_horario, h]));
+			todos = personal.map((p) => {
+				const h = p.id_horario ? (porId.get(p.id_horario) ?? null) : null;
+				return { p, horario: h, dias: calcularAsistencia(marcas.get(p.pin) ?? [], h, desde, hasta, hoy, { ingreso: p.fecha_ingreso, cese: p.fecha_cese }) };
+			});
+			diasAbiertos = {};
+		} catch (err) {
+			toast.error(`No se pudo cargar la asistencia de todos los trabajadores. ${describeError(err)}`);
+		} finally {
+			cargando = false;
+		}
+	}
 	const resumen = $derived(resumirAsistencia(dias));
 	const programados = $derived(minutosProgramados(dias));
 	/** Más reciente primero. */
@@ -149,12 +259,19 @@
 		if (v) q.set('p', v);
 		else q.delete('p');
 		goto(`?${q.toString()}`, { replaceState: true, keepFocus: true, noScroll: true });
+		if (v === TODOS) {
+			// Conserva las fechas elegidas (por defecto, hoy).
+			if (tab === 'config') idPersonal = '';
+			else cargarTodos();
+			return;
+		}
 		const p = personal.find((x) => String(x.id_personal) === v);
 		if (p) periodoPorDefecto(p);
 		else dias = [];
 	}
 
 	async function cargar() {
+		if (esTodos) return cargarTodos();
 		const p = trabajador;
 		if (!p) return;
 		if (desde > hasta) {
@@ -200,7 +317,7 @@
 			return;
 		}
 		const inicial = page.url.searchParams.get('p');
-		if (inicial && personal.some((p) => String(p.id_personal) === inicial)) elegirTrabajador(inicial);
+		if (inicial && (inicial === TODOS || personal.some((p) => String(p.id_personal) === inicial))) elegirTrabajador(inicial);
 	});
 
 	const fechaCorta = (f: string) => new Date(`${f}T00:00:00`).toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit' });
@@ -274,6 +391,127 @@
 	</div>
 {/snippet}
 
+{#snippet vistaTodos()}
+	<div class="rounded-2xl border border-indigo-100 bg-gradient-to-r from-indigo-50 via-white to-violet-50 shadow-sm px-4 py-3 flex flex-col gap-3">
+		<div class="flex flex-wrap items-center justify-between gap-2">
+			<span class="flex items-center gap-2 font-bold text-indigo-800"><i class="fas fa-users"></i> Todos los trabajadores</span>
+			<span class="text-xs text-indigo-700/80">{fechaCorta(desde)} – {fechaCorta(hasta)}{hasta > hoy ? ' · hasta hoy' : ''}</span>
+		</div>
+		<div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+			{#each [
+				{ t: 'Trabajadores', v: `${resumenTodos.trabajadores}`, c: 'text-indigo-700' },
+				{ t: 'Asistencias', v: `${resumenTodos.asistieron}`, c: 'text-emerald-700' },
+				{ t: 'Faltas', v: `${resumenTodos.faltas}`, c: resumenTodos.faltas ? 'text-rose-600' : 'text-slate-400' },
+				{ t: 'Tardanzas', v: `${resumenTodos.tardanzas}`, c: resumenTodos.tardanzas ? 'text-amber-600' : 'text-slate-400' },
+				{ t: 'Sin salida', v: `${resumenTodos.sinSalida}`, c: resumenTodos.sinSalida ? 'text-orange-600' : 'text-slate-400' },
+				{ t: 'Horas trabajadas', v: duracion(resumenTodos.minutos), c: 'text-teal-700' },
+				{ t: 'Horas extra', v: duracion(resumenTodos.extra), c: resumenTodos.extra ? 'text-violet-700' : 'text-slate-400' }
+			] as k}
+				<div class="rounded-xl bg-white/80 border border-indigo-100 px-3 py-2">
+					<div class="text-[11px] text-slate-500">{k.t}</div>
+					<div class={`text-lg font-bold ${k.c}`}>{k.v}</div>
+				</div>
+			{/each}
+		</div>
+		<div class="flex flex-wrap gap-2">
+			{#each FILTROS_TODOS as f}
+				<button type="button" onclick={() => (filtroTodos = f.id)} class={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${filtroTodos === f.id ? f.clase : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}>
+					{f.texto} <span class="opacity-80">({f.n()})</span>
+				</button>
+			{/each}
+		</div>
+	</div>
+
+	{#if cargando}
+		<div class="flex items-center justify-center py-16 text-slate-400 gap-3">
+			<i class="fas fa-spinner fa-spin text-xl text-indigo-500"></i>
+			<span class="text-sm font-medium">Cargando la asistencia de todos los trabajadores...</span>
+		</div>
+	{:else if !diasTodos.length}
+		<div class="bg-white border border-slate-100 rounded-2xl shadow-sm py-12 text-center text-sm text-slate-400">
+			{desde > hoy ? 'El periodo aún no empieza.' : filtroTodos === 'todos' ? 'No hay trabajadores con días en este periodo.' : 'Nadie cumple ese filtro en el periodo.'}
+		</div>
+	{:else}
+		{#each diasTodos as dia, i (dia.fecha)}
+			{@const abierto = diaAbierto(dia.fecha, i)}
+			<section class="bg-white border border-slate-100 rounded-2xl shadow-sm overflow-hidden">
+				<button type="button" onclick={() => (diasAbiertos = { ...diasAbiertos, [dia.fecha]: !abierto })} class="w-full flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-3 text-left hover:bg-slate-50/70">
+					<span class="flex items-center gap-2 font-bold text-slate-800">
+						<i class={`fas fa-chevron-${abierto ? 'down' : 'right'} text-xs text-slate-400 w-3`}></i>
+						{DIAS_SEMANA[diaSemana(dia.fecha) - 1]} {fechaCorta(dia.fecha)}
+						{#if dia.fecha === hoy}<span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">hoy</span>{/if}
+					</span>
+					<span class="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+						{@render dato('Asistieron', `${dia.asistieron} de ${dia.esperados}`, 'text-emerald-700')}
+						{@render dato('Faltas', `${dia.faltas}`, dia.faltas ? 'text-rose-600' : undefined)}
+						{@render dato('Tardanzas', `${dia.tardanzas}`, dia.tardanzas ? 'text-amber-600' : undefined)}
+					</span>
+				</button>
+				{#if abierto}
+					<!-- Escritorio: tabla -->
+					<div class="hidden md:block border-t border-slate-100 overflow-x-auto">
+						<table class="w-full text-sm">
+							<thead class="bg-slate-50 text-xs text-slate-500 [&_th]:whitespace-nowrap [&_th]:font-semibold">
+								<tr>
+									<th class="px-4 py-2 text-left">Trabajador</th>
+									<th class="px-3 py-2 text-left">Horario</th>
+									<th class="px-3 py-2 text-left">Entrada</th>
+									<th class="px-3 py-2 text-left">Salida</th>
+									<th class="px-3 py-2 text-left">Horas</th>
+									<th class="px-3 py-2 text-left">Tardanza</th>
+									<th class="px-3 py-2 text-left">Extra</th>
+									<th class="px-3 py-2 text-left">Estado</th>
+								</tr>
+							</thead>
+							<tbody>
+								{#each dia.grupos as g (g.obra)}
+									<tr><td colspan="8" class="px-4 py-1.5 bg-indigo-50/60 border-y border-indigo-100 text-[11px] font-extrabold uppercase tracking-wide text-indigo-800 [overflow-wrap:anywhere]">{g.obra} <span class="font-semibold text-indigo-500 normal-case">· {g.filas.length}</span></td></tr>
+									{#each g.filas as f (f.p.id_personal)}
+										<tr class="border-b border-slate-100 last:border-b-0 hover:bg-slate-50/60">
+											<td class="px-4 py-2">
+												<button type="button" onclick={() => elegirTrabajador(String(f.p.id_personal))} class="text-left font-medium text-slate-800 hover:text-blue-700 hover:underline" title="Ver su asistencia">{nombreCompleto(f.p)}</button>
+												<div class="text-[11px] text-slate-400">N.º huellero {f.p.pin}</div>
+											</td>
+											<td class="px-3 py-2 text-slate-500 whitespace-nowrap">{horarioTexto(f)}</td>
+											<td class={`px-3 py-2 font-mono ${f.d.tardanza ? 'text-amber-700 font-semibold' : 'text-slate-700'}`}>{reloj(f.d.entrada) || '—'}</td>
+											<td class="px-3 py-2 font-mono text-slate-700">{reloj(f.d.salida) || '—'}</td>
+											<td class="px-3 py-2 text-slate-700 whitespace-nowrap">{duracion(f.d.trabajados)}</td>
+											<td class={`px-3 py-2 whitespace-nowrap ${f.d.tardanza ? 'text-amber-700' : 'text-slate-300'}`}>{duracion(f.d.tardanza)}</td>
+											<td class={`px-3 py-2 whitespace-nowrap ${f.d.extra ? 'text-violet-700' : 'text-slate-300'}`}>{duracion(f.d.extra)}</td>
+											<td class="px-3 py-2"><div class="flex flex-wrap gap-1">{@render estado(f.d)}</div></td>
+										</tr>
+									{/each}
+								{/each}
+							</tbody>
+						</table>
+					</div>
+					<!-- Celular: tarjetas -->
+					<div class="md:hidden border-t border-slate-100 flex flex-col">
+						{#each dia.grupos as g (g.obra)}
+							<div class="px-4 py-1.5 bg-indigo-50/60 border-b border-indigo-100 text-[11px] font-extrabold uppercase tracking-wide text-indigo-800 [overflow-wrap:anywhere]">{g.obra} · {g.filas.length}</div>
+							{#each g.filas as f (f.p.id_personal)}
+								<button type="button" onclick={() => elegirTrabajador(String(f.p.id_personal))} class="px-4 py-3 border-b border-slate-100 text-left flex flex-col gap-1.5">
+									<div class="flex items-start justify-between gap-2">
+										<span class="font-semibold text-slate-800 min-w-0 [overflow-wrap:anywhere]">{nombreCompleto(f.p)}</span>
+										<div class="flex flex-wrap justify-end gap-1 shrink-0">{@render estado(f.d)}</div>
+									</div>
+									<div class="grid grid-cols-3 gap-2 text-sm">
+										<div><div class="text-[11px] text-slate-400">Entrada</div><div class={`font-mono ${f.d.tardanza ? 'text-amber-700 font-semibold' : 'text-slate-700'}`}>{reloj(f.d.entrada) || '—'}</div></div>
+										<div><div class="text-[11px] text-slate-400">Salida</div><div class="font-mono text-slate-700">{reloj(f.d.salida) || '—'}</div></div>
+										<div><div class="text-[11px] text-slate-400">Horas</div><div class="text-slate-700">{duracion(f.d.trabajados)}</div></div>
+									</div>
+									<span class="text-xs text-slate-500">Horario: {horarioTexto(f)}{f.d.extra ? ` · Extra ${duracion(f.d.extra)}` : ''}</span>
+								</button>
+							{/each}
+						{/each}
+					</div>
+				{/if}
+			</section>
+		{/each}
+		<span class="text-xs text-slate-400 px-1">Toca el nombre de un trabajador para ver su asistencia completa. No se muestran los días fuera de su contrato.</span>
+	{/if}
+{/snippet}
+
 <div class="flex flex-col md:h-[calc(100vh-80px)] md:overflow-hidden bg-slate-50/50">
 	<div class="flex-shrink-0 px-4 sm:px-6 py-5 border-b border-slate-100 bg-white">
 		<span class="font-bold text-slate-800 text-2xl">Asistencia</span>
@@ -323,23 +561,23 @@
 			<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_auto] gap-4 items-end">
 				<div class="flex flex-col gap-1.5 min-w-0">
 					<label for="trabajador" class="text-sm font-medium text-slate-700">Trabajador</label>
-					<SelectConSaldo id="trabajador" value={idPersonal} options={opciones} placeholder="Busca por nombre o código" encabezadoNombre="Trabajador" onchange={elegirTrabajador} />
+					<SelectConSaldo id="trabajador" value={idPersonal} options={opcionesConTodos} placeholder="Busca por nombre o código" encabezadoNombre="Trabajador" claseBoton={esTodos ? CLASE_TODOS : undefined} onchange={elegirTrabajador} />
 				</div>
 				<div class="flex flex-wrap items-end gap-3">
 					<div class="flex flex-col gap-1.5">
 						<label for="desde" class="text-sm font-medium text-slate-700">Desde</label>
-						<input id="desde" type="date" bind:value={desde} onchange={cargar} disabled={!trabajador} class="px-3 py-2 border border-slate-200 rounded-xl text-sm disabled:bg-slate-50" />
+						<input id="desde" type="date" bind:value={desde} onchange={cargar} disabled={!trabajador && !esTodos} class="px-3 py-2 border border-slate-200 rounded-xl text-sm disabled:bg-slate-50" />
 					</div>
 					<div class="flex flex-col gap-1.5">
 						<label for="hasta" class="text-sm font-medium text-slate-700">Hasta</label>
-						<input id="hasta" type="date" bind:value={hasta} onchange={cargar} disabled={!trabajador} class="px-3 py-2 border border-slate-200 rounded-xl text-sm disabled:bg-slate-50" />
+						<input id="hasta" type="date" bind:value={hasta} onchange={cargar} disabled={!trabajador && !esTodos} class="px-3 py-2 border border-slate-200 rounded-xl text-sm disabled:bg-slate-50" />
 					</div>
 				</div>
 				<div class="lg:col-span-2 flex flex-wrap gap-2">
 					{#each PERIODOS as p}
 						<button
 							onclick={() => usarPeriodo(p.id)}
-							disabled={!trabajador}
+							disabled={!trabajador && !esTodos}
 							class={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors disabled:opacity-50 ${periodoActivo === p.id ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}
 						>
 							{p.texto}
@@ -348,7 +586,9 @@
 				</div>
 			</div>
 
-			{#if !trabajador}
+			{#if esTodos}
+				{@render vistaTodos()}
+			{:else if !trabajador}
 				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm py-16 flex flex-col items-center gap-2 text-slate-400">
 					<i class="fas fa-calendar-check text-3xl"></i>
 					<span class="text-sm">Elige un trabajador para ver su asistencia.</span>

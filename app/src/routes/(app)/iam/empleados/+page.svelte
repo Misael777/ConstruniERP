@@ -42,6 +42,19 @@
 	let empleados = $state<Empleado[]>([]);
 	let roles = $state<Rol[]>([]);
 	let areas = $state<Area[]>([]);
+	// Área / Departamento: solo Obra, Consultoría y Corporativo (migración 20261211100000). Un empleado que ya tenga
+	// un área antigua (Gerencia, Operaciones…) la sigue viendo, marcada «(anterior)», hasta que se la cambien.
+	const AREAS_VALIDAS = ['Obra', 'Consultoría', 'Corporativo'];
+	const normalizarArea = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
+	const opcionesArea = $derived.by(() => {
+		const validas = AREAS_VALIDAS.map((n) => areas.find((a) => normalizarArea(a.nombre) === normalizarArea(n))).filter((a): a is Area => !!a);
+		const actual = nuevoAreaId != null && !validas.some((a) => a.id === nuevoAreaId) ? areas.find((a) => a.id === nuevoAreaId) : undefined;
+		return [
+			{ value: '', label: 'Sin Área Asignada' },
+			...validas.map((a) => ({ value: String(a.id), label: a.nombre })),
+			...(actual ? [{ value: String(actual.id), label: `${actual.nombre} (anterior)` }] : [])
+		];
+	});
 	let isLoading = $state(true);
 	let statusMessage = $state({ type: '', text: '' });
 
@@ -983,7 +996,7 @@
 							<label class="block text-xs font-semibold text-[#0f3b5e] mb-1">Área / Departamento</label>
 							<SelectConSaldo
 								value={nuevoAreaId === null ? '' : String(nuevoAreaId)}
-								options={[{ value: '', label: 'Sin Área Asignada' }, ...areas.map((area) => ({ value: String(area.id), label: area.nombre }))]}
+								options={opcionesArea}
 								placeholder="Sin Área Asignada"
 								onchange={(v) => { nuevoAreaId = v === '' ? null : Number(v); onInputChange(); }}
 							/>
