@@ -55,6 +55,11 @@
 		nombre?: string;
 		/** 2.ª línea, más chica, en la lista (ej. "Banco · N.° de cuenta: …"). También entra en la búsqueda. */
 		detalle?: string;
+		/** Opción especial (ej. "Todos los trabajadores"): clases de color propias para su fila en la lista (el botón
+		 * cerrado se colorea con claseBoton). undefined = estilo normal. */
+		clase?: string;
+		/** Ícono Font Awesome (ej. 'fa-users') antes de la etiqueta, en la lista y en el botón. */
+		icono?: string;
 	}
 
 	let {
@@ -301,7 +306,9 @@
 >
 	{#if selected}
 		{#if selected.color}<span class="w-2.5 h-2.5 rounded-full shrink-0" style={`background-color:${selected.color}`}></span>{/if}
-		<span class="flex-1 min-w-0 truncate text-slate-700" title={selected.label}>{selected.label}</span>
+		{#if selected.icono}<i class={`fas ${selected.icono} shrink-0`}></i>{/if}
+		<!-- Opción especial (clase): el color del texto lo da claseBoton de quien la usa. -->
+		<span class={`flex-1 min-w-0 truncate ${selected.clase ? 'font-semibold' : 'text-slate-700'}`} title={selected.label}>{selected.label}</span>
 	{:else}
 		<span class="flex-1 min-w-0 truncate text-slate-400">{placeholder}</span>
 	{/if}
@@ -358,9 +365,10 @@
 						role="option"
 						aria-selected={opt.value === value}
 						onclick={() => choose(opt)}
-						class={`w-full flex items-center gap-2 px-3 py-1.5 text-[11px] text-left border-b border-slate-100 last:border-b-0 hover:bg-slate-50 ${opt.value === value ? 'bg-blue-50 text-blue-700 font-medium' : 'text-slate-700'}`}
+						class={`w-full flex items-center gap-2 px-3 py-1.5 text-[11px] text-left border-b border-slate-100 last:border-b-0 ${opt.clase ? `${opt.clase} font-semibold ${opt.value === value ? 'ring-2 ring-inset ring-current' : ''}` : `hover:bg-slate-50 ${opt.value === value ? 'bg-blue-50 text-blue-700 font-medium' : 'text-slate-700'}`}`}
 					>
 						{#if opt.color}<span class="w-2 h-2 rounded-full shrink-0" style={`background-color:${opt.color}`}></span>{/if}
+						{#if opt.icono}<i class={`fas ${opt.icono} shrink-0`}></i>{/if}
 						<span class="flex-1 min-w-0 break-words leading-snug" title={opt.label}>
 							{conCortes(opt.nombre ?? opt.label)}
 							{#if opt.detalle}<span class={`block text-[10px] ${opt.value === value ? 'text-blue-600' : 'text-slate-500'}`}>{conCortes(opt.detalle)}</span>{/if}

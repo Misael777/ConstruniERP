@@ -149,7 +149,7 @@
 		blue: 'bg-blue-50 border-blue-200 text-blue-900 hover:border-blue-300 focus:ring-blue-200',
 		violet: 'bg-violet-50 border-violet-200 text-violet-900 hover:border-violet-300 focus:ring-violet-200'
 	};
-	const cajaColor = (tono: keyof typeof TONOS_CAJA) => `rounded-xl border px-3 py-2 text-sm focus:ring-2 disabled:opacity-60 ${TONOS_CAJA[tono]}`;
+	const cajaColor = (tono: keyof typeof TONOS_CAJA) => `h-10 rounded-xl border px-3 py-2 text-sm focus:ring-2 disabled:opacity-60 ${TONOS_CAJA[tono]}`;
 	const opcionesObra = $derived(obras.map((o) => ({ value: String(o.id_centro_costo), label: `${o.codigo} · ${o.nombre}` })));
 
 	// ── Lo que se escribe por fila (bonos, Fecha CxP, monto a enviar) ──
@@ -920,29 +920,29 @@
 	<!-- Filtros -->
 	<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 flex flex-col gap-3">
 		<div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_auto] gap-3 items-end">
-			<div class="grid grid-cols-1 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-3 min-w-0">
+			<div class="grid grid-cols-1 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-3 min-w-0 items-end">
 				<div class="flex flex-col gap-1.5 min-w-0">
-					<label for="tareo-obra" class="text-sm font-semibold text-blue-700 flex items-center gap-1.5"><i class="fas fa-helmet-safety text-blue-500 text-xs"></i> Obra</label>
+					<label for="tareo-obra" class="text-sm font-semibold text-blue-700 flex items-center gap-1.5 whitespace-nowrap"><i class="fas fa-helmet-safety text-blue-500 text-xs"></i> Obra</label>
 					<SelectConSaldo id="tareo-obra" value={idObra} options={opcionesObra} placeholder="Elige la obra…" encabezadoNombre="Obra" claseBoton={cajaColor('blue')} onchange={elegirObra} />
 				</div>
 				<div class="flex flex-col gap-1.5 min-w-0">
-					<label for="tareo-referente" class="text-sm font-semibold text-violet-700 flex items-center gap-1.5"><i class="fas fa-user-tie text-violet-500 text-xs"></i> Subcontratista asociado</label>
+					<label for="tareo-referente" class="text-sm font-semibold text-violet-700 flex items-center gap-1.5 whitespace-nowrap min-w-0"><i class="fas fa-user-tie text-violet-500 text-xs"></i> <span class="truncate">Subcontratista asociado</span></label>
 					<SelectConSaldo id="tareo-referente" value={referente} options={opcionesReferente} placeholder="Todos los subcontratistas" encabezadoNombre="Subcontratista o referente" claseBoton={cajaColor('violet')} disabled={!obra || !todasFilas.length} onchange={(v) => (referente = v)} />
 				</div>
 			</div>
 			<div class="flex flex-wrap items-end gap-2">
 				<div class="flex flex-col gap-1.5">
-					<span class="text-sm font-semibold text-emerald-700 flex items-center gap-1.5"><i class="fas fa-calendar-week text-emerald-500 text-xs"></i> Semana</span>
+					<span class="text-sm font-semibold text-emerald-700 flex items-center gap-1.5 whitespace-nowrap"><i class="fas fa-calendar-week text-emerald-500 text-xs"></i> Semana</span>
 					<div class="flex items-center gap-1">
-						<button type="button" onclick={() => moverSemana(-7)} disabled={!obra} class="px-2.5 py-2 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-40" aria-label="Semana anterior"><i class="fas fa-chevron-left"></i></button>
-						<input type="date" value={lunes} onchange={(e) => elegirFechaSemana((e.currentTarget as HTMLInputElement).value)} disabled={!obra} class="px-3 py-2 border border-emerald-200 bg-emerald-50 text-emerald-900 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-200 disabled:opacity-60" aria-label="Cualquier día de la semana" />
-						<button type="button" onclick={() => moverSemana(7)} disabled={!obra} class="px-2.5 py-2 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-40" aria-label="Semana siguiente"><i class="fas fa-chevron-right"></i></button>
+						<button type="button" onclick={() => moverSemana(-7)} disabled={!obra} class="h-10 px-2.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-40" aria-label="Semana anterior"><i class="fas fa-chevron-left"></i></button>
+						<input type="date" value={lunes} onchange={(e) => elegirFechaSemana((e.currentTarget as HTMLInputElement).value)} disabled={!obra} class="h-10 px-3 border border-emerald-200 bg-emerald-50 text-emerald-900 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-200 disabled:opacity-60" aria-label="Cualquier día de la semana" />
+						<button type="button" onclick={() => moverSemana(7)} disabled={!obra} class="h-10 px-2.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-40" aria-label="Semana siguiente"><i class="fas fa-chevron-right"></i></button>
 					</div>
 				</div>
 				{#if puedeEnviar}
-					<button type="button" onclick={() => { feFecha = ''; feDescripcion = ''; feTodas = false; feriadosAbierto = true; }} disabled={!obra} class="px-3 py-2 rounded-xl border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-2"><i class="fas fa-umbrella-beach text-sky-600"></i> Configurar feriado</button>
+					<button type="button" onclick={() => { feFecha = ''; feDescripcion = ''; feTodas = false; feriadosAbierto = true; }} disabled={!obra} class="h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-2 whitespace-nowrap"><i class="fas fa-umbrella-beach text-sky-600"></i> Configurar feriado</button>
 				{/if}
-				<button type="button" onclick={exportar} disabled={!obra || !filas.length} class="px-3 py-2 rounded-xl border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-2"><i class="fas fa-file-excel text-emerald-600"></i> Exportar Excel</button>
+				<button type="button" onclick={exportar} disabled={!obra || !filas.length} class="h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-2 whitespace-nowrap"><i class="fas fa-file-excel text-emerald-600"></i> Exportar Excel</button>
 			</div>
 		</div>
 		{#if obra}
@@ -1020,7 +1020,7 @@
 			<!-- Escritorio: tabla -->
 			<div class="hidden md:block bg-white border border-slate-100 rounded-2xl shadow-sm overflow-x-auto">
 				<table class="w-full text-sm">
-					<thead class="bg-slate-50 text-slate-600 text-xs">
+					<thead class="bg-slate-50 text-slate-600 text-xs [&_th]:align-top [&_th]:whitespace-nowrap">
 						<tr>
 							<th class="px-2 py-2 w-8"><input type="checkbox" checked={todosMarcados} disabled={!marcables.length} onchange={(e) => marcarTodos((e.currentTarget as HTMLInputElement).checked)} aria-label="Seleccionar todos" /></th>
 							<th class="px-2 py-2 text-left min-w-[150px]">Trabajador</th>

@@ -124,6 +124,46 @@ export async function getMarcas(client: SupabaseClient, pin: string, desde: stri
 		});
 }
 
+/** Marcas válidas de varios trabajadores (por pin) entre dos fechas, agrupadas por pin. Lee en páginas de 1000 (tope
+ * de PostgREST) y en tandas de pins, para la vista "Todos los trabajadores". */
+export async function getMarcasVarios(client: SupabaseClient, pins: string[], desde: string, hasta: string): Promise<Map<string, Marca[]>> {
+	const porPin = new Map<string, Marca[]>();
+	const unicos = [...new Set(pins.filter(Boolean))];
+	const PAGINA = 1000;
+	for (let t = 0; t < unicos.length; t += 150) {
+		const tanda = unicos.slice(t, t + 150);
+		let conOrigen = true;
+		for (let desdeFila = 0; ; desdeFila += PAGINA) {
+			const consultar = (columnas: string) =>
+				client
+					.from('asistencia_marcacion')
+					.select(columnas)
+					.in('pin', tanda)
+					.gte('marcado_en', `${desde}T00:00:00-05:00`)
+					.lt('marcado_en', `${sumarDias(hasta, 1)}T00:00:00-05:00`)
+					.order('marcado_en')
+					.order('pin')
+					.range(desdeFila, desdeFila + PAGINA - 1);
+			let { data, error } = await consultar(`pin, marcado_en, evento, ${conOrigen ? 'origen, ' : ''}asistencia_dispositivo(nombre)`);
+			// Base sin la migración 20261106130000 (no existe la columna origen): se carga igual, todo como huellero.
+			if (error?.code === '42703' && conOrigen) {
+				conOrigen = false;
+				({ data, error } = await consultar('pin, marcado_en, evento, asistencia_dispositivo(nombre)'));
+			}
+			if (error) throw error;
+			const filas = (data ?? []) as unknown as { pin: string; marcado_en: string; evento: number | null; origen?: string; asistencia_dispositivo: { nombre: string | null } | { nombre: string | null }[] | null }[];
+			for (const m of filas.filter(marcaValida)) {
+				const disp = m.asistencia_dispositivo;
+				const lista = porPin.get(m.pin) ?? [];
+				lista.push(aMarca({ ...m, huellero: Array.isArray(disp) ? disp[0]?.nombre : disp?.nombre }));
+				porPin.set(m.pin, lista);
+			}
+			if (filas.length < PAGINA) break;
+		}
+	}
+	return porPin;
+}
+
 /** Minutos en que [a, b] se cruza con [c, d]. */
 const cruce = (a: number, b: number, c: number, d: number) => Math.max(0, Math.min(b, d) - Math.max(a, c));
 

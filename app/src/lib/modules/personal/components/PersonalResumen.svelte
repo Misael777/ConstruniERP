@@ -20,7 +20,11 @@
 		vinculoDe,
 		empleadorDe,
 		getCargosHistorial,
+		getRemuneraciones,
+		remuneracionVigente,
+		hoyLima,
 		type CargoHistorial,
+		type RemuneracionHistorial,
 		type Personal
 	} from '$lib/modules/personal/services/personal.service';
 	import type { HuelleroElegible } from '$lib/modules/asistencia/services/huelleros.service';
@@ -62,6 +66,45 @@
 	const historialCargos = $derived(
 		cargos.map((c) => `${c.cargo} · ${fecha(c.fecha_inicio)} – ${c.fecha_fin ? fecha(c.fecha_fin) : 'actual'}`).join('\n')
 	);
+
+	// Montos asignados (personal_remuneracion_historial), del más reciente al más antiguo.
+	let montos = $state<RemuneracionHistorial[]>([]);
+	let montosCargando = $state(false);
+	let montosError = $state('');
+	$effect(() => {
+		const id = personal?.id_personal;
+		montos = [];
+		montosError = '';
+		if (!id) return;
+		montosCargando = true;
+		getRemuneraciones(supabase, id)
+			.then((lista) => {
+				if (personal?.id_personal === id) montos = lista ?? [];
+			})
+			.catch((e) => {
+				if (personal?.id_personal === id) montosError = e?.message ?? String(e);
+			})
+			.finally(() => {
+				if (personal?.id_personal === id) montosCargando = false;
+			});
+	});
+	const filasMontos = $derived.by(() => {
+		const hoy = hoyLima();
+		const vigente = remuneracionVigente(montos, hoy);
+		const orden = [...montos].sort((a, b) => b.fecha_inicio.localeCompare(a.fecha_inicio));
+		return orden.map((t, i) => {
+			const anterior = orden[i + 1];
+			// La variación solo se compara con el tramo anterior de la misma periodicidad (S/ por día vs. S/ por mes no se comparan).
+			const variacion = anterior && anterior.periodicidad === t.periodicidad ? t.monto - anterior.monto : null;
+			const estado: 'vigente' | 'programado' | 'anterior' = t === vigente ? 'vigente' : t.fecha_inicio > hoy ? 'programado' : 'anterior';
+			return { t, variacion, pct: variacion != null && anterior!.monto > 0 ? (variacion / anterior!.monto) * 100 : null, estado };
+		});
+	});
+	const ESTADO_MONTO = {
+		vigente: { texto: 'Vigente', clase: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+		programado: { texto: 'Programado', clase: 'bg-blue-50 text-blue-700 border-blue-200' },
+		anterior: { texto: 'Anterior', clase: 'bg-slate-100 text-slate-600 border-slate-200' }
+	} as const;
 
 	type Fila = [string, string | null | undefined];
 	const secciones = $derived.by((): { titulo: string; icono: string; filas: Fila[] }[] => {
@@ -180,6 +223,40 @@
 						</dl>
 					</section>
 				{/each}
+				<section class="sm:col-span-2 min-w-0 flex flex-col gap-2">
+					<h3 class="text-sm font-bold text-slate-800 flex items-center gap-2"><i class="fas fa-money-bill-trend-up text-blue-600"></i> Historial de montos asignados</h3>
+					{#if montosCargando}
+						<span class="text-xs text-slate-400"><i class="fas fa-spinner fa-spin"></i> Cargando montos…</span>
+					{:else if montosError}
+						<span class="text-xs text-rose-600">No se pudo leer el historial de montos. {montosError}</span>
+					{:else if !filasMontos.length}
+						<span class="text-xs text-slate-400 italic">Sin montos registrados.</span>
+					{:else}
+						<div class="border border-slate-200 rounded-xl overflow-hidden">
+							<div class="hidden sm:grid grid-cols-[6rem_6rem_minmax(0,1fr)_7rem_7rem_5.5rem] gap-2 px-3 py-2 bg-slate-100 text-xs font-semibold text-slate-600">
+								<span>Desde</span><span>Hasta</span><span>Periodicidad</span><span class="text-right">Monto</span><span class="text-right">Variación</span><span>Estado</span>
+							</div>
+							{#each filasMontos as m (m.t.id_remuneracion ?? m.t.fecha_inicio)}
+								<div class="grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[6rem_6rem_minmax(0,1fr)_7rem_7rem_5.5rem] items-center gap-x-2 gap-y-1 px-3 py-2 border-t border-slate-100 first:border-t-0 text-sm">
+									<span class="order-3 sm:order-none text-xs text-slate-600"><span class="sm:hidden text-slate-400">Desde </span>{fecha(m.t.fecha_inicio)}</span>
+									<span class="order-4 sm:order-none text-xs text-slate-600"><span class="sm:hidden text-slate-400">Hasta </span>{m.t.fecha_fin ? fecha(m.t.fecha_fin) : '—'}</span>
+									<span class="order-5 sm:order-none col-span-2 sm:col-span-1 text-slate-700 [overflow-wrap:anywhere]">
+										{periodicidadConDias(m.t.periodicidad, m.t.dias_laborables)}
+										{#if m.t.observacion}<span class="block text-xs text-slate-400">{m.t.observacion}</span>{/if}
+									</span>
+									<span class="order-1 sm:order-none sm:text-right font-semibold text-slate-800">{soles(m.t.monto)}</span>
+									<span class={`order-6 sm:order-none sm:text-right text-xs font-semibold ${m.variacion == null || m.variacion === 0 ? 'text-slate-400' : m.variacion > 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+										{#if m.variacion == null}—{:else if m.variacion === 0}Sin cambio{:else}{m.variacion > 0 ? '▲ +' : '▼ −'}{soles(Math.abs(m.variacion))}{#if m.pct != null} ({Math.abs(m.pct).toLocaleString('es-PE', { maximumFractionDigits: 1 })}%){/if}{/if}
+									</span>
+									<span class="order-2 sm:order-none justify-self-end sm:justify-self-start">
+										<span class={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${ESTADO_MONTO[m.estado].clase}`}>{ESTADO_MONTO[m.estado].texto}</span>
+									</span>
+								</div>
+							{/each}
+						</div>
+					{/if}
+					<span class="text-xs text-slate-400">Cada cambio de monto se registra en Editar → Cargo y remuneración. La variación se compara con el monto anterior de la misma periodicidad.</span>
+				</section>
 				<section class="sm:col-span-2 min-w-0 flex flex-col gap-2">
 					<h3 class="text-sm font-bold text-slate-800 flex items-center gap-2"><i class="fas fa-clock-rotate-left text-blue-600"></i> Historial de obras, huelleros y referentes</h3>
 					<HistorialAsignaciones idPersonal={personal.id_personal} />
