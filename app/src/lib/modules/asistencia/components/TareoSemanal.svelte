@@ -23,6 +23,11 @@
 	import { toast } from '$lib/stores/toast';
 	import { confirmar } from '$lib/stores/confirmDialog.svelte';
 	import { hasPermiso, isAdmin, permisosState } from '$lib/stores/permisos.svelte';
+	import { puedeEditarTareo, puedeVerTareo } from '$lib/modules/asistencia/permisosTareo';
+	import { misObras, cargarMisObras, rolEnObra } from '$lib/modules/asistencia/misObras.svelte';
+	import { getJefesTodos, esJefeDe as esJefeEnLista, esPersonalObrero } from '$lib/modules/asistencia/services/responsables.service';
+	import FichaTrabajador from './FichaTrabajador.svelte';
+	import ResponsablesObraModal from './ResponsablesObraModal.svelte';
 	import { describeError } from '$lib/shared/describeError';
 	import { formatCurrency } from '$lib/shared/fieldConfig';
 	import { DIAS_SEMANA } from '$lib/modules/personal/services/horarios.service';
@@ -95,8 +100,11 @@
 
 	const hoy = hoyLima();
 	const CLAVE_OBRA = 'construni_tareo_obra';
-	/** Envía a CxP, edita días, bonos, Fecha CxP y feriados (permiso aprobar_tareo; el administrador también). */
+	/** Envía a CxP, Fecha CxP, presupuesto y fondo (permiso aprobar_tareo; el administrador también). */
 	const puedeEnviar = hasPermiso('aprobar_tareo');
+	/** Casillas del rol (Obra: ver / Obra: editar): dan acceso a TODAS las obras. */
+	const rolVeTodas = puedeVerTareo('obra');
+	const rolEditaTodas = puedeEditarTareo('obra');
 	const esAdmin = isAdmin();
 	const usuario = () => permisosState.userName || null;
 
@@ -109,15 +117,25 @@
 	let vista = $state<'real' | 'proyeccion'>('real');
 
 	const obra = $derived(obras.find((o) => String(o.id_centro_costo) === idObra) ?? null);
+	/** 12/12/2026: corregir días, feriados, horas extra, cargo del día, bonos y aprobar: casilla "Obra: editar" del rol,
+	 * o (ticket #170) estar asignado como "Revisan y aprueban" en esta obra. */
+	const puedeEditar = $derived(rolEditaTodas || rolEnObra(obra?.id_centro_costo) === 'aprobar');
+	/** Ticket #170: quien solo está asignado a la obra (sin la casilla del rol) ve únicamente al personal obrero. */
+	const soloObreros = $derived(!rolVeTodas && !rolEditaTodas);
+	// Ticket #170: jefes inmediatos (varios por trabajador) y ficha del trabajador desde el tareo.
+	let jefes = $state<Record<number, number[]>>({});
+	let fichaId = $state<number | null>(null);
+	let responsablesAbierto = $state(false);
+	const puedeEditarFicha = (idPersonal: number) =>
+		esAdmin || hasPermiso('ver_rrhh_personal') || (!!datos && datos.filas.some((f) => f.personal.id_personal === idPersonal && esJefeDe(f)));
 	const fechas = $derived(Array.from({ length: 7 }, (_, i) => sumarDias(lunes, i)));
 
 	// ── Jefe inmediato (#119) ──
-	const esJefeDe = (f: FilaTareo) => permisosState.empleadoId != null && f.personal.id_jefe_inmediato === permisosState.empleadoId;
-	const puedeAprobarFila = (f: FilaTareo) => esAdmin || esJefeDe(f);
-	/** Sin permiso de aprobar tareo ni ser administrador (Residente): ve solo a sus trabajadores a cargo. Ticket #148:
-	 * antes, si no era jefe de nadie en esa obra, veía a todos. */
-	const soloMios = $derived(!puedeEnviar && !esAdmin);
-	const todasFilas = $derived((datos?.filas ?? []).filter((f) => !soloMios || esJefeDe(f)));
+	const esJefeDe = (f: FilaTareo) => esJefeEnLista(jefes, f.personal, permisosState.empleadoId);
+	// 12/12/2026 (pedido de la clienta): aprobar y editar ya no depende de ser jefe inmediato, sino de la casilla
+	// "Obra: editar" en Roles y Permisos. Quien solo tiene "Obra: ver" ve el tareo completo sin poder cambiarlo.
+	const puedeAprobarFila = (_f: FilaTareo) => puedeEditar;
+	const todasFilas = $derived((datos?.filas ?? []).filter((f) => !soloObreros || esPersonalObrero(f.personal, principalDe(f))));
 	/** El jefe (sin permiso de envío) no ve Fecha CxP ni lo enviado, salvo que lo muestre con el ojo. */
 	let verPago = $state(false);
 	const mostrarPago = $derived(puedeEnviar || verPago);
@@ -244,8 +262,13 @@
 
 	onMount(async () => {
 		void cargarCargos();
+		void getJefesTodos(supabase)
+			.then((m) => (jefes = m))
+			.catch(() => {});
 		try {
-			obras = await getObrasTareo(supabase);
+			const [todas] = await Promise.all([getObrasTareo(supabase), cargarMisObras()]);
+			// Ticket #170: sin la casilla del rol, solo las obras donde está asignado como responsable.
+			obras = rolVeTodas || rolEditaTodas ? todas : todas.filter((o) => !!misObras.mapa[o.id_centro_costo]);
 		} catch (err) {
 			toast.error(`No se pudieron cargar las obras. ${describeError(err)}`);
 			return;
@@ -267,7 +290,7 @@
 
 	// ── Bonos y Fecha CxP: se guardan al salir del campo ──
 	async function guardarFila(f: FilaTareo) {
-		if (!puedeEnviar || !obra) return;
+		if (!(puedeEnviar || puedeEditar) || !obra) return;
 		const id = f.personal.id_personal;
 		if (num(bonos[id]) === f.bonos && (fechaCxp[id] || null) === f.fechaCxp) return;
 		try {
@@ -665,7 +688,7 @@
 	}
 	const cargoDelDia = (f: FilaTareo, fecha: string) => cargosDia.get(claveCargoDia(f.personal.id_personal, fecha)) ?? principalDe(f);
 	const colorCargo = (c: string | null | undefined) => colorDeCargo(coloresCargo, c);
-	const puedeCambiarCargo = (f: FilaTareo) => (puedeEnviar || puedeAprobarFila(f)) && opcionesCargoDe(f).length > 1;
+	const puedeCambiarCargo = (f: FilaTareo) => puedeEditar && opcionesCargoDe(f).length > 1;
 	const puedeColorear = puedeEnviar || esAdmin;
 
 	async function cargarCargos() {
@@ -877,7 +900,7 @@
 
 {#snippet celda(f: FilaTareo, d: DiaTareo)}
 	{@const est = ESTADOS_CELDA[d.estado]}
-	{@const editable = (puedeEnviar || puedeAprobarFila(f)) && d.estado !== 'por_venir' && d.estado !== 'fuera_contrato'}
+	{@const editable = puedeEditar && d.estado !== 'por_venir' && d.estado !== 'fuera_contrato'}
 	<button
 		type="button"
 		onclick={() => editable && (edicion = { fila: f, dia: d })}
@@ -939,7 +962,10 @@
 						<button type="button" onclick={() => moverSemana(7)} disabled={!obra} class="h-10 px-2.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-40" aria-label="Semana siguiente"><i class="fas fa-chevron-right"></i></button>
 					</div>
 				</div>
-				{#if puedeEnviar}
+				{#if esAdmin}
+					<button type="button" onclick={() => (responsablesAbierto = true)} disabled={!obra} title="Quiénes solo ven y quiénes revisan y aprueban el tareo de esta obra" class="h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-2 whitespace-nowrap"><i class="fas fa-user-shield text-orange-500"></i> Responsables de la obra</button>
+				{/if}
+				{#if puedeEditar}
 					<button type="button" onclick={() => { feFecha = ''; feDescripcion = ''; feTodas = false; feriadosAbierto = true; }} disabled={!obra} class="h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-2 whitespace-nowrap"><i class="fas fa-umbrella-beach text-sky-600"></i> Configurar feriado</button>
 				{/if}
 				<button type="button" onclick={exportar} disabled={!obra || !filas.length} class="h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-2 whitespace-nowrap"><i class="fas fa-file-excel text-emerald-600"></i> Exportar Excel</button>
@@ -993,7 +1019,6 @@
 				<span class="rounded-lg bg-orange-50 border border-orange-200 px-2.5 py-0.5 font-semibold text-orange-700">Pendientes de aprobación: {pendientesAprobacion}</span>
 			{/if}
 			{#if vista === 'real'}<span class="text-xs text-blue-700"><i class="fas fa-circle-info"></i> Aprobación a cargo del jefe inmediato.</span>{/if}
-			{#if soloMios}<span class="text-xs text-slate-500">Ves solo a los trabajadores de los que eres jefe inmediato.</span>{/if}
 			{#if porRevisar}<span class="text-orange-700"><i class="fas fa-triangle-exclamation"></i> {porRevisar} día{porRevisar === 1 ? '' : 's'} sin marca de salida por revisar</span>{/if}
 			{#if cargando}<i class="fas fa-spinner fa-spin text-blue-500"></i>{/if}
 		</div>
@@ -1013,7 +1038,7 @@
 		{:else}
 			<div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500 px-1">
 				{#each Object.entries(ORIGENES) as [, o]}<span class="flex items-center gap-1.5"><i class={`fas ${o.icono} ${o.color}`}></i>{o.texto}</span>{/each}
-				<span>· Se paga por día: 1 = día completo, ½ = medio día (las horas van debajo). {puedeEnviar ? 'Toca un día para corregirlo.' : ''}</span>
+				<span>· Se paga por día: 1 = día completo, ½ = medio día (las horas van debajo). {puedeEditar ? 'Toca un día para corregirlo.' : ''}</span>
 			</div>
 			{@render leyendaCargos()}
 
@@ -1064,7 +1089,7 @@
 							<tr class="align-middle">
 								<td class="px-2 py-2 text-center"><input type="checkbox" bind:checked={seleccion[id]} disabled={!seleccionable(f)} aria-label={`Seleccionar ${nombreCompleto(f.personal)}`} /></td>
 								<td class="px-2 py-2">
-									<div class="font-medium text-slate-800">{nombreCompleto(f.personal)}</div>
+									<button type="button" onclick={() => (fichaId = f.personal.id_personal)} class="font-medium text-slate-800 hover:text-blue-700 hover:underline text-left" title="Ver ficha del trabajador">{nombreCompleto(f.personal)}</button>
 									{@render botonMarcas(f)}
 									<!-- Ticket #152: el jefe inmediato (o el administrador) evalúa el cargo del trabajador. -->
 									{#if esAdmin || esJefeDe(f)}<div><BotonEvaluarCargo idPersonal={f.personal.id_personal} nombre={nombreCompleto(f.personal)} esObra /></div>{/if}
@@ -1080,7 +1105,7 @@
 								<td class="px-2 py-2 text-right text-xs text-slate-600 whitespace-nowrap" title={`${etiquetaMonto(f.personal.periodicidad_pago)} ${formatCurrency(Number(f.personal.monto_pago ?? 0))} · jornada ${duracion(f.jornadaMin)}`}>{f.sinMonto ? '—' : formatCurrency(f.tarifaDia)}</td>
 								<td class="px-2 py-2 text-right whitespace-nowrap">{#if f.extrasMin}<div class="text-xs font-semibold text-violet-700">{formatCurrency(f.extrasMonto)}</div><div class="text-[11px] text-slate-400">{horas(f.extrasMin)} h</div>{:else}<span class="text-slate-300">—</span>{/if}</td>
 								<td class="px-2 py-2 text-right">
-									{#if puedeEnviar}
+									{#if puedeEnviar || puedeEditar}
 										<input type="text" inputmode="decimal" bind:value={bonos[id]} onblur={() => guardarFila(f)} placeholder="0.00" class="w-16 px-1.5 py-1 border border-slate-200 rounded-lg text-right text-xs" aria-label="Bonos" />
 									{:else}{formatCurrency(f.bonos)}{/if}
 								</td>
@@ -1123,7 +1148,7 @@
 						<div class="flex items-start gap-2">
 							<input type="checkbox" class="mt-1" bind:checked={seleccion[id]} disabled={!seleccionable(f)} aria-label={`Seleccionar ${nombreCompleto(f.personal)}`} />
 							<div class="min-w-0 flex-1">
-								<div class="font-semibold text-slate-800">{nombreCompleto(f.personal)}</div>
+								<button type="button" onclick={() => (fichaId = f.personal.id_personal)} class="font-semibold text-slate-800 hover:text-blue-700 hover:underline text-left" title="Ver ficha del trabajador">{nombreCompleto(f.personal)}</button>
 								{@render botonMarcas(f)}
 								{#if esAdmin || esJefeDe(f)}<div><BotonEvaluarCargo idPersonal={f.personal.id_personal} nombre={nombreCompleto(f.personal)} esObra /></div>{/if}
 								<div class="text-[11px] text-slate-500">{f.sinMonto ? 'Sin monto de pago en Personal' : `${formatCurrency(f.tarifaDia)}/día`}{nombreRef(f) ? ` · ${nombreRef(f)}` : ''}</div>
@@ -1190,13 +1215,13 @@
 						<div class={CELDA}>{#if mostrarPago}Enviado a CxP <b class="text-emerald-700">{formatCurrency(totalEnviado)}</b>{/if}</div>
 						<div class={CELDA}>{#if mostrarPago}Pendiente de enviar <b class={saldoPendiente ? 'text-rose-600' : 'text-slate-800'}>{formatCurrency(saldoPendiente)}</b>{/if}</div>
 						<div class={`${CELDA} lg:col-span-2 flex-wrap`}>
-							{#if esAdmin || filas.some(esJefeDe)}
-								<button type="button" onclick={() => aprobar(seleccionados)} disabled={aprobando || !porAprobarSel.length} title="Jefe inmediato" class="px-2.5 py-0.5 rounded-lg border-2 border-orange-500 text-orange-600 font-bold hover:bg-orange-50 disabled:opacity-40">
+							{#if puedeEditar}
+								<button type="button" onclick={() => aprobar(seleccionados)} disabled={aprobando || !porAprobarSel.length} title="Quien tiene Obra: editar" class="px-2.5 py-0.5 rounded-lg border-2 border-orange-500 text-orange-600 font-bold hover:bg-orange-50 disabled:opacity-40">
 									<i class="fas fa-check"></i> {aprobando ? 'Aprobando…' : `Aprobar seleccionados${porAprobarSel.length ? ` (${porAprobarSel.length})` : ''}`}
 								</button>
 							{/if}
 							{#if puedeEnviar}
-								<button type="button" onclick={() => enviar(seleccionados)} disabled={enviando || !porEnviarSel.length} title="Requiere aprobación del jefe inmediato" class="px-2.5 py-0.5 rounded-lg bg-blue-600 text-white font-semibold disabled:opacity-40">{enviando ? 'Enviando…' : `Enviar seleccionados a CxP${porEnviarSel.length ? ` (${porEnviarSel.length})` : ''}`}</button>
+								<button type="button" onclick={() => enviar(seleccionados)} disabled={enviando || !porEnviarSel.length} title="Requiere que la fila esté aprobada" class="px-2.5 py-0.5 rounded-lg bg-blue-600 text-white font-semibold disabled:opacity-40">{enviando ? 'Enviando…' : `Enviar seleccionados a CxP${porEnviarSel.length ? ` (${porEnviarSel.length})` : ''}`}</button>
 								<button type="button" onclick={() => enviar(aprobadosConSaldo, true)} disabled={enviando || !aprobadosConSaldo.length} title="Envía el saldo de todos los trabajadores ya aprobados" class="px-2.5 py-0.5 rounded-lg border border-blue-200 text-blue-700 font-semibold hover:bg-blue-50 disabled:opacity-40">
 									Enviar todo lo aprobado{aprobadosConSaldo.length ? ` (${aprobadosConSaldo.length})` : ''}
 								</button>
@@ -1551,8 +1576,8 @@
 	{edicion}
 	idCentroCosto={obra?.id_centro_costo ?? null}
 	idsTodos={todasFilas.map((f) => f.personal.id_personal)}
-	puedeEditarDia={puedeEnviar}
-	puedeExtra={!!edicion && puedeAprobarFila(edicion.fila)}
+	puedeEditarDia={puedeEditar}
+	puedeExtra={!!edicion && puedeEditar}
 	onClose={() => (edicion = null)}
 	onSaved={async () => {
 		edicion = null;
@@ -1627,3 +1652,6 @@
 		<button type="button" onclick={guardarCargoDiaSel} disabled={guardandoCargoDia} class="rounded-lg bg-blue-700 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50">{guardandoCargoDia ? 'Guardando…' : 'Guardar cambio'}</button>
 	</div>
 {/if}
+
+<FichaTrabajador idPersonal={fichaId} puedeEditar={fichaId != null && puedeEditarFicha(fichaId)} onClose={() => (fichaId = null)} onSaved={cargar} />
+<ResponsablesObraModal obra={responsablesAbierto ? obra : null} onClose={() => (responsablesAbierto = false)} />

@@ -285,14 +285,14 @@ describe('horas extra (ticket #117)', () => {
 	});
 });
 
-// Formato "TAREO SEMANAL" del Excel (a pedido del usuario, 10/12/2026).
+// Formato "TAREO SEMANAL" del Excel (formato de la clienta, Tareo_Semanal_CONSTRUNI.xlsx, 12/12/2026).
 describe('Excel del tareo semanal', () => {
 	const marcasX = [m('2026-11-02', '07:30'), m('2026-11-02', '17:00'), m('2026-11-07', '07:30'), m('2026-11-07', '13:00')];
 	const filaX = calcularFila(persona({ cargo: 'Peón', dias_laborables: 6, monto_pago: 650 } as Partial<Personal>), civil, marcasX, [], [], null, LUNES, '2026-11-09');
 
-	it('celda del día: horas, "—" si faltó, vacío si no aplica', () => {
+	it('celda del día: horas, 0 (se ve "—") si faltó, vacío si no aplica', () => {
 		expect(celdaDiaExcel({ minutos: 510, estado: 'asistio' })).toEqual({ valor: 8.5, inasistencia: false });
-		expect(celdaDiaExcel({ minutos: 0, estado: 'falta' })).toEqual({ valor: '—', inasistencia: true });
+		expect(celdaDiaExcel({ minutos: 0, estado: 'falta' })).toEqual({ valor: 0, inasistencia: true });
 		expect(celdaDiaExcel({ minutos: 0, estado: 'descanso' })).toEqual({ valor: '', inasistencia: false });
 	});
 	it('sueldo semanal: el semanal tal cual; mensual = S/ por día × días laborables', () => {
@@ -300,28 +300,35 @@ describe('Excel del tareo semanal', () => {
 		const mensual = calcularFila(persona({ periodicidad_pago: 'mensual', dias_laborables: 7, monto_pago: 3000 }), civil, [], [], [], null, LUNES, '2026-11-09');
 		expect(sueldoSemanal(mensual)).toBe(700);
 	});
-	it('arma la hoja con encabezado, títulos, horas por día y total semanal', async () => {
+	it('arma la hoja con encabezado, títulos, horas por día, fórmulas y total semanal', async () => {
 		const ExcelJS = (await import('exceljs')).default;
 		const buf = await generarTareoXLSX({ id_centro_costo: 1, codigo: 'PROY-1', nombre: 'Vivienda Quispe' }, LUNES, [filaX]);
 		const wb = new ExcelJS.Workbook();
 		await wb.xlsx.load(buf);
-		const h = wb.getWorksheet('Tareo')!;
+		const h = wb.getWorksheet('Tareo semanal')!;
 		expect(h.getCell('C1').value).toBe('construni');
-		expect(h.getCell('K1').value).toBe('TAREO SEMANAL');
+		expect(h.getCell('D1').value).toBe('TAREO SEMANAL');
 		expect(String(h.getCell('D4').value)).toContain('VIVIENDA QUISPE');
 		expect(h.getCell('K4').value).toBe('02/11 – 08/11/2026');
-		expect(h.getCell('B7').value).toBe(1);
+		expect(h.getCell('B7').value).toMatchObject({ formula: 'COUNTA(C11:C11)', result: 1 });
+		expect(h.getCell('E7').value).toMatchObject({ formula: 'SUM(K11:K11)', result: 14 });
+		expect(h.getCell('I7').value).toMatchObject({ formula: 'M12', result: filaX.total });
 		expect([...'BCDEFGHIJKLM'].map((c) => h.getCell(`${c}10`).value)).toEqual(['N°', 'APELLIDOS Y NOMBRES', 'CARGO', 'LUN', 'MAR', 'MIÉ', 'JUE', 'VIE', 'SÁB', 'HORAS TOTAL', 'SUELDO SEMANAL', 'MONTO A PAGAR']);
 		expect(h.getCell('C11').value).toBe('PÉREZ, JUAN');
 		expect(h.getCell('D11').value).toBe('PEÓN');
 		expect(h.getCell('E11').value).toBe(8.5);
-		expect(h.getCell('F11').value).toBe('—');
+		expect(h.getCell('F11').value).toBe(0);
+		expect(h.getCell('F11').numFmt).toBe('0.00;[Red]-0.00;"—"');
 		expect(h.getCell('J11').value).toBe(5.5);
-		expect(h.getCell('K11').value).toBe(14);
+		expect(h.getCell('K11').value).toMatchObject({ formula: 'SUM(E11:J11)', result: 14 });
 		expect(h.getCell('L11').value).toBe(650);
 		expect(h.getCell('M11').value).toBe(filaX.total);
 		expect(h.getCell('B12').value).toBe('TOTAL SEMANAL');
-		expect(h.getCell('M12').value).toBe(filaX.total);
+		expect(h.getCell('M12').value).toMatchObject({ formula: 'SUM(M11:M11)', result: filaX.total });
+		expect(h.getCell('B14').value).toBe('ASISTENCIA');
+		expect(h.getCell('E14').value).toBe('SÁBADO');
+		expect(h.getCell('H14').value).toBe('INASISTENCIA');
+		expect(h.getCell('K14').value).toBe('PAGO EDITABLE');
 		expect(wb.getWorksheet('Detalle')).toBeTruthy();
 	}, 30_000);
 });
