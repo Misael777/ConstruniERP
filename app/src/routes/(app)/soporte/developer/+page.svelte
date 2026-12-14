@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { iniciarArrastre } from '$lib/shared/arrastrarFila';
 	import SelectConSaldo from '$lib/shared/components/SelectConSaldo.svelte';
 	// Panel Developer — bandeja completa de tickets (developer/admin, permiso 'ver_soporte_developer'),
 	// a pedido explícito del usuario: "para mí y el administrador... verificar que falta y ver que se
@@ -105,7 +106,7 @@
 	// espera al admin, y al final lo ya cerrado. Con un filtro puntual elegido (no "Todos") no tiene
 	// sentido agrupar una lista que ya es de un solo estado — ahí se sigue mostrando plana, como antes.
 	// Pedido de Romina (10/12/2026): Pendientes y Rechazados van en orden de prioridad (1 = lo primero a
-	// atender) y el Admin lo mueve arrastrando la fila (o con las flechas, en el celular).
+	// atender) y el Admin lo mueve arrastrando la fila o con las flechas.
 	const GRUPOS_ESTADO: { titulo: string; estados: EstadoTicket[]; ordenable?: boolean }[] = [
 		{ titulo: 'Pendientes', estados: ['abierto', 'en_progreso'], ordenable: true },
 		{ titulo: 'Resueltos — esperando aprobación', estados: ['resuelto'] },
@@ -259,38 +260,35 @@
 {#snippet filaOrdenable(t: Ticket, pos: number, lista: Ticket[], grupo: string)}
 	<div
 		role="listitem"
-		draggable={puedeOrdenar}
-		ondragstart={(e) => {
-			arrastrando = { grupo, desde: pos };
-			e.dataTransfer?.setData('text/plain', String(t.id_ticket));
-			if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+		data-fila-grupo={grupo}
+		data-fila-pos={pos}
+		onpointerdown={(e) => {
+			if (!puedeOrdenar || (e.target as Element).closest('[data-flechas]')) return;
+			iniciarArrastre(e, {
+				grupo,
+				desde: pos,
+				alMover: (p) => {
+					arrastrando = { grupo, desde: pos };
+					sobre = { grupo, pos: p };
+				},
+				alTerminar: (p) => {
+					arrastrando = null;
+					sobre = null;
+					if (p !== null) moverTicket(lista, pos, p);
+				}
+			});
 		}}
-		ondragover={(e) => {
-			if (!arrastrando || arrastrando.grupo !== grupo) return;
-			e.preventDefault();
-			sobre = { grupo, pos };
-		}}
-		ondrop={(e) => {
-			e.preventDefault();
-			if (arrastrando && arrastrando.grupo === grupo) moverTicket(lista, arrastrando.desde, pos);
-			arrastrando = null;
-			sobre = null;
-		}}
-		ondragend={() => {
-			arrastrando = null;
-			sobre = null;
-		}}
-		class={`flex items-stretch ${arrastrando?.grupo === grupo && arrastrando.desde === pos ? 'opacity-40' : ''} ${sobre?.grupo === grupo && sobre.pos === pos && arrastrando?.desde !== pos ? (arrastrando && arrastrando.desde < pos ? 'shadow-[inset_0_-3px_0_#2563eb]' : 'shadow-[inset_0_3px_0_#2563eb]') : ''}`}
+		class={`flex items-stretch scroll-my-24 ${puedeOrdenar ? 'select-none' : ''} ${arrastrando?.grupo === grupo && arrastrando.desde === pos ? 'opacity-40' : ''} ${sobre?.grupo === grupo && sobre.pos === pos && arrastrando?.desde !== pos ? (arrastrando && arrastrando.desde < pos ? 'shadow-[inset_0_-3px_0_#2563eb]' : 'shadow-[inset_0_3px_0_#2563eb]') : ''}`}
 	>
 		<div class="flex items-center gap-1 pl-3 shrink-0">
 			{#if puedeOrdenar}
-				<span class="hidden sm:block text-slate-300 cursor-grab active:cursor-grabbing" title="Arrastra para cambiar la prioridad"><GripVertical size={16} /></span>
+				<span data-asa class="block py-3 pr-1 touch-none text-slate-400 cursor-grab active:cursor-grabbing" title="Arrastra para cambiar la prioridad"><GripVertical size={16} /></span>
 			{/if}
 			<span class="w-7 h-7 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-xs font-bold flex items-center justify-center" title="Orden de prioridad">{pos + 1}</span>
 			{#if puedeOrdenar}
-				<div class="flex flex-col sm:hidden">
-					<button type="button" disabled={pos === 0} onclick={() => moverTicket(lista, pos, pos - 1)} class="p-0.5 text-slate-400 disabled:opacity-30" aria-label="Subir prioridad"><ChevronUp size={16} /></button>
-					<button type="button" disabled={pos === lista.length - 1} onclick={() => moverTicket(lista, pos, pos + 1)} class="p-0.5 text-slate-400 disabled:opacity-30" aria-label="Bajar prioridad"><ChevronDown size={16} /></button>
+				<div data-flechas class="flex flex-col">
+					<button type="button" disabled={pos === 0} onclick={() => moverTicket(lista, pos, pos - 1)} class="p-0.5 text-slate-500 hover:text-blue-600 disabled:opacity-30" title="Subir" aria-label="Subir prioridad"><ChevronUp size={16} /></button>
+					<button type="button" disabled={pos === lista.length - 1} onclick={() => moverTicket(lista, pos, pos + 1)} class="p-0.5 text-slate-500 hover:text-blue-600 disabled:opacity-30" title="Bajar" aria-label="Bajar prioridad"><ChevronDown size={16} /></button>
 				</div>
 			{/if}
 		</div>
@@ -336,7 +334,7 @@
 				<p class="px-1 pb-2 text-xs font-bold uppercase tracking-wide text-slate-400">
 					{grupo.titulo} ({grupo.tickets.length})
 					{#if grupo.ordenable && grupo.tickets.length > 1}
-						<span class="normal-case font-normal tracking-normal text-slate-400">· en orden de prioridad{puedeOrdenar ? ', arrastra para moverlos' : ''}</span>
+						<span class="normal-case font-normal tracking-normal text-slate-400">· en orden de prioridad{puedeOrdenar ? ', arrastra o usa las flechas para moverlos' : ''}</span>
 					{/if}
 				</p>
 				<div class="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100" role={grupo.ordenable ? 'list' : undefined}>
