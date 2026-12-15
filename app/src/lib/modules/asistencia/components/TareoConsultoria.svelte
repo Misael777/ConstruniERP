@@ -16,7 +16,7 @@
 	import { formatCurrency } from '$lib/shared/fieldConfig';
 	import { DIAS_SEMANA } from '$lib/modules/personal/services/horarios.service';
 	import { nombreCompleto, hoyLima } from '$lib/modules/personal/services/personal.service';
-	import { sumarDias } from '../services/asistencia.service';
+	import { reloj, sumarDias } from '../services/asistencia.service';
 	import EditarDiaTareo from './EditarDiaTareo.svelte';
 	import BotonEvaluarCargo from '$lib/modules/personal/components/BotonEvaluarCargo.svelte';
 	import { getSaldosVigentesCentroCosto } from '$lib/modules/centro-costos/services/centroCostos.service';
@@ -501,7 +501,7 @@
 												class={`w-12 h-14 rounded-lg border flex flex-col items-center justify-center text-center ${est.clase} ${editable ? 'hover:ring-1 hover:ring-blue-300' : ''}`}
 											>
 												<span class="text-[9px] text-slate-500">{DIAS_SEMANA[d.dia - 1].slice(0, 2)} {d.fecha.slice(8)}</span>
-												<span class="text-sm font-extrabold leading-none">{d.fraccion ? (d.fraccion === 1 ? '1' : '½') : d.estado === 'falta' ? 'F' : d.estado === 'por_venir' ? '' : '—'}</span>
+												<span class={`${d.estado === 'en_jornada' ? 'text-[11px]' : 'text-sm'} font-extrabold leading-none`}>{d.fraccion ? (d.fraccion === 1 ? '1' : '½') : d.estado === 'falta' ? 'F' : d.estado === 'por_venir' ? '' : d.estado === 'en_jornada' ? reloj(d.asistencia?.entrada ?? null) : '—'}</span>
 												{#if d.extra}<span class="text-[9px] font-bold text-violet-700">+{Math.floor(d.extra.minutos / 60)}:{String(d.extra.minutos % 60).padStart(2, '0')}</span>{:else if d.origen}<i class={`fas ${ORIGENES[d.origen].icono} ${ORIGENES[d.origen].color} text-[9px]`}></i>{/if}
 											</button>
 										{/each}

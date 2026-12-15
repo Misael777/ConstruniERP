@@ -70,7 +70,7 @@
 			</div>
 
 			<div class="p-6">
-				{#if message}<p class="text-sm text-slate-600">{message}</p>{/if}
+				{#if message}<p class="text-sm text-slate-600 whitespace-pre-line">{message}</p>{/if}
 
 				<div class="flex justify-end gap-2 pt-5">
 					<button

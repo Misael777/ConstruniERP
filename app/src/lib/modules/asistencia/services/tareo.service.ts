@@ -33,7 +33,7 @@ export const DIAS_PERIODO: Record<string, number> = { diaria: 1, semanal: 7, qui
 
 export type EstadoAjuste = 'asistio' | 'feriado' | 'sin_trabajo' | 'falta';
 /** Estado que se muestra en la celda. pendiente = marcó entrada y no salida: el residente debe revisarlo. */
-export type EstadoCelda = EstadoAjuste | 'pendiente' | 'sin_marcas' | 'descanso' | 'por_venir' | 'fuera_contrato';
+export type EstadoCelda = EstadoAjuste | 'en_jornada' | 'pendiente' | 'sin_marcas' | 'descanso' | 'por_venir' | 'fuera_contrato';
 /** De dónde salen las horas: huella o rostro (huellero), manual (marca sin huellero), modificado (residente). */
 export type OrigenDia = 'huella' | 'rostro' | 'manual' | 'modificado' | 'feriado' | null;
 
@@ -49,6 +49,7 @@ export const ESTADOS_CELDA: Record<EstadoCelda, { texto: string; clase: string }
 	feriado: { texto: 'Feriado', clase: 'bg-sky-50 text-sky-800 border-sky-200' },
 	sin_trabajo: { texto: 'Sin trabajo', clase: 'bg-slate-100 text-slate-600 border-slate-200' },
 	falta: { texto: 'Falta', clase: 'bg-rose-50 text-rose-700 border-rose-200' },
+	en_jornada: { texto: 'En jornada', clase: 'bg-blue-50 text-blue-700 border-blue-200' },
 	pendiente: { texto: 'Sin salida', clase: 'bg-orange-50 text-orange-700 border-orange-200' },
 	sin_marcas: { texto: 'Sin marcas', clase: 'bg-white text-slate-400 border-slate-200' },
 	descanso: { texto: 'Descanso', clase: 'bg-slate-50 text-slate-400 border-slate-100' },
@@ -180,6 +181,12 @@ export function ordenarPorAsistencia<T>(lista: T[], filaDe: (x: T) => Pick<FilaT
 	return soloAsistieron ? con : [...con, ...sin];
 }
 
+/** Ticket #169: ¿cuenta en el total de personas del día? Un día pasado, si se le reconocieron horas; HOY, desde que marca
+ * su entrada (todavía no tiene salida ni horas). Un día editado a mano vale por lo que dice la edición. */
+export function cuentaEnElDia(d: Pick<DiaTareo, 'fecha' | 'fraccion' | 'ajuste' | 'asistencia'>, hoy: string): boolean {
+	return d.fraccion > 0 || (d.fecha === hoy && !d.ajuste && (d.asistencia?.marcas.length ?? 0) > 0);
+}
+
 export function jornadaMinutos(horario: Pick<Horario, 'horario_dia' | 'tipo'> | null): number {
 	if (!horario || esLibre(horario) || !horario.horario_dia.length) return JORNADA_POR_DEFECTO_MIN;
 	const total = horario.horario_dia.reduce((t, d) => t + minutosDelDia(d), 0);
@@ -277,10 +284,13 @@ export function calcularFila(
 		} else if (minutosJornada > 0) {
 			estado = 'asistio';
 			minutos = minutosJornada;
+		} else if (fecha === hoy && a.marcas.length) {
+			// Ticket #169: hoy ya marcó entrada y aún no sale (tenga o no horario asignado).
+			estado = 'en_jornada';
 		} else if (a.estado === 'incompleto') {
 			estado = 'pendiente';
 		} else if (a.estado === 'en_curso') {
-			estado = a.marcas.length ? 'pendiente' : 'por_venir';
+			estado = 'por_venir';
 		} else if (a.estado === 'falta') {
 			estado = 'falta';
 		} else if (a.estado === 'descanso') {
@@ -295,7 +305,10 @@ export function calcularFila(
 	const extrasMonto = r2((extrasMin / 60) * tarifaHora);
 
 	const minutos = dias.reduce((t, d) => t + d.minutos, 0);
-	const subtotal = r2(dias.reduce((t, d) => t + d.pago, 0));
+	// Ticket #165: días pagados × tarifa exacta, redondeado una sola vez al final. Sumar los días ya redondeados daba
+	// 949.98 en vez de 950 (950 ÷ 6 = 158.33 por día).
+	const diasPagados = dias.reduce((t, d) => t + d.fraccion, 0);
+	const subtotal = r2(diasPagados * tarifaDia);
 	const bonos = Number(guardado?.bonos ?? 0);
 	const total = r2(subtotal + extrasMonto + bonos);
 	const enviado = Number(guardado?.enviado ?? 0);
@@ -308,7 +321,7 @@ export function calcularFila(
 		tarifaHora,
 		minutos,
 		diasTrabajados: dias.filter((d) => d.minutos > 0).length,
-		diasPagados: dias.reduce((t, d) => t + d.fraccion, 0),
+		diasPagados,
 		subtotal,
 		bonos,
 		total,
@@ -385,7 +398,7 @@ export function proyectarFila(f: FilaTareo, hoy: string): ProyeccionFila {
 		const fraccion = registrado || d.estado !== 'por_venir' ? d.fraccion : fraccionPrevista(f.personal, f.horario, f.jornadaMin, d.fecha);
 		return { fecha: d.fecha, dia: d.dia, registrado, fraccion };
 	});
-	const acumulado = r2(f.dias.filter((d) => d.fecha <= hoy).reduce((t, d) => t + d.pago, 0));
+	const acumulado = r2(f.dias.filter((d) => d.fecha <= hoy).reduce((t, d) => t + d.fraccion, 0) * f.tarifaDia);
 	const diasPrevistos = dias.filter((d) => !d.registrado).reduce((t, d) => t + d.fraccion, 0);
 	return { dias, acumulado, porCompletar: r2(diasPrevistos * f.tarifaDia), diasPrevistos };
 }
@@ -495,6 +508,19 @@ export async function registrarHorasExtra(client: SupabaseClient, idPersonal: nu
 
 const CAMPOS_GUARDADO = 'id_personal, bonos, total, enviado, fecha_cxp, aprobado_monto, aprobado_por, aprobado_en, reserva_monto, reserva_fecha, tareo_envio(monto, id_pago)';
 
+/** Lee todas las filas de una consulta en páginas de 1000 (tope de PostgREST). Sin esto, con muchas marcas en el periodo
+ * se perdían las últimas, que son justo las de hoy (ticket #169). */
+async function leerTodo<T>(pagina: (desde: number, hasta: number) => PromiseLike<{ data: T[] | null; error: any }>): Promise<{ data: T[]; error: any }> {
+	const PAGINA = 1000;
+	const todo: T[] = [];
+	for (let desde = 0; ; desde += PAGINA) {
+		const { data, error } = await pagina(desde, desde + PAGINA - 1);
+		if (error) return { data: todo, error };
+		todo.push(...(data ?? []));
+		if ((data?.length ?? 0) < PAGINA) return { data: todo, error: null };
+	}
+}
+
 /** Carga la semana de la obra: trabajadores asignados, los que marcaron en sus huelleros y los ya enviados. */
 export async function cargarTareo(client: SupabaseClient, idCentroCosto: number, lunes: string, hoy: string): Promise<DatosTareo> {
 	const domingo = sumarDias(lunes, 6);
@@ -514,19 +540,21 @@ export async function cargarTareo(client: SupabaseClient, idCentroCosto: number,
 	// con varias obras las sumaría en cada una.
 	const pinsPrincipal = new Set((asignados ?? []).filter((p) => p.id_centro_costo === idCentroCosto).map((p) => p.pin as string));
 
-	let consultaMarcas = client
-		.from('asistencia_marcacion')
-		.select('pin, marcado_en, evento, modo_verificacion, id_dispositivo, id_centro_costo, asistencia_dispositivo(nombre)')
-		.gte('marcado_en', `${lunes}T00:00:00-05:00`)
-		.lt('marcado_en', `${sumarDias(domingo, 1)}T00:00:00-05:00`)
-		.order('marcado_en');
 	const pinsLista = pinsAsignados.map((x) => `"${x.replace(/"/g, '')}"`).join(',');
-	consultaMarcas = pinsLista
-		? consultaMarcas.or(`id_centro_costo.eq.${idCentroCosto},pin.in.(${pinsLista})`)
-		: consultaMarcas.eq('id_centro_costo', idCentroCosto);
+	const consultaMarcas = (desde: number, hasta: number) => {
+		const q = client
+			.from('asistencia_marcacion')
+			.select('pin, marcado_en, evento, modo_verificacion, id_dispositivo, id_centro_costo, asistencia_dispositivo(nombre)')
+			.gte('marcado_en', `${lunes}T00:00:00-05:00`)
+			.lt('marcado_en', `${sumarDias(domingo, 1)}T00:00:00-05:00`);
+		return (pinsLista ? q.or(`id_centro_costo.eq.${idCentroCosto},pin.in.(${pinsLista})`) : q.eq('id_centro_costo', idCentroCosto))
+			.order('marcado_en')
+			.order('pin')
+			.range(desde, hasta);
+	};
 
 	const [{ data: marcasCrudas, error: eM }, { data: semana, error: eS }, { data: feriados, error: eF }] = await Promise.all([
-		consultaMarcas,
+		leerTodo(consultaMarcas),
 		client
 			.from('tareo_semana')
 			.select(`id_tareo, estado, aprobado_por, aprobado_en, fondo_separado, tareo_trabajador(${CAMPOS_GUARDADO})`)
@@ -1067,13 +1095,17 @@ export async function cargarTareoConsultoria(
 	const pins = [...new Set(trabajadores.map((p) => String(p.pin)))];
 
 	const [{ data: marcas, error: eM }, { data: ajustes, error: eA }, { data: feriados, error: eF }, extrasPeriodo] = await Promise.all([
-		client
-			.from('asistencia_marcacion')
-			.select('pin, marcado_en, evento, modo_verificacion, id_dispositivo, asistencia_dispositivo(nombre)')
-			.gte('marcado_en', `${inicio}T00:00:00-05:00`)
-			.lt('marcado_en', `${sumarDias(fin, 1)}T00:00:00-05:00`)
-			.in('pin', pins)
-			.order('marcado_en'),
+		leerTodo((desde, hasta) =>
+			client
+				.from('asistencia_marcacion')
+				.select('pin, marcado_en, evento, modo_verificacion, id_dispositivo, asistencia_dispositivo(nombre)')
+				.gte('marcado_en', `${inicio}T00:00:00-05:00`)
+				.lt('marcado_en', `${sumarDias(fin, 1)}T00:00:00-05:00`)
+				.in('pin', pins)
+				.order('marcado_en')
+				.order('pin')
+				.range(desde, hasta)
+		),
 		client.from('tareo_ajuste').select('id_personal, id_centro_costo, fecha, estado, minutos_reconocidos, observacion, usuario').in('id_personal', ids).gte('fecha', inicio).lte('fecha', fin),
 		client.from('tareo_feriado').select('id_feriado, fecha, id_centro_costo, descripcion').gte('fecha', inicio).lte('fecha', fin),
 		cargarExtras(client, ids, inicio, fin)
@@ -1132,6 +1164,14 @@ export function sueldoSemanal(f: Pick<FilaTareo, 'personal' | 'tarifaDia'>): num
 	return r2(f.tarifaDia * (diasLaborables(p.periodicidad_pago, p.dias_laborables) ?? 6));
 }
 
+/** Ticket #163: bono y descuento de la semana para el Excel, con sueldo semanal + bono − descuento = monto a pagar.
+ * Descuento = lo que no se paga del sueldo semanal por faltas o medios días. Bono = bonos, horas extra y días de más. */
+export function bonoDescuentoExcel(f: Pick<FilaTareo, 'personal' | 'tarifaDia' | 'subtotal' | 'total'>): { bono: number; descuento: number } {
+	const sueldo = sueldoSemanal(f);
+	const descuento = Math.max(0, r2(sueldo - f.subtotal));
+	return { bono: Math.max(0, r2(f.total - sueldo + descuento)), descuento };
+}
+
 /** Celda de un día en el Excel: horas reconocidas; 0 (se ve "—", en rosado) si no vino un día que tocaba trabajar;
  * vacío si no aplica. Número y no texto para que la fórmula de HORAS TOTAL lo sume. */
 export function celdaDiaExcel(d: Pick<DiaTareo, 'minutos' | 'estado'>): { valor: number | ''; inasistencia: boolean } {
@@ -1187,6 +1227,7 @@ export async function generarTareoXLSX(obra: ObraTareo, lunes: string, filas: Fi
 	const BLANCO = 'FFFFFFFF';
 	const SOLES = '"S/ "#,##0.00';
 	const HORAS = '0.00;[Red]-0.00;"—"';
+	const SOLES_O_RAYA = '"S/ "#,##0.00;-"S/ "#,##0.00;"—"';
 	const fill = (argb: string) => ({ type: 'pattern' as const, pattern: 'solid' as const, fgColor: { argb } });
 	const linea = { style: 'thin' as const, color: { argb: 'FFE2E8F0' } };
 	const borde = { top: linea, bottom: linea };
@@ -1199,7 +1240,12 @@ export async function generarTareoXLSX(obra: ObraTareo, lunes: string, filas: Fi
 	const C_DIA = 5;
 	const C_HORAS = C_DIA + nDias;
 	const C_SUELDO = C_HORAS + 1;
-	const C_MONTO = C_HORAS + 2;
+	// Ticket #163: columnas Bono y Descuento solo si a alguien se le aplica alguna.
+	const bd = filas.map(bonoDescuentoExcel);
+	const conBonoDesc = bd.some((x) => x.bono > 0 || x.descuento > 0);
+	const C_BONO = conBonoDesc ? C_SUELDO + 1 : 0;
+	const C_DESC = conBonoDesc ? C_SUELDO + 2 : 0;
+	const C_MONTO = C_SUELDO + (conBonoDesc ? 3 : 1);
 	const ULT = C_MONTO;
 	const L = (c: number) => colLetra(c);
 
@@ -1216,6 +1262,10 @@ export async function generarTareoXLSX(obra: ObraTareo, lunes: string, filas: Fi
 	for (let c = C_DIA; c < C_HORAS; c++) hoja.getColumn(c).width = 10;
 	hoja.getColumn(C_HORAS).width = 12;
 	hoja.getColumn(C_SUELDO).width = 18;
+	if (conBonoDesc) {
+		hoja.getColumn(C_BONO).width = 14;
+		hoja.getColumn(C_DESC).width = 14;
+	}
 	hoja.getColumn(C_MONTO).width = 20;
 
 	const celda = (fila: number, col: number) => hoja.getRow(fila).getCell(col);
@@ -1281,7 +1331,7 @@ export async function generarTareoXLSX(obra: ObraTareo, lunes: string, filas: Fi
 	bloque(9, 2, 4, 'PERSONAL DE OBRA', { bold: true, color: BLANCO, bg: AZUL, h: 'center' });
 	bloque(9, C_DIA, C_HORAS - 1, 'REGISTRO DIARIO DE HORAS', { bold: true, color: BLANCO, bg: TEAL, h: 'center' });
 	bloque(9, C_HORAS, ULT, 'RESUMEN DE PAGO', { bold: true, color: BLANCO, bg: AZUL, h: 'center' });
-	const titulos = ['N°', 'APELLIDOS Y NOMBRES', 'CARGO', ...DIAS_TIT.slice(0, nDias), 'HORAS TOTAL', 'SUELDO SEMANAL', 'MONTO A PAGAR'];
+	const titulos = ['N°', 'APELLIDOS Y NOMBRES', 'CARGO', ...DIAS_TIT.slice(0, nDias), 'HORAS TOTAL', 'SUELDO SEMANAL', ...(conBonoDesc ? ['BONO', 'DESCUENTO'] : []), 'MONTO A PAGAR'];
 	hoja.getRow(10).height = 24.6;
 	titulos.forEach((t, i) => {
 		const c = celda(10, 2 + i);
@@ -1304,6 +1354,12 @@ export async function generarTareoXLSX(obra: ObraTareo, lunes: string, filas: Fi
 			[4, (f.personal.cargo ?? '').toUpperCase(), { h: 'left' }],
 			[C_HORAS, { formula: `SUM(${L(C_DIA)}${r}:${L(C_HORAS - 1)}${r})`, result: horas }, { h: 'center', numFmt: HORAS }],
 			[C_SUELDO, sueldoSemanal(f), { h: 'right', numFmt: SOLES }],
+			...(conBonoDesc
+				? ([
+						[C_BONO, bd[idx].bono, { h: 'right', numFmt: SOLES_O_RAYA, color: VERDE_TX }],
+						[C_DESC, bd[idx].descuento, { h: 'right', numFmt: SOLES_O_RAYA, color: ROSA_TX }]
+					] as [number, unknown, Partial<{ h: 'left' | 'center' | 'right'; bold: boolean; color: string; numFmt: string; bg: string }>][])
+				: []),
 			// Monto a pagar: valor (no fórmula), editable según los acuerdos de obra.
 			[C_MONTO, f.total, { h: 'right', bold: true, color: AZUL, numFmt: SOLES, bg: CELESTE }]
 		];
@@ -1337,6 +1393,10 @@ export async function generarTareoXLSX(obra: ObraTareo, lunes: string, filas: Fi
 	const vacio = filas.length === 0;
 	bloque(r, C_HORAS, C_HORAS, vacio ? 0 : { formula: `SUM(${rango(C_HORAS)})`, result: horasTotal }, { bold: true, color: BLANCO, bg: AZUL, h: 'right', numFmt: '0.00' });
 	bloque(r, C_SUELDO, C_SUELDO, vacio ? 0 : { formula: `SUM(${rango(C_SUELDO)})`, result: sueldoTotal }, { bold: true, color: BLANCO, bg: AZUL, h: 'right', numFmt: SOLES });
+	if (conBonoDesc) {
+		bloque(r, C_BONO, C_BONO, { formula: `SUM(${rango(C_BONO)})`, result: r2(bd.reduce((t, x) => t + x.bono, 0)) }, { bold: true, color: BLANCO, bg: AZUL, h: 'right', numFmt: SOLES_O_RAYA });
+		bloque(r, C_DESC, C_DESC, { formula: `SUM(${rango(C_DESC)})`, result: r2(bd.reduce((t, x) => t + x.descuento, 0)) }, { bold: true, color: BLANCO, bg: AZUL, h: 'right', numFmt: SOLES_O_RAYA });
+	}
 	bloque(r, C_MONTO, C_MONTO, vacio ? 0 : { formula: `SUM(${rango(C_MONTO)})`, result: montoTotal }, { bold: true, color: BLANCO, bg: AZUL, h: 'right', numFmt: SOLES });
 
 	// Leyenda y nota.

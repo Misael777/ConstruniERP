@@ -3686,6 +3686,13 @@
 							<div class="grid grid-cols-2 gap-x-3 gap-y-3 sm:gap-4 items-end sm:items-start">
 								{#if formValues.tipo === 'egreso'}{@render categoriaBloque()}{/if}
 								{#if muestraVinculo}{@render vinculoBlock()}{/if}
+								{#if muestraVinculo && formValues.tipo !== 'egreso'}
+									<!-- Ticket #156 (rechazo 14/12/2026): nota pedida por la clienta junto al vínculo de un Ingreso. -->
+									<div class="flex items-center gap-3 self-stretch rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs sm:text-sm text-slate-700">
+										<i class="fas fa-circle-info text-blue-600 text-base shrink-0"></i>
+										<p>Solo ingresos de <b>consultoría y corporativo</b>. Registra las valorizaciones de obra en <b>Cuentas por cobrar</b>.</p>
+									</div>
+								{/if}
 							</div>
 								{#if esDetraccion}
 									<div>

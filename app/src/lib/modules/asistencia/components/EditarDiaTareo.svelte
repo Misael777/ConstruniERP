@@ -58,7 +58,7 @@
 		const base = dia.ajuste?.minutos_reconocidos ?? (dia.minutos || dia.minutosHuellero);
 		edEstado = dia.ajuste?.estado ?? (dia.estado === 'feriado' || dia.estado === 'falta' || dia.estado === 'sin_trabajo' ? dia.estado : 'asistio');
 		const j = fila.jornadaMin;
-		edPago = base === j ? 'completo' : base === Math.round(j / 2) ? 'medio' : base === 0 && dia.estado !== 'pendiente' ? 'sin_pago' : 'otras';
+		edPago = base === j ? 'completo' : base === Math.round(j / 2) ? 'medio' : base === 0 && dia.estado !== 'pendiente' && dia.estado !== 'en_jornada' ? 'sin_pago' : 'otras';
 		edHoras = String(Math.floor(base / 60));
 		edMinutos = String(base % 60);
 		edObservacion = dia.ajuste?.observacion ?? '';
