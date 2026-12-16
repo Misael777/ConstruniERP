@@ -74,15 +74,15 @@
 
 	// "N° de Cuenta Bancaria" a pedido explícito del usuario: con Medio de Cobro Transferencia bancaria
 	// (2) o Depósito (3) se elige de un dropdown con las cuentas bancarias registradas (cuenta_banco,
-	// ver getCuentaBancoOptions); con Efectivo (1) o Yape o Plin (4) — o todavía sin elegir — el campo
-	// se bloquea (no aplica ninguna cuenta bancaria).
-	const cuentaBancoEsBancaria = $derived(['2', '3'].includes(String(formValues.medio_cobro ?? '')));
+	// ver getCuentaBancoOptions); con Efectivo (1) — o todavía sin elegir — el campo se bloquea (no aplica ninguna
+	// cuenta bancaria). Ticket #174: Yape o Plin (4) entra a una cuenta bancaria real, así que también se elige.
+	const cuentaBancoEsBancaria = $derived(['2', '3', '4'].includes(String(formValues.medio_cobro ?? '')));
 
 	function handleInput(key: string, rawValue: string) {
 		const field = formFields.find((f) => f.key === key)!;
 		const masked = applyFieldMask(field, rawValue);
 		formValues = { ...formValues, [key]: masked };
-		if (key === 'medio_cobro' && !['2', '3'].includes(masked)) {
+		if (key === 'medio_cobro' && !['2', '3', '4'].includes(masked)) {
 			formValues.cuenta_banco = '';
 		}
 		revalidate();
