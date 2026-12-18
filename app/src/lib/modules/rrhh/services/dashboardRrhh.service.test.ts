@@ -49,6 +49,8 @@ describe('Dashboard de RR. HH.', () => {
 		const c = (id: number, id_personal: number, fecha_fin: string | null): ContratoPersonal => ({ id_contrato: id, id_personal, numero: null, fecha_inicio: '2026-01-01', fecha_fin });
 		const contratos = [c(1, 1, '2026-12-31'), c(2, 1, '2027-06-30'), c(3, 1, '2026-12-01'), c(4, 2, null), c(5, 1, null)];
 		expect(contratosVigentesEn(contratos, personal, '2026-12-17').map((x) => x.id_contrato)).toEqual([1, 2, 5]);
-		expect(contratosPorVencer(contratos, personal, '2026-12-17').map((x) => x.id_contrato)).toEqual([1]);
+		// El 1 vence en 30 días, pero el 2 (misma persona) termina después y lo reemplaza: no hay nada que renovar.
+		expect(contratosPorVencer(contratos, personal, '2026-12-17')).toEqual([]);
+		expect(contratosPorVencer(contratos.filter((x) => x.id_contrato !== 2), personal, '2026-12-17').map((x) => x.id_contrato)).toEqual([1]);
 	});
 });

@@ -126,9 +126,17 @@ async function alertasPersonal(client: SupabaseClient, hoy: string): Promise<Ale
 	// Ticket #110: seguros (SCTR salud, SCTR pensión, Vida Ley) y contratos — avisa por el ÚLTIMO de cada tipo.
 	const SEGURO: Record<string, [string, number]> = { sctr_salud: ['SCTR salud', 7], sctr_pension: ['SCTR pensión', 7], vida_ley: ['Vida Ley', 30] };
 	const conSctrNuevo = new Set<number>();
+	const contratos = async () => {
+		const pedir = (extra: string) =>
+			client.from('personal_contrato').select(`id_personal, numero, fecha_fin${extra}, personal!inner(nombres, apellidos, nombre, estado, responsable_vencimientos)`).neq('personal.estado', 'baja');
+		// No cuentan los dados de baja ni los que faltan firmar.
+		const r = await pedir(', tipo').eq('estado', 'activo').eq('firmado', true);
+		// Base sin la migración 20261219120000 (tipo, firmado, estado).
+		return r.error?.code === '42703' ? pedir('') : r;
+	};
 	const [{ data: segs }, { data: conts }] = await Promise.all([
 		client.from('personal_seguro').select('id_personal, tipo, fecha_fin, personal!inner(nombres, apellidos, nombre, estado, responsable_vencimientos)').not('fecha_fin', 'is', null).neq('personal.estado', 'baja'),
-		client.from('personal_contrato').select('id_personal, numero, fecha_fin, personal!inner(nombres, apellidos, nombre, estado, responsable_vencimientos)').not('fecha_fin', 'is', null).neq('personal.estado', 'baja')
+		contratos()
 	]);
 	const ultimo = new Map<string, any>();
 	for (const s of (segs ?? []) as any[]) {
@@ -136,7 +144,10 @@ async function alertasPersonal(client: SupabaseClient, hoy: string): Promise<Ale
 		const k = `${s.id_personal}:${s.tipo}`;
 		if (!ultimo.has(k) || ultimo.get(k).fecha_fin < s.fecha_fin) ultimo.set(k, s);
 	}
+	// Con un contrato indefinido vigente ya no hay nada que renovar.
+	const indefinidos = new Set(((conts ?? []) as any[]).filter((c) => c.tipo === 'indefinido' && !c.fecha_fin).map((c) => c.id_personal));
 	for (const c of (conts ?? []) as any[]) {
+		if (!c.fecha_fin || indefinidos.has(c.id_personal)) continue;
 		const k = `${c.id_personal}:contrato`;
 		if (!ultimo.has(k) || ultimo.get(k).fecha_fin < c.fecha_fin) ultimo.set(k, { ...c, tipo: 'contrato' });
 	}

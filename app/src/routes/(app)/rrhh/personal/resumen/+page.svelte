@@ -7,6 +7,7 @@
 	import { onMount } from 'svelte';
 	import { supabase } from '$lib/supabaseClient';
 	import { toast } from '$lib/stores/toast';
+	import { hasPermiso } from '$lib/stores/permisos.svelte';
 	import { describeError } from '$lib/shared/describeError';
 	import { EMPRESA_NOMBRE } from '$lib/shared/empresaConstantes';
 	import { toDriveThumbnailUrl } from '$lib/shared/drivePreview';
@@ -366,10 +367,11 @@
 		}
 	}
 
+	const verContratos = hasPermiso('ver_rrhh_contratos');
 	const ACCIONES = [
 		{ href: '/rrhh/personal?nuevo=1', icono: 'fa-user-plus', texto: 'Nuevo Colaborador' },
 		{ href: '/rrhh/personal', icono: 'fa-diagram-project', texto: 'Asignar a Proyecto / Servicio' },
-		{ href: '#contratos', icono: 'fa-file-signature', texto: 'Renovar Contrato' },
+		{ href: verContratos ? '/rrhh/contratos?estado=por_vencer' : '#contratos', icono: 'fa-file-signature', texto: 'Renovar Contrato' },
 		{ href: '/rrhh/evaluaciones/nueva', icono: 'fa-clipboard-check', texto: 'Registrar Evaluación' },
 		{ href: '/rrhh/bonos', icono: 'fa-gift', texto: 'Asignar Bono' },
 		{ href: '/rrhh/personal', icono: 'fa-file-arrow-up', texto: 'Subir Documento' }
@@ -612,7 +614,7 @@
 												<td class="text-slate-600">{v.f.cargo || '—'}</td>
 												<td class="text-slate-600">{v.f.asignados[0] ? nombreDeCentro(v.f.asignados[0]) : '—'}</td>
 												<td class={`whitespace-nowrap font-bold ${claseDias(v.dias)}`}>{v.dias === 0 ? 'Hoy' : `${v.dias} días`}</td>
-												<td><a href={`/rrhh/personal?ver=${v.f.p.id_personal}`} class="px-2 py-1 rounded-lg bg-blue-50 text-blue-700 font-semibold whitespace-nowrap hover:bg-blue-100">Ver / Renovar</a></td>
+												<td><a href={verContratos ? `/rrhh/contratos/nuevo?renovar=${v.c.id_contrato}` : `/rrhh/personal?ver=${v.f.p.id_personal}`} class="px-2 py-1 rounded-lg bg-blue-50 text-blue-700 font-semibold whitespace-nowrap hover:bg-blue-100">Ver / Renovar</a></td>
 											</tr>
 										{/each}
 									</tbody>

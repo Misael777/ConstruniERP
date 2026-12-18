@@ -8,6 +8,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { CARGOS_POR_AREA, diasLaborables, vinculoDe, type Personal } from '$lib/modules/personal/services/personal.service';
+import { tieneReemplazo } from './contratos.service';
 
 export interface ContratoPersonal {
 	id_contrato: number;
@@ -15,19 +16,32 @@ export interface ContratoPersonal {
 	numero: string | null;
 	fecha_inicio: string | null;
 	fecha_fin: string | null;
+	/** Sin la migración 20261219120000: undefined. */
+	tipo?: string | null;
 }
 
-/** Contratos de todas las fichas (paginado por el tope de 1000 filas). */
+/** Contratos firmados y sin dar de baja de todas las fichas (paginado por el tope de 1000 filas). */
 export async function getContratosPersonal(client: SupabaseClient): Promise<ContratoPersonal[]> {
 	const lista: ContratoPersonal[] = [];
+	const BASE = 'id_contrato, id_personal, numero, fecha_inicio, fecha_fin';
+	let conEstado = true;
 	for (let desde = 0; ; desde += 1000) {
-		const { data, error } = await client.from('personal_contrato').select('id_contrato, id_personal, numero, fecha_inicio, fecha_fin').order('id_contrato').range(desde, desde + 999);
+		const pedir = () => {
+			const q = client.from('personal_contrato').select(conEstado ? `${BASE}, tipo` : BASE);
+			return (conEstado ? q.eq('estado', 'activo').eq('firmado', true) : q).order('id_contrato').range(desde, desde + 999);
+		};
+		let { data, error } = await pedir();
+		// Base sin la migración 20261219120000: todos cuentan como firmados y activos.
+		if (conEstado && error?.code === '42703') {
+			conEstado = false;
+			({ data, error } = await pedir());
+		}
 		if (error) {
 			// Base sin la migración 20261125120000 (sin la tabla): el tablero se muestra sin contratos.
 			if (error.code === '42P01' || error.code === 'PGRST205') return [];
 			throw error;
 		}
-		lista.push(...((data ?? []) as ContratoPersonal[]));
+		lista.push(...((data ?? []) as unknown as ContratoPersonal[]));
 		if ((data ?? []).length < 1000) break;
 	}
 	return lista;
@@ -118,11 +132,11 @@ export function contratosVigentesEn(contratos: ContratoPersonal[], personal: Per
 	return contratos.filter((c) => activos.has(c.id_personal) && (!c.fecha_inicio || c.fecha_inicio <= fecha) && (!c.fecha_fin || c.fecha_fin >= fecha));
 }
 
-/** Contratos que vencen en los próximos `dias` días desde la fecha (incluida). */
+/** Contratos que vencen en los próximos `dias` días desde la fecha (incluida) y que aún no tienen otro que los reemplace. */
 export function contratosPorVencer(contratos: ContratoPersonal[], personal: Personal[], fecha: string, dias = 30): ContratoPersonal[] {
 	const limite = sumarDiasF(fecha, dias);
 	return contratosVigentesEn(contratos, personal, fecha)
-		.filter((c) => c.fecha_fin && c.fecha_fin <= limite)
+		.filter((c) => c.fecha_fin && c.fecha_fin <= limite && !tieneReemplazo(c, contratos))
 		.sort((a, b) => a.fecha_fin!.localeCompare(b.fecha_fin!));
 }
 
