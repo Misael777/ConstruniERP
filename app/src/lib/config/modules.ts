@@ -3,13 +3,22 @@
 // ConstruniERP ABAC System
 // =============================================
 
+/** Submódulo del menú lateral. Con `children` es un grupo desplegable (3.er nivel, p. ej. Recursos Humanos →
+ * Asistencia → Horarios): no es un enlace, y su `path` solo sirve de clave (cada hijo tiene su propia ruta). */
+export type SubItem = { path: string; label: string; permiso?: string; icon?: string; children?: SubItem[] };
+
 export type ModuleItem = {
   path: string;
   label: string;
   icon: string;
   permiso: string; // permission key like 'ver_iam'
-  subItems?: { path: string; label: string; permiso?: string }[];
+  subItems?: SubItem[];
 };
+
+/** Submódulos con ruta propia (los grupos se reemplazan por sus hijos), en el orden del menú. */
+export function subItemsPlanos(subItems: SubItem[] | undefined): SubItem[] {
+  return (subItems ?? []).flatMap((s) => (s.children ? s.children : [s]));
+}
 
 /** Cuenta superusuario: la única que ve los módulos marcados con PERMISO_SOLO_SUPERUSUARIO (ni otros
  * administradores ni el developer). */
@@ -79,15 +88,70 @@ export const MODULE_REGISTRY: ModuleItem[] = [
   {
     // Personal de obra, horarios y control de asistencia con huelleros ZKTeco (receptor ADMS en
     // servicios/huellero-adms). El control de asistencia (tareo) se suma aquí.
+    // 17/11/2026 (pedido del usuario, con imagen): "Personal y Asistencia" pasa a llamarse "Recursos Humanos", con
+    // los submódulos de la imagen. Asistencia es un grupo con Asistencia, Horarios y Huelleros (rutas y permisos de
+    // siempre). Los submódulos nuevos (permisos de 20261217100000_permisos_recursos_humanos.sql) están en construcción.
     path: '/rrhh',
-    label: 'Personal y Asistencia',
-    icon: 'fas fa-id-badge',
+    label: 'Recursos Humanos',
+    icon: 'fas fa-users',
     permiso: 'ver_rrhh',
     subItems: [
-      { path: '/rrhh/personal', label: 'Personal', permiso: 'ver_rrhh_personal' },
-      { path: '/rrhh/asistencia', label: 'Asistencia', permiso: 'ver_rrhh_asistencia' },
-      { path: '/rrhh/horarios', label: 'Horarios', permiso: 'ver_rrhh_horarios' },
-      { path: '/rrhh/huelleros', label: 'Huelleros', permiso: 'ver_rrhh_huelleros' }
+      { path: '/rrhh/dashboard', label: 'Dashboard', permiso: 'ver_rrhh_dashboard', icon: 'fas fa-house' },
+      {
+        path: '/rrhh/grupo-personal',
+        label: 'Personal',
+        icon: 'fas fa-user-group',
+        children: [
+          { path: '/rrhh/personal/resumen', label: 'Resumen', permiso: 'ver_rrhh_personal' },
+          { path: '/rrhh/personal', label: 'Listado de Personal', permiso: 'ver_rrhh_personal' }
+        ]
+      },
+      {
+        path: '/rrhh/grupo-asistencia',
+        label: 'Asistencia',
+        icon: 'fas fa-calendar-check',
+        children: [
+          { path: '/rrhh/asistencia', label: 'Asistencia', permiso: 'ver_rrhh_asistencia' },
+          { path: '/rrhh/horarios', label: 'Horarios', permiso: 'ver_rrhh_horarios' },
+          { path: '/rrhh/huelleros', label: 'Huelleros', permiso: 'ver_rrhh_huelleros' }
+        ]
+      },
+      { path: '/rrhh/subcontratistas', label: 'Subcontratistas', permiso: 'ver_rrhh_subcontratistas', icon: 'fas fa-helmet-safety' },
+      { path: '/rrhh/contratos', label: 'Contratos', permiso: 'ver_rrhh_contratos', icon: 'fas fa-file-signature' },
+      {
+        path: '/rrhh/grupo-evaluaciones',
+        label: 'Evaluaciones',
+        icon: 'fas fa-clipboard-check',
+        children: [
+          { path: '/rrhh/evaluaciones', label: 'Dashboard', permiso: 'ver_rrhh_evaluaciones' },
+          { path: '/rrhh/evaluaciones/nueva', label: 'Nueva Evaluación', permiso: 'ver_rrhh_evaluaciones' },
+          { path: '/rrhh/evaluaciones/pendientes', label: 'Pendientes', permiso: 'ver_rrhh_evaluaciones' },
+          { path: '/rrhh/evaluaciones/historial', label: 'Historial', permiso: 'ver_rrhh_evaluaciones' },
+          { path: '/rrhh/evaluaciones/competencias', label: 'Competencias', permiso: 'ver_rrhh_evaluaciones' },
+          { path: '/rrhh/evaluaciones/objetivos', label: 'Objetivos (KPIs)', permiso: 'ver_rrhh_evaluaciones' },
+          { path: '/rrhh/evaluaciones/ranking', label: 'Ranking', permiso: 'ver_rrhh_evaluaciones' },
+          { path: '/rrhh/evaluaciones/reportes', label: 'Reportes', permiso: 'ver_rrhh_evaluaciones' }
+        ]
+      },
+      {
+        path: '/rrhh/grupo-bonos',
+        label: 'Bonos e Incentivos',
+        icon: 'fas fa-gift',
+        children: [
+          { path: '/rrhh/bonos', label: 'Dashboard', permiso: 'ver_rrhh_bonos' },
+          { path: '/rrhh/bonos/nuevo', label: 'Nuevo Bono / Incentivo', permiso: 'ver_rrhh_bonos' },
+          { path: '/rrhh/bonos/programas', label: 'Programas Activos', permiso: 'ver_rrhh_bonos' },
+          { path: '/rrhh/bonos/solicitudes', label: 'Solicitudes', permiso: 'ver_rrhh_bonos' },
+          { path: '/rrhh/bonos/aprobaciones', label: 'Aprobaciones', permiso: 'aprobar_bonos' },
+          { path: '/rrhh/bonos/pagos', label: 'Historial de Pagos', permiso: 'ver_rrhh_bonos' },
+          { path: '/rrhh/bonos/configuracion', label: 'Configuración', permiso: 'aprobar_bonos' },
+          { path: '/rrhh/bonos/reportes', label: 'Reportes', permiso: 'ver_rrhh_bonos' }
+        ]
+      },
+      { path: '/rrhh/desempeno-obra', label: 'Desempeño en Obra', permiso: 'ver_rrhh_desempeno', icon: 'fas fa-chart-column' },
+      { path: '/rrhh/anuncios', label: 'Anuncios', permiso: 'ver_rrhh_anuncios', icon: 'fas fa-bullhorn' },
+      { path: '/rrhh/reportes', label: 'Reportes', permiso: 'ver_rrhh_reportes', icon: 'fas fa-chart-pie' },
+      { path: '/rrhh/configuracion', label: 'Configuración', permiso: 'ver_rrhh_configuracion', icon: 'fas fa-gear' }
     ]
   },
   {
@@ -114,7 +178,7 @@ export function getRequiredPermiso(pathname: string): string | null {
   for (const mod of MODULE_REGISTRY) {
     if (pathname.startsWith(mod.path)) {
       if (mod.subItems) {
-        for (const sub of mod.subItems) {
+        for (const sub of subItemsPlanos(mod.subItems)) {
           if (pathname.startsWith(sub.path) && sub.permiso) {
             return sub.permiso;
           }
@@ -140,7 +204,7 @@ export function getRequiredPermiso(pathname: string): string | null {
 export function getFirstAccessiblePath(hasPermisoFn: (key: string) => boolean): string | null {
   for (const mod of MODULE_REGISTRY) {
     if (mod.subItems) {
-      for (const sub of mod.subItems) {
+      for (const sub of subItemsPlanos(mod.subItems)) {
         if (hasPermisoFn(sub.permiso ?? mod.permiso)) return sub.path;
       }
     } else if (hasPermisoFn(mod.permiso)) {

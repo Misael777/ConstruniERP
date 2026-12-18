@@ -182,7 +182,7 @@
 </script>
 
 <svelte:head>
-	<title>Huelleros | Personal y Asistencia - Construni ERP</title>
+	<title>Huelleros | Recursos Humanos - Construni ERP</title>
 </svelte:head>
 
 {#snippet estadoConexion(h: Huellero)}

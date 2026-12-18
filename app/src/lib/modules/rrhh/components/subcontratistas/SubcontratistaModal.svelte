@@ -1,0 +1,125 @@
+<script lang="ts">
+	/** Nuevo / editar subcontratista: empresa (proveedor existente o nuevo) + ficha RR. HH. */
+	import { supabase } from '$lib/supabaseClient';
+	import { toast } from '$lib/stores/toast';
+	import { describeError } from '$lib/shared/describeError';
+	import SelectConSaldo from '$lib/shared/components/SelectConSaldo.svelte';
+	import ModalBase from './ModalBase.svelte';
+	import { ESPECIALIDADES_SUB, guardarSubcontratista, type ProveedorBase, type Subcontratista } from '$lib/modules/rrhh/services/subcontratistas.service';
+
+	let {
+		open,
+		sub = null,
+		proveedores,
+		ocupados,
+		usuario,
+		onClose,
+		onSaved
+	}: {
+		open: boolean;
+		sub?: Subcontratista | null;
+		proveedores: ProveedorBase[];
+		/** Proveedores que ya son subcontratistas (no se pueden elegir de nuevo). */
+		ocupados: Set<number>;
+		usuario: string | null;
+		onClose: () => void;
+		/** Recibe el id del subcontratista guardado. */
+		onSaved: (id: number) => void;
+	} = $props();
+
+	const IN = 'h-10 w-full rounded-xl border border-slate-200 px-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200';
+	const vacioProv = () => ({ razon_social: '', ruc: '', contacto: '', telefono: '', email: '', banco: '', cci: '', cuenta_banco: '' });
+	let modo = $state<'existente' | 'nuevo'>('nuevo');
+	let idProveedor = $state('');
+	let prov = $state(vacioProv());
+	let ficha = $state({ especialidad: '', representante: '', representante_dni: '', direccion: '', observacion: '' });
+	let guardando = $state(false);
+
+	const deProveedor = (p: ProveedorBase) => ({
+		razon_social: p.razon_social ?? '',
+		ruc: p.ruc ?? '',
+		contacto: p.contacto ?? '',
+		telefono: p.telefono ?? '',
+		email: p.email ?? '',
+		banco: p.banco ?? '',
+		cci: p.cci ?? '',
+		cuenta_banco: p.cuenta_banco ?? ''
+	});
+
+	$effect(() => {
+		if (!open) return;
+		if (sub) {
+			modo = 'existente';
+			idProveedor = String(sub.id_proveedor);
+			prov = sub.proveedor ? deProveedor(sub.proveedor) : vacioProv();
+			ficha = { especialidad: sub.especialidad, representante: sub.representante ?? '', representante_dni: sub.representante_dni ?? '', direccion: sub.direccion ?? '', observacion: sub.observacion ?? '' };
+		} else {
+			modo = 'nuevo';
+			idProveedor = '';
+			prov = vacioProv();
+			ficha = { especialidad: '', representante: '', representante_dni: '', direccion: '', observacion: '' };
+		}
+	});
+
+	const opcionesProveedor = $derived(
+		proveedores
+			.filter((p) => !ocupados.has(p.id_proveedor) || p.id_proveedor === sub?.id_proveedor)
+			.map((p) => ({ value: String(p.id_proveedor), label: p.razon_social, detalle: p.ruc ? `RUC ${p.ruc}` : 'Sin RUC' }))
+	);
+	const opcionesEspecialidad = ESPECIALIDADES_SUB.map((e) => ({ value: e, label: e }));
+
+	function elegirProveedor(v: string) {
+		idProveedor = v;
+		const p = proveedores.find((x) => String(x.id_proveedor) === v);
+		prov = p ? deProveedor(p) : vacioProv();
+	}
+
+	async function guardar() {
+		if (modo === 'existente' && !idProveedor) return toast.error('Elige el proveedor.');
+		guardando = true;
+		try {
+			const id = await guardarSubcontratista(supabase, { id: sub?.id_subcontratista, idProveedor: modo === 'existente' ? Number(idProveedor) : null, proveedor: prov, ficha, usuario });
+			toast.success(sub ? 'Subcontratista actualizado.' : 'Subcontratista registrado.');
+			onSaved(id);
+		} catch (err) {
+			toast.error(describeError(err));
+		} finally {
+			guardando = false;
+		}
+	}
+</script>
+
+<ModalBase {open} titulo={sub ? 'Editar subcontratista' : 'Nuevo subcontratista'} icono="fa-helmet-safety" {guardando} {onClose} onGuardar={guardar}>
+	{#if !sub}
+		<div class="grid grid-cols-2 rounded-xl border border-slate-200 overflow-hidden h-10 text-sm font-semibold">
+			<button type="button" onclick={() => { modo = 'nuevo'; idProveedor = ''; prov = vacioProv(); }} class={modo === 'nuevo' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-50'}>Empresa nueva</button>
+			<button type="button" onclick={() => (modo = 'existente')} class={modo === 'existente' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-50'}>Elegir de Proveedores</button>
+		</div>
+	{/if}
+	{#if modo === 'existente' && !sub}
+		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Proveedor
+			<SelectConSaldo options={opcionesProveedor} value={idProveedor} onchange={elegirProveedor} placeholder="Busca por razón social o RUC" />
+		</label>
+	{/if}
+
+	<fieldset class="grid grid-cols-1 sm:grid-cols-2 gap-3" disabled={modo === 'existente' && !idProveedor}>
+		<div class="text-xs font-bold text-slate-800 mb-2 col-span-full">Datos de la empresa</div>
+		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600 sm:col-span-2">Razón social *<input class={IN} bind:value={prov.razon_social} maxlength="200" required /></label>
+		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">RUC<input class={IN} bind:value={prov.ruc} inputmode="numeric" maxlength="11" placeholder="11 dígitos" /></label>
+		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Especialidad *
+			<SelectConSaldo options={opcionesEspecialidad} value={ficha.especialidad} onchange={(v) => (ficha.especialidad = v)} placeholder="Elige la especialidad" />
+		</label>
+		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Representante legal<input class={IN} bind:value={ficha.representante} maxlength="150" /></label>
+		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">DNI del representante<input class={IN} bind:value={ficha.representante_dni} inputmode="numeric" maxlength="15" /></label>
+		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Contacto<input class={IN} bind:value={prov.contacto} maxlength="100" /></label>
+		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Teléfono<input class={IN} bind:value={prov.telefono} maxlength="20" /></label>
+		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Correo<input class={IN} type="email" bind:value={prov.email} maxlength="100" /></label>
+		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Dirección<input class={IN} bind:value={ficha.direccion} maxlength="250" /></label>
+		<div class="text-xs font-bold text-slate-800 mt-2 col-span-full">Datos bancarios</div>
+		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Banco<input class={IN} bind:value={prov.banco} maxlength="100" /></label>
+		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">N° de cuenta<input class={IN} bind:value={prov.cuenta_banco} maxlength="50" /></label>
+		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600 sm:col-span-2">CCI<input class={IN} bind:value={prov.cci} maxlength="30" /></label>
+		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600 sm:col-span-2">Observaciones<textarea class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" rows="2" bind:value={ficha.observacion}></textarea></label>
+	</fieldset>
+	{#if modo === 'existente'}<p class="text-[11px] text-slate-400">Los datos de empresa y banco se guardan también en Proveedores.</p>{/if}
+</ModalBase>

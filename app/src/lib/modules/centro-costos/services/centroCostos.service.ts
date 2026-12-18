@@ -202,7 +202,7 @@ const NOMBRE_CENTRO_UNICO: Record<string, string> = { [TIPO_CORPORATIVO]: 'CORPO
 const MENSAJE_CENTRO_UNICO =
 	'Los centros de costo Corporativo y Consultoría son únicos y se generan automáticamente: no se puede crear otro, darlos de baja ni cambiarles el tipo.';
 const MENSAJE_CENTRO_PERSONAL =
-	'Este centro de costo pertenece a un trabajador de Personal y Asistencia: se crea solo y se da de baja desde la ficha del trabajador.';
+	'Este centro de costo pertenece a un trabajador de Recursos Humanos: se crea solo y se da de baja desde la ficha del trabajador.';
 
 /** true si el centro es uno de los únicos (Corporativo, o Consultoría general sin proyecto). */
 export function esCentroCostoUnico(centro: { tipo?: string | null; id_proyecto?: number | null } | null | undefined): boolean {

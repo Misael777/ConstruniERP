@@ -1,0 +1,1064 @@
+<script lang="ts">
+	/**
+	 * Recursos Humanos → Subcontratistas (diseño de la clienta, 18/12/2026). Datos: rrhh_subcontratista (+ proveedor),
+	 * rrhh_subcontrato, rrhh_valorizacion, rrhh_subcontratista_evaluacion, rrhh_subcontrato_incidencia y
+	 * rrhh_subcontratista_documento (migración 20261218100000). Los filtros se aplican a todas las pestañas.
+	 * Dar de baja / Ver eliminados / eliminar permanente: skill dar-de-baja-pattern.
+	 */
+	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { supabase } from '$lib/supabaseClient';
+	import { toast } from '$lib/stores/toast';
+	import { describeError } from '$lib/shared/describeError';
+	import { isAdmin, permisosState } from '$lib/stores/permisos.svelte';
+	import { verifyAdminCredentials } from '$lib/shared/adminAuth';
+	import ConfirmModal from '$lib/shared/components/ConfirmModal.svelte';
+	import AdminConfirmModal from '$lib/shared/components/AdminConfirmModal.svelte';
+	import SelectConSaldo from '$lib/shared/components/SelectConSaldo.svelte';
+	import { hoyLima } from '$lib/modules/personal/services/personal.service';
+	import Dona from '$lib/modules/evaluaciones/components/Dona.svelte';
+	import Encabezado from '$lib/modules/evaluaciones/components/Encabezado.svelte';
+	import SubcontratistaModal from '$lib/modules/rrhh/components/subcontratistas/SubcontratistaModal.svelte';
+	import ValorizacionModal from '$lib/modules/rrhh/components/subcontratistas/ValorizacionModal.svelte';
+	import PagoModal from '$lib/modules/rrhh/components/subcontratistas/PagoModal.svelte';
+	import EvaluacionSubModal from '$lib/modules/rrhh/components/subcontratistas/EvaluacionSubModal.svelte';
+	import IncidenciaModal from '$lib/modules/rrhh/components/subcontratistas/IncidenciaModal.svelte';
+	import DocumentoModal from '$lib/modules/rrhh/components/subcontratistas/DocumentoModal.svelte';
+	import {
+		DIAS_POR_VENCER,
+		ESPECIALIDADES_SUB,
+		ESTADOS_SUBCONTRATO,
+		ESTADOS_VALORIZACION,
+		GRAVEDADES,
+		MODALIDADES,
+		TIPOS_CONTRATO,
+		TIPOS_DOCUMENTO,
+		TIPOS_INCIDENCIA,
+		cambiarEstadoContrato,
+		cambiarEstadoSubcontratista,
+		contratoPorVencer,
+		contratoVigente,
+		diasEntre,
+		eliminarContratoPermanente,
+		eliminarDetalle,
+		eliminarSubcontratistaPermanente,
+		estadoVisible,
+		etiquetaDe,
+		faltaMigracion,
+		getDatosSubcontratistas,
+		getObrasSub,
+		getProveedoresParaSub,
+		getTrabajadoresPorRuc,
+		guardarIncidencia,
+		nombreCentroSub,
+		nombreSub,
+		pagosPorMes,
+		type CentroSub,
+		type DatosSubcontratistas,
+		type DocumentoSub,
+		type EvaluacionSub,
+		type Incidencia,
+		type ProveedorBase,
+		type Subcontratista,
+		type Subcontrato,
+		type Valorizacion
+	} from '$lib/modules/rrhh/services/subcontratistas.service';
+
+	const hoy = hoyLima();
+	const mesActual = hoy.slice(0, 7);
+	const esAdmin = isAdmin();
+	const usuario = () => permisosState.userName || null;
+
+	let cargando = $state(true);
+	let sinMigracion = $state(false);
+	let datos = $state<DatosSubcontratistas>({ subcontratistas: [], contratos: [], valorizaciones: [], evaluaciones: [], incidencias: [], documentos: [] });
+	let proveedores = $state<ProveedorBase[]>([]);
+	let obras = $state<CentroSub[]>([]);
+	let trabajadoresPorRuc = $state(new Map<string, number>());
+
+	async function cargar() {
+		try {
+			datos = await getDatosSubcontratistas(supabase);
+			sinMigracion = false;
+		} catch (err) {
+			if (faltaMigracion(err)) sinMigracion = true;
+			else toast.error(`No se pudieron cargar los subcontratistas. ${describeError(err)}`);
+		} finally {
+			cargando = false;
+		}
+	}
+	onMount(() => {
+		const t = new URLSearchParams(window.location.search).get('tab');
+		if (t && TABS.some((x) => x.id === t)) tab = t as Tab;
+		void cargar();
+		void getProveedoresParaSub(supabase).then((p) => (proveedores = p)).catch(() => {});
+		void getObrasSub(supabase).then((o) => (obras = o)).catch(() => {});
+		void getTrabajadoresPorRuc(supabase, hoy).then((m) => (trabajadoresPorRuc = m));
+	});
+
+	// ── Utilidades ──
+	const fmt = (n: number, moneda: 'PEN' | 'USD' = 'PEN') => `${moneda === 'USD' ? 'US$' : 'S/'} ${n.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+	const fmtCorto = (n: number) => n.toLocaleString('es-PE', { maximumFractionDigits: 0 });
+	const fmtFecha = (f: string | null | undefined) => (f ? f.split('-').reverse().join('/') : '—');
+	const sinTildes = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+	const MESES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+
+	// ── Vista normal / eliminados ──
+	let verEliminados = $state(false);
+	const subsActivos = $derived(datos.subcontratistas.filter((s) => s.estado !== 'baja'));
+	const idsSubsActivos = $derived(new Set(subsActivos.map((s) => s.id_subcontratista)));
+	/** Contratos visibles: no dados de baja y de subcontratistas no dados de baja. */
+	const contratosActivos = $derived(datos.contratos.filter((c) => c.estado !== 'baja' && idsSubsActivos.has(c.id_subcontratista)));
+	const subPorId = $derived(new Map(datos.subcontratistas.map((s) => [s.id_subcontratista, s])));
+	const contratoPorId = $derived(new Map(datos.contratos.map((c) => [c.id_subcontrato, c])));
+	const idsContratosActivos = $derived(new Set(contratosActivos.map((c) => c.id_subcontrato)));
+	/** Contratos que ya pueden valorizarse o tener incidencias (no borradores). */
+	const contratosOperativos = $derived(contratosActivos.filter((c) => c.estado !== 'borrador'));
+
+	const etiquetaContrato = (c: Subcontrato) => ({
+		label: `${c.numero || `Contrato #${c.id_subcontrato}`} · ${nombreSub(subPorId.get(c.id_subcontratista))}`,
+		detalle: `${nombreCentroSub(c.centro)} · ${fmtFecha(c.fecha_inicio)} – ${fmtFecha(c.fecha_fin)}`
+	});
+	const rucDeContrato = (id: number) => subPorId.get(contratoPorId.get(id)?.id_subcontratista ?? 0)?.proveedor?.ruc ?? '';
+	const etiquetaValorizacion = (v: Valorizacion) => {
+		const c = contratoPorId.get(v.id_subcontrato);
+		return { label: `Val. N° ${v.numero} · ${c ? etiquetaContrato(c).label : ''}`, detalle: `${fmt(v.monto_neto)} · ${ESTADOS_VALORIZACION[v.estado].texto}` };
+	};
+
+	// ── Tarjetas ──
+	const valsActivas = $derived(datos.valorizaciones.filter((v) => idsContratosActivos.has(v.id_subcontrato)));
+	const porPagar = $derived(valsActivas.filter((v) => v.estado === 'pendiente' || v.estado === 'aprobada'));
+	const kpis = $derived.by(() => {
+		const vigentes = contratosActivos.filter((c) => contratoVigente(c, hoy));
+		return {
+			total: subsActivos.length,
+			conContrato: new Set(vigentes.map((c) => c.id_subcontratista)).size,
+			activos: vigentes.length,
+			porVencer: contratosActivos.filter((c) => contratoPorVencer(c, hoy)).length,
+			vencidos: contratosActivos.filter((c) => estadoVisible(c, hoy) === 'vencido').length,
+			porPagar: porPagar.reduce((t, v) => t + v.monto_neto, 0),
+			pagosMes: valsActivas.filter((v) => v.estado === 'pagada' && v.fecha_pago?.startsWith(mesActual)).reduce((t, v) => t + v.monto_neto, 0)
+		};
+	});
+
+	// ── Pestañas ──
+	type Tab = 'lista' | 'contratos' | 'pagos' | 'evaluaciones' | 'incidencias' | 'documentos';
+	const TABS: { id: Tab; texto: string }[] = [
+		{ id: 'lista', texto: 'Lista de Subcontratistas' },
+		{ id: 'contratos', texto: 'Contratos' },
+		{ id: 'pagos', texto: 'Pagos y Valorizaciones' },
+		{ id: 'evaluaciones', texto: 'Evaluaciones de Desempeño' },
+		{ id: 'incidencias', texto: 'Incidencias y Penalidades' },
+		{ id: 'documentos', texto: 'Documentos' }
+	];
+	let tab = $state<Tab>('lista');
+
+	// ── Filtros (todas las pestañas) ──
+	let busqueda = $state('');
+	let fTipo = $state('');
+	let fModalidad = $state('');
+	let fEspecialidad = $state('');
+	let fEstado = $state('');
+	let fObra = $state('');
+	let fDesde = $state('');
+	let fHasta = $state('');
+	let avanzados = $state(false);
+	let fMoneda = $state('');
+	let fIncidencias = $state('');
+	const hayFiltros = $derived(!!(busqueda || fTipo || fModalidad || fEspecialidad || fEstado || fObra || fDesde || fHasta || fMoneda || fIncidencias));
+	function limpiar() {
+		busqueda = fTipo = fModalidad = fEspecialidad = fEstado = fObra = fDesde = fHasta = fMoneda = fIncidencias = '';
+	}
+	const OPC_ESTADO = [
+		{ value: '', label: 'Todos' },
+		{ value: 'activo', label: 'Activo' },
+		{ value: 'por_vencer', label: 'Por vencer (30 días)' },
+		{ value: 'vencido', label: 'Vencido' },
+		{ value: 'finalizado', label: 'Finalizado' },
+		{ value: 'resuelto', label: 'Resuelto' },
+		{ value: 'sin_contrato', label: 'Sin contrato' }
+	];
+	const opcionesObra = $derived([
+		{ value: '', label: 'Todas' },
+		...[...new Map(contratosActivos.filter((c) => c.centro).map((c) => [String(c.id_centro_costo), c.centro!.nombre])).entries()].sort((a, b) => a[1].localeCompare(b[1], 'es')).map(([value, label]) => ({ value, label }))
+	]);
+	const opcionesEspecialidad = $derived([{ value: '', label: 'Todas' }, ...[...new Set([...ESPECIALIDADES_SUB, ...subsActivos.map((s) => s.especialidad)])].map((e) => ({ value: e, label: e }))]);
+	const incidenciasAbiertasPorContrato = $derived(new Set(datos.incidencias.filter((i) => i.estado === 'abierta').map((i) => i.id_subcontrato)));
+
+	const textoSub = (s: Subcontratista) => sinTildes(`${nombreSub(s)} ${s.proveedor?.ruc ?? ''} ${s.proveedor?.contacto ?? ''} ${s.representante ?? ''} ${s.especialidad}`);
+	const hayFiltroContrato = $derived(!!(fTipo || fModalidad || fObra || fDesde || fHasta || fMoneda || fIncidencias || (fEstado && fEstado !== 'sin_contrato')));
+	/** ¿El contrato pasa los filtros propios de contrato? */
+	function contratoPasa(c: Subcontrato): boolean {
+		const est = estadoVisible(c, hoy);
+		return (
+			(!fTipo || c.tipo_contrato === fTipo) &&
+			(!fModalidad || c.modalidad_pago === fModalidad) &&
+			(!fObra || String(c.id_centro_costo) === fObra) &&
+			(!fDesde || c.fecha_fin >= fDesde) &&
+			(!fHasta || c.fecha_inicio <= fHasta) &&
+			(!fMoneda || c.moneda === fMoneda) &&
+			(!fIncidencias || incidenciasAbiertasPorContrato.has(c.id_subcontrato)) &&
+			(!fEstado || fEstado === 'sin_contrato' || (fEstado === 'por_vencer' ? contratoPorVencer(c, hoy) : est === fEstado))
+		);
+	}
+	const contratosDeSub = $derived.by(() => {
+		const m = new Map<number, Subcontrato[]>();
+		for (const c of contratosActivos) m.set(c.id_subcontratista, [...(m.get(c.id_subcontratista) ?? []), c]);
+		return m;
+	});
+	const q = $derived(sinTildes(busqueda.trim()));
+	const subPasa = (s: Subcontratista) => {
+		const cs = contratosDeSub.get(s.id_subcontratista) ?? [];
+		if (fEspecialidad && s.especialidad !== fEspecialidad) return false;
+		if (fEstado === 'sin_contrato' && cs.some((c) => contratoVigente(c, hoy))) return false;
+		if (hayFiltroContrato && !cs.some(contratoPasa)) return false;
+		if (q && !textoSub(s).includes(q) && !cs.some((c) => sinTildes(`${nombreCentroSub(c.centro)} ${c.numero ?? ''}`).includes(q))) return false;
+		return true;
+	};
+	const subsFiltrados = $derived(subsActivos.filter(subPasa));
+	const contratosFiltrados = $derived(
+		contratosActivos.filter((c) => {
+			const s = subPorId.get(c.id_subcontratista)!;
+			if (fEstado === 'sin_contrato') return false;
+			if (fEspecialidad && s.especialidad !== fEspecialidad) return false;
+			if (!contratoPasa(c)) return false;
+			return !q || textoSub(s).includes(q) || sinTildes(`${nombreCentroSub(c.centro)} ${c.numero ?? ''}`).includes(q);
+		})
+	);
+	const idsContratosFiltrados = $derived(new Set(contratosFiltrados.map((c) => c.id_subcontrato)));
+	const idsSubsFiltrados = $derived(new Set(subsFiltrados.map((s) => s.id_subcontratista)));
+	const valsFiltradas = $derived(datos.valorizaciones.filter((v) => idsContratosFiltrados.has(v.id_subcontrato)));
+	const incFiltradas = $derived(datos.incidencias.filter((i) => idsContratosFiltrados.has(i.id_subcontrato)));
+	const evalFiltradas = $derived(datos.evaluaciones.filter((e) => idsSubsFiltrados.has(e.id_subcontratista) && (!e.id_subcontrato || !hayFiltroContrato || idsContratosFiltrados.has(e.id_subcontrato))));
+	const docsFiltrados = $derived(datos.documentos.filter((d) => idsSubsFiltrados.has(d.id_subcontratista) && (!d.id_subcontrato || !hayFiltroContrato || idsContratosFiltrados.has(d.id_subcontrato))));
+
+	// ── Lista de subcontratistas ──
+	function resumenSub(s: Subcontratista) {
+		const cs = contratosDeSub.get(s.id_subcontratista) ?? [];
+		const vigentes = cs.filter((c) => contratoVigente(c, hoy));
+		const ref = vigentes[0] ?? cs[0] ?? null;
+		const estado: keyof typeof ESTADOS_SUBCONTRATO | 'sin_contrato' = vigentes.length ? 'activo' : cs.some((c) => estadoVisible(c, hoy) === 'vencido') ? 'vencido' : 'sin_contrato';
+		return {
+			obras: [...new Set((vigentes.length ? vigentes : cs.slice(0, 1)).map((c) => nombreCentroSub(c.centro)))],
+			tipo: ref ? etiquetaDe(TIPOS_CONTRATO, ref.tipo_contrato) : '—',
+			modalidad: ref ? (MODALIDADES.find((m) => m.value === ref.modalidad_pago)?.label ?? '—') : '—',
+			estado,
+			activos: vigentes.length,
+			monto: vigentes.reduce((t, c) => t + (c.moneda === 'PEN' ? c.monto : 0), 0),
+			trabajadores: s.proveedor?.ruc ? (trabajadoresPorRuc.get(s.proveedor.ruc) ?? 0) : 0
+		};
+	}
+	const ESTADO_SUB: Record<string, { texto: string; clase: string }> = { ...ESTADOS_SUBCONTRATO, sin_contrato: { texto: 'Sin contrato', clase: 'bg-slate-50 text-slate-500 border-slate-200' } };
+	const POR_PAGINA = 8;
+	let pagina = $state(1);
+	$effect(() => {
+		void [busqueda, fTipo, fModalidad, fEspecialidad, fEstado, fObra, fDesde, fHasta, fMoneda, fIncidencias, tab];
+		pagina = 1;
+	});
+	function paginar<T>(lista: T[]) {
+		const paginas = Math.max(1, Math.ceil(lista.length / POR_PAGINA));
+		const p = Math.min(pagina, paginas);
+		return { filas: lista.slice((p - 1) * POR_PAGINA, p * POR_PAGINA), paginas, desde: lista.length ? (p - 1) * POR_PAGINA + 1 : 0, hasta: Math.min(p * POR_PAGINA, lista.length), total: lista.length, p };
+	}
+	let menuFila = $state<string | null>(null);
+	let verMapa = $state(false);
+
+	// ── Contratos próximos a vencer ──
+	const proximos = $derived(contratosFiltrados.filter((c) => contratoPorVencer(c, hoy)).sort((a, b) => a.fecha_fin.localeCompare(b.fecha_fin)));
+
+	// ── Gráficos ──
+	const vigentesFiltrados = $derived(contratosFiltrados.filter((c) => contratoVigente(c, hoy)));
+	const modalidades = $derived(MODALIDADES.map((m) => ({ ...m, n: vigentesFiltrados.filter((c) => c.modalidad_pago === m.value).length })));
+	const pagos = $derived(pagosPorMes(valsFiltradas, hoy, 6));
+	const pagosResumen = $derived({
+		anio: valsFiltradas.filter((v) => v.estado === 'pagada' && v.fecha_pago?.startsWith(hoy.slice(0, 4))).reduce((t, v) => t + v.monto_neto, 0),
+		mes: valsFiltradas.filter((v) => v.estado === 'pagada' && v.fecha_pago?.startsWith(mesActual)).reduce((t, v) => t + v.monto_neto, 0),
+		pendiente: valsFiltradas.filter((v) => v.estado === 'pendiente' || v.estado === 'aprobada').reduce((t, v) => t + v.monto_neto, 0)
+	});
+	const linea = $derived.by(() => {
+		const max = Math.max(1, ...pagos.map((p) => p.monto));
+		const W = 300, H = 90, X0 = 10, Y0 = 8;
+		const pts = pagos.map((p, i) => ({ x: X0 + (i * (W - 2 * X0)) / Math.max(1, pagos.length - 1), y: Y0 + (H - Y0) * (1 - p.monto / max), ...p }));
+		return { pts, d: pts.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' '), area: `M${pts[0].x},${H} ${pts.map((p) => `L${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')} L${pts[pts.length - 1].x},${H} Z`, H };
+	});
+	function contar<T>(lista: T[], clave: (x: T) => string | null) {
+		const m = new Map<string, number>();
+		for (const x of lista) {
+			const k = clave(x);
+			if (k) m.set(k, (m.get(k) ?? 0) + 1);
+		}
+		return [...m.entries()].map(([texto, n]) => ({ texto, n })).sort((a, b) => b.n - a.n);
+	}
+	const porEspecialidad = $derived(contar(subsFiltrados, (s) => s.especialidad).slice(0, 10));
+	const porObra = $derived(contar(vigentesFiltrados, (c) => nombreCentroSub(c.centro)).slice(0, 8));
+	const rendimiento = $derived.by(() => {
+		const desde = `${Number(hoy.slice(0, 4)) - 1}${hoy.slice(4)}`;
+		const m = new Map<number, number[]>();
+		for (const e of evalFiltradas) if (e.fecha >= desde) m.set(e.id_subcontratista, [...(m.get(e.id_subcontratista) ?? []), e.puntaje]);
+		return [...m.entries()]
+			.map(([id, ns]) => ({ texto: nombreSub(subPorId.get(id)), n: Math.round(ns.reduce((t, x) => t + x, 0) / ns.length) }))
+			.sort((a, b) => b.n - a.n)
+			.slice(0, 6);
+	});
+
+	// ── Alertas ──
+	const docsVencimiento = $derived(docsFiltrados.filter((d) => d.fecha_vencimiento));
+	const alertas = $derived.by(() => {
+		const evaluadosMes = new Set(datos.evaluaciones.filter((e) => e.fecha.startsWith(mesActual)).map((e) => e.id_subcontratista));
+		return [
+			{ icono: 'fa-calendar-xmark text-orange-500', texto: `Contratos por vencer en ${DIAS_POR_VENCER} días`, n: proximos.length, ir: () => { tab = 'contratos'; fEstado = 'por_vencer'; } },
+			{ icono: 'fa-file-circle-xmark text-rose-500', texto: 'Contratos vencidos', n: contratosFiltrados.filter((c) => estadoVisible(c, hoy) === 'vencido').length, ir: () => { tab = 'contratos'; fEstado = 'vencido'; } },
+			{ icono: 'fa-shield-halved text-amber-500', texto: 'SCTR por vencer o vencidos', n: docsVencimiento.filter((d) => d.tipo === 'sctr' && diasEntre(hoy, d.fecha_vencimiento!) <= 7).length, ir: () => (tab = 'documentos') },
+			{ icono: 'fa-money-bill-wave text-blue-500', texto: 'Pagos pendientes', n: valsFiltradas.filter((v) => v.estado === 'pendiente' || v.estado === 'aprobada').length, ir: () => (tab = 'pagos') },
+			{ icono: 'fa-triangle-exclamation text-violet-500', texto: 'Incidencias abiertas', n: incFiltradas.filter((i) => i.estado === 'abierta').length, ir: () => (tab = 'incidencias') },
+			{ icono: 'fa-clipboard-list text-emerald-600', texto: 'Evaluaciones pendientes del mes', n: [...new Set(vigentesFiltrados.map((c) => c.id_subcontratista))].filter((id) => !evaluadosMes.has(id)).length, ir: () => (tab = 'evaluaciones') }
+		];
+	});
+	const claseVence = (f: string | null) => {
+		if (!f) return 'text-slate-400';
+		const d = diasEntre(hoy, f);
+		return d < 0 ? 'text-rose-600 font-semibold' : d <= 7 ? 'text-rose-600 font-semibold' : d <= 30 ? 'text-amber-600 font-semibold' : 'text-slate-600';
+	};
+	const textoVence = (f: string) => {
+		const d = diasEntre(hoy, f);
+		return d < 0 ? `Venció hace ${-d} d` : d === 0 ? 'Vence hoy' : `${d} días`;
+	};
+
+	// ── Modales ──
+	let mSub = $state<{ open: boolean; sub: Subcontratista | null }>({ open: false, sub: null });
+	/** Nuevo / editar contrato: formulario completo en /rrhh/subcontratistas/nuevo. */
+	const abrirContrato = (args: { contrato?: Subcontrato | null; idSub?: number | null }) =>
+		goto(args.contrato ? `/rrhh/subcontratistas/nuevo?id=${args.contrato.id_subcontrato}` : `/rrhh/subcontratistas/nuevo${args.idSub ? `?sub=${args.idSub}` : ''}`);
+	let mVal = $state<{ open: boolean; val: Valorizacion | null; idContrato: number | null }>({ open: false, val: null, idContrato: null });
+	let mPago = $state<{ open: boolean; val: Valorizacion | null }>({ open: false, val: null });
+	let mEval = $state<{ open: boolean; ev: EvaluacionSub | null; idSub: number | null }>({ open: false, ev: null, idSub: null });
+	let mInc = $state<{ open: boolean; inc: Incidencia | null }>({ open: false, inc: null });
+	let mDoc = $state<{ open: boolean; doc: DocumentoSub | null; idSub: number | null }>({ open: false, doc: null, idSub: null });
+	const ocupados = $derived(new Set(datos.subcontratistas.map((s) => s.id_proveedor)));
+	function guardado(cerrar: () => void) {
+		cerrar();
+		void cargar();
+		void getProveedoresParaSub(supabase).then((p) => (proveedores = p)).catch(() => {});
+	}
+
+	// ── Confirmaciones ──
+	let confirmar = $state<{ titulo: string; mensaje: string; texto: string; peligro: boolean; accion: () => Promise<void> } | null>(null);
+	let confirmarAdmin = $state<{ titulo: string; mensaje: string; accion: () => Promise<void> } | null>(null);
+	function pedir(titulo: string, mensaje: string, texto: string, accion: () => Promise<void>, peligro = true) {
+		menuFila = null;
+		confirmar = { titulo, mensaje, texto, peligro, accion };
+	}
+	async function ejecutar() {
+		if (!confirmar) return;
+		try {
+			await confirmar.accion();
+			confirmar = null;
+			await cargar();
+		} catch (err) {
+			toast.error(describeError(err));
+		}
+	}
+	async function ejecutarAdmin(email: string, password: string) {
+		if (!confirmarAdmin) return;
+		const v = await verifyAdminCredentials(email, password);
+		if (!v.success) {
+			toast.error(v.message);
+			return;
+		}
+		try {
+			await confirmarAdmin.accion();
+			confirmarAdmin = null;
+			toast.success('Eliminado permanentemente.');
+			await cargar();
+		} catch (err) {
+			toast.error(describeError(err));
+		}
+	}
+	const darDeBajaSub = (s: Subcontratista) =>
+		pedir('Dar de baja subcontratista', `¿Dar de baja a ${nombreSub(s)}? Dejará de aparecer junto con sus contratos; un administrador puede restaurarlo desde "Ver eliminados". El proveedor se conserva.`, 'Dar de baja', async () => {
+			await cambiarEstadoSubcontratista(supabase, s.id_subcontratista, 'baja');
+			toast.success('Subcontratista dado de baja.');
+		});
+	const darDeBajaContrato = (c: Subcontrato) =>
+		pedir('Dar de baja contrato', `¿Dar de baja el contrato ${c.numero || `#${c.id_subcontrato}`}? Un administrador puede restaurarlo desde "Ver eliminados".`, 'Dar de baja', async () => {
+			await cambiarEstadoContrato(supabase, c.id_subcontrato, 'baja');
+			toast.success('Contrato dado de baja.');
+		});
+	const borrarDetalle = (tabla: Parameters<typeof eliminarDetalle>[1], id: number, que: string) =>
+		pedir(`Eliminar ${que}`, `¿Eliminar ${que}? Esta acción no se puede deshacer.`, 'Eliminar', async () => {
+			await eliminarDetalle(supabase, tabla, id);
+			toast.success('Eliminado.');
+		});
+	const cerrarIncidencia = (i: Incidencia) =>
+		pedir('Cerrar incidencia', '¿Marcar la incidencia como cerrada con fecha de hoy?', 'Cerrar', async () => {
+			const { id_incidencia: _i, created_at: _c, ...resto } = i;
+			await guardarIncidencia(supabase, { ...resto, estado: 'cerrada', fecha_cierre: hoy }, i.id_incidencia, usuario());
+			toast.success('Incidencia cerrada.');
+		}, false);
+
+	// Eliminados (admin)
+	const subsBaja = $derived(datos.subcontratistas.filter((s) => s.estado === 'baja'));
+	const contratosBaja = $derived(datos.contratos.filter((c) => c.estado === 'baja'));
+
+	const ACCIONES = [
+		{ icono: 'fa-user-plus', texto: 'Nuevo Subcontratista', fn: () => abrirContrato({ contrato: null, idSub: null }) },
+		{ icono: 'fa-file-signature', texto: 'Nuevo Contrato', fn: () => abrirContrato({ contrato: null, idSub: null }) },
+		{ icono: 'fa-file-invoice-dollar', texto: 'Registrar Valorización', fn: () => (mVal = { open: true, val: null, idContrato: null }) },
+		{ icono: 'fa-money-bill-wave', texto: 'Registrar Pago', fn: () => (mPago = { open: true, val: null }) },
+		{ icono: 'fa-star-half-stroke', texto: 'Evaluar Desempeño', fn: () => (mEval = { open: true, ev: null, idSub: null }) },
+		{ icono: 'fa-triangle-exclamation', texto: 'Registrar Incidencia', fn: () => (mInc = { open: true, inc: null }) },
+		{ icono: 'fa-file-arrow-up', texto: 'Subir Documento', fn: () => (mDoc = { open: true, doc: null, idSub: null }) },
+		{ icono: 'fa-file-excel', texto: 'Generar Reporte', fn: () => void exportarExcel() }
+	];
+
+	// ── Reporte Excel (lo filtrado) ──
+	let exportando = $state(false);
+	async function exportarExcel() {
+		exportando = true;
+		try {
+			const ExcelJS = (await import('exceljs')).default;
+			const wb = new ExcelJS.Workbook();
+			wb.creator = 'Construni ERP';
+			const hoja = (nombre: string, cols: [string, number][], filas: (string | number)[][]) => {
+				const ws = wb.addWorksheet(nombre, { views: [{ state: 'frozen', ySplit: 1 }] });
+				ws.columns = cols.map(([header, width]) => ({ header, width }));
+				ws.getRow(1).eachCell((c) => {
+					c.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+					c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A5F' } };
+				});
+				filas.forEach((f) => ws.addRow(f));
+			};
+			hoja('Subcontratistas', [['RUC', 14], ['Subcontratista', 34], ['Especialidad', 20], ['Representante', 26], ['Contacto', 22], ['Teléfono', 14], ['Obras', 36], ['Estado', 12], ['Contratos activos', 10], ['Monto vigente (S/)', 16], ['Trabajadores', 10]],
+				subsFiltrados.map((s) => { const r = resumenSub(s); return [s.proveedor?.ruc ?? '', nombreSub(s), s.especialidad, s.representante ?? '', s.proveedor?.contacto ?? '', s.proveedor?.telefono ?? '', r.obras.join(' | '), ESTADO_SUB[r.estado].texto, r.activos, r.monto, r.trabajadores]; }));
+			hoja('Contratos', [['N°', 14], ['Subcontratista', 34], ['Obra / Proyecto', 30], ['Tipo', 14], ['Modalidad', 22], ['Inicio', 12], ['Fin', 12], ['Moneda', 8], ['Monto', 14], ['Estado', 12]],
+				contratosFiltrados.map((c) => [c.numero ?? '', nombreSub(subPorId.get(c.id_subcontratista)), nombreCentroSub(c.centro), etiquetaDe(TIPOS_CONTRATO, c.tipo_contrato), MODALIDADES.find((m) => m.value === c.modalidad_pago)?.label ?? '', fmtFecha(c.fecha_inicio), fmtFecha(c.fecha_fin), c.moneda, c.monto, ESTADOS_SUBCONTRATO[estadoVisible(c, hoy)].texto]));
+			hoja('Valorizaciones', [['Contrato', 16], ['Subcontratista', 34], ['N°', 6], ['Fecha', 12], ['Bruto', 14], ['Amortización', 14], ['Retención', 14], ['Penalidad', 12], ['Neto', 14], ['Estado', 12], ['Fecha de pago', 13]],
+				valsFiltradas.map((v) => { const c = contratoPorId.get(v.id_subcontrato)!; return [c.numero ?? '', nombreSub(subPorId.get(c.id_subcontratista)), v.numero, fmtFecha(v.fecha), v.monto_bruto, v.amortizacion, v.retencion, v.penalidad, v.monto_neto, ESTADOS_VALORIZACION[v.estado].texto, fmtFecha(v.fecha_pago)]; }));
+			const buffer = (await wb.xlsx.writeBuffer()) as ArrayBuffer;
+			const [{ guardarArchivoBinario }, { arrayBufferToBase64 }] = await Promise.all([import('$lib/shared/saveFile'), import('$lib/shared/base64')]);
+			await guardarArchivoBinario(arrayBufferToBase64(buffer), `Subcontratistas_${hoy}.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+		} catch (err) {
+			toast.error(`No se pudo generar el reporte. ${describeError(err)}`);
+		} finally {
+			exportando = false;
+		}
+	}
+</script>
+
+<svelte:head>
+	<title>Subcontratistas | Recursos Humanos - Construni ERP</title>
+</svelte:head>
+
+{#snippet tarjeta(icono: string, color: string, titulo: string, valor: string, detalle: string)}
+	<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-3 flex items-center gap-2.5 min-w-0">
+		<div class={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${color}`}><i class={`fas ${icono} text-base`}></i></div>
+		<div class="min-w-0 flex-1">
+			<div class="text-[11px] font-semibold text-slate-600 leading-tight truncate" title={titulo}>{titulo}</div>
+			<div class="text-xl font-extrabold text-slate-800 leading-tight truncate" title={valor}>{valor}</div>
+			<div class="text-[11px] text-slate-400 truncate" title={detalle}>{detalle}</div>
+		</div>
+	</div>
+{/snippet}
+
+{#snippet cabecera(texto: string, accion?: { texto: string; fn: () => void })}
+	<div class="flex items-center justify-between gap-2 mb-3">
+		<h3 class="text-sm font-bold text-slate-800">{texto}</h3>
+		{#if accion}<button type="button" onclick={accion.fn} class="text-xs font-semibold text-blue-600 hover:underline shrink-0">{accion.texto}</button>{/if}
+	</div>
+{/snippet}
+
+{#snippet barras(lista: { texto: string; n: number }[], color: string, vacio: string, sufijo = '', max: number | null = null)}
+	{#if lista.length}
+		{@const tope = max ?? Math.max(...lista.map((x) => x.n))}
+		<div class="flex flex-col gap-2">
+			{#each lista as x}
+				<div class="grid items-center gap-2 text-[11px]" style="grid-template-columns: minmax(0, 8.5rem) minmax(0, 1fr) auto">
+					<span class="text-slate-600 truncate" title={x.texto}>{x.texto}</span>
+					<div class="h-3 rounded bg-slate-100 overflow-hidden"><div class={`h-full rounded ${color}`} style:width={`${tope ? (x.n / tope) * 100 : 0}%`}></div></div>
+					<b class="text-slate-700 text-right whitespace-nowrap">{x.n}{sufijo}</b>
+				</div>
+			{/each}
+		</div>
+	{:else}
+		<div class="py-8 text-center text-xs text-slate-400">{vacio}</div>
+	{/if}
+{/snippet}
+
+{#snippet paginacion(pg: { paginas: number; desde: number; hasta: number; total: number; p: number }, unidad: string)}
+	<div class="flex flex-wrap items-center justify-between gap-2 mt-3 text-[11px] text-slate-500">
+		<span>Mostrando {pg.desde} a {pg.hasta} de {pg.total} {unidad}</span>
+		{#if pg.paginas > 1}
+			<div class="flex items-center gap-1">
+				<button type="button" disabled={pg.p === 1} onclick={() => (pagina = pg.p - 1)} class="w-7 h-7 rounded-lg border border-slate-200 disabled:opacity-40" aria-label="Anterior"><i class="fas fa-chevron-left text-[10px]"></i></button>
+				{#each Array.from({ length: pg.paginas }, (_, i) => i + 1).filter((n) => n === 1 || n === pg.paginas || Math.abs(n - pg.p) <= 1) as n, i (n)}
+					{#if i && n - (Array.from({ length: pg.paginas }, (_, k) => k + 1).filter((m) => m === 1 || m === pg.paginas || Math.abs(m - pg.p) <= 1)[i - 1]) > 1}<span class="px-1">…</span>{/if}
+					<button type="button" onclick={() => (pagina = n)} class={`min-w-7 h-7 px-1 rounded-lg border text-xs ${pg.p === n ? 'bg-blue-600 border-blue-600 text-white font-bold' : 'border-slate-200 hover:bg-slate-50'}`}>{n}</button>
+				{/each}
+				<button type="button" disabled={pg.p === pg.paginas} onclick={() => (pagina = pg.p + 1)} class="w-7 h-7 rounded-lg border border-slate-200 disabled:opacity-40" aria-label="Siguiente"><i class="fas fa-chevron-right text-[10px]"></i></button>
+			</div>
+		{/if}
+	</div>
+{/snippet}
+
+{#snippet badge(texto: string, clase: string)}
+	<span class={`px-2 py-0.5 rounded-full border text-[10px] font-semibold whitespace-nowrap ${clase}`}>{texto}</span>
+{/snippet}
+
+{#snippet menu(id: string, opciones: { texto: string; icono: string; fn: () => void; peligro?: boolean; href?: string | null }[])}
+	<div class="relative">
+		<button type="button" aria-label="Acciones" onclick={() => (menuFila = menuFila === id ? null : id)} class="w-7 h-7 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"><i class="fas fa-ellipsis-vertical"></i></button>
+		{#if menuFila === id}
+			<button type="button" class="fixed inset-0 z-20 cursor-default" aria-label="Cerrar menú" onclick={() => (menuFila = null)}></button>
+			<div class="absolute right-0 top-8 z-30 w-48 bg-white border border-slate-200 rounded-xl shadow-lg py-1 text-left">
+				{#each opciones as o}
+					{#if o.href}
+						<a href={o.href} target="_blank" rel="noopener noreferrer" onclick={() => (menuFila = null)} class="flex items-center gap-2 px-3 py-2 text-xs text-slate-700 hover:bg-blue-50"><i class={`fas ${o.icono} w-4 text-blue-600`}></i>{o.texto}</a>
+					{:else if o.href !== null}
+						<button type="button" onclick={() => { menuFila = null; o.fn(); }} class={`w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-blue-50 ${o.peligro ? 'text-rose-600' : 'text-slate-700'}`}><i class={`fas ${o.icono} w-4 ${o.peligro ? 'text-rose-500' : 'text-blue-600'}`}></i>{o.texto}</button>
+					{/if}
+				{/each}
+			</div>
+		{/if}
+	</div>
+{/snippet}
+
+<div class="flex flex-col min-h-[calc(100vh-80px)] bg-slate-50/50">
+	<Encabezado titulo={verEliminados ? 'Subcontratistas eliminados' : 'Subcontratistas'} subtitulo={verEliminados ? 'Solo administradores: restaurar o eliminar permanentemente' : 'Gestión y control de subcontratistas y sus contratos'}>
+		{#snippet acciones()}
+			{#if !verEliminados}
+				<div class="relative">
+					<i class="fas fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400"></i>
+					<input bind:value={busqueda} placeholder="Buscar subcontratista, RUC, contacto, obra…" class="h-10 w-60 sm:w-72 rounded-xl border border-slate-200 pl-8 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200" />
+				</div>
+				<button type="button" onclick={() => abrirContrato({ contrato: null, idSub: null })} disabled={sinMigracion} class="h-10 px-4 rounded-xl bg-blue-600 text-white text-sm font-semibold flex items-center gap-2 hover:bg-blue-700 shadow-sm disabled:opacity-50"><i class="fas fa-plus"></i> Nuevo Subcontratista</button>
+			{/if}
+			{#if esAdmin}
+				<button type="button" onclick={() => (verEliminados = !verEliminados)} class={`h-10 px-3 rounded-xl border text-sm font-semibold flex items-center gap-2 ${verEliminados ? 'border-blue-300 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
+					<i class={`fas ${verEliminados ? 'fa-arrow-left' : 'fa-trash-can-arrow-up'}`}></i>{verEliminados ? 'Volver' : 'Ver eliminados'}
+				</button>
+			{/if}
+		{/snippet}
+	</Encabezado>
+
+	{#if cargando}
+		<div class="flex-1 flex items-center justify-center py-24 text-slate-400 gap-3"><i class="fas fa-spinner fa-spin text-xl text-blue-500"></i><span class="text-sm">Cargando subcontratistas…</span></div>
+	{:else if sinMigracion}
+		<div class="m-6 rounded-2xl border border-amber-200 bg-amber-50 p-6 text-sm text-amber-800"><i class="fas fa-database mr-2"></i>Falta aplicar la migración <b>20261218100000_rrhh_subcontratistas.sql</b> en esta base de datos.</div>
+	{:else if verEliminados}
+		<div class="p-4 sm:p-6 flex flex-col gap-4">
+			<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4">
+				{@render cabecera(`Subcontratistas dados de baja (${subsBaja.length})`)}
+				<div class="overflow-x-auto">
+					<table class="w-full text-xs">
+						<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2"><th>RUC</th><th>Subcontratista</th><th>Especialidad</th><th>Contratos</th><th class="text-right">Acciones</th></tr></thead>
+						<tbody>
+							{#each subsBaja as s (s.id_subcontratista)}
+								<tr class="border-t border-slate-100 [&_td]:px-2 [&_td]:py-2">
+									<td>{s.proveedor?.ruc ?? '—'}</td><td class="font-semibold text-slate-700">{nombreSub(s)}</td><td>{s.especialidad}</td><td>{datos.contratos.filter((c) => c.id_subcontratista === s.id_subcontratista).length}</td>
+									<td class="text-right whitespace-nowrap">
+										<button type="button" onclick={() => pedir('Restaurar subcontratista', `¿Restaurar a ${nombreSub(s)}?`, 'Restaurar', async () => { await cambiarEstadoSubcontratista(supabase, s.id_subcontratista, 'activo'); toast.success('Restaurado.'); }, false)} class="px-2 py-1 rounded-lg bg-blue-50 text-blue-700 font-semibold hover:bg-blue-100">Restaurar</button>
+										<button type="button" onclick={() => (confirmarAdmin = { titulo: 'Eliminar subcontratista permanentemente', mensaje: `Se borrará la ficha de ${nombreSub(s)} con TODOS sus contratos, valorizaciones, evaluaciones, incidencias y documentos. El proveedor se conserva. Ingresa el correo y la contraseña de un administrador.`, accion: () => eliminarSubcontratistaPermanente(supabase, s.id_subcontratista) })} class="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100 ml-1">Eliminar permanentemente</button>
+									</td>
+								</tr>
+							{:else}
+								<tr><td colspan="5" class="py-8 text-center text-slate-400">No hay subcontratistas dados de baja.</td></tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			</div>
+			<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4">
+				{@render cabecera(`Contratos dados de baja (${contratosBaja.length})`)}
+				<div class="overflow-x-auto">
+					<table class="w-full text-xs">
+						<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2"><th>N°</th><th>Subcontratista</th><th>Obra / Proyecto</th><th>Vigencia</th><th class="text-right">Monto</th><th class="text-right">Acciones</th></tr></thead>
+						<tbody>
+							{#each contratosBaja as c (c.id_subcontrato)}
+								<tr class="border-t border-slate-100 [&_td]:px-2 [&_td]:py-2">
+									<td>{c.numero || `#${c.id_subcontrato}`}</td><td class="font-semibold text-slate-700">{nombreSub(subPorId.get(c.id_subcontratista))}</td><td>{nombreCentroSub(c.centro)}</td><td>{fmtFecha(c.fecha_inicio)} – {fmtFecha(c.fecha_fin)}</td><td class="text-right tabular-nums">{fmt(c.monto, c.moneda)}</td>
+									<td class="text-right whitespace-nowrap">
+										<button type="button" onclick={() => pedir('Restaurar contrato', '¿Restaurar este contrato como activo?', 'Restaurar', async () => { await cambiarEstadoContrato(supabase, c.id_subcontrato, 'activo'); toast.success('Restaurado.'); }, false)} class="px-2 py-1 rounded-lg bg-blue-50 text-blue-700 font-semibold hover:bg-blue-100">Restaurar</button>
+										<button type="button" onclick={() => (confirmarAdmin = { titulo: 'Eliminar contrato permanentemente', mensaje: 'Se borrará el contrato con sus valorizaciones e incidencias. Ingresa el correo y la contraseña de un administrador.', accion: () => eliminarContratoPermanente(supabase, c.id_subcontrato) })} class="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100 ml-1">Eliminar permanentemente</button>
+									</td>
+								</tr>
+							{:else}
+								<tr><td colspan="6" class="py-8 text-center text-slate-400">No hay contratos dados de baja.</td></tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			</div>
+		</div>
+	{:else}
+		<div class="p-4 sm:p-6 flex flex-col gap-4">
+			<!-- Tarjetas -->
+			<div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+				{@render tarjeta('fa-users', 'bg-blue-50 text-blue-600', 'Total Subcontratistas', String(kpis.total), `Con contrato vigente: ${kpis.conContrato}`)}
+				{@render tarjeta('fa-file-circle-check', 'bg-emerald-50 text-emerald-600', 'Contratos Activos', String(kpis.activos), 'En ejecución')}
+				{@render tarjeta('fa-triangle-exclamation', 'bg-orange-50 text-orange-500', 'Por Vencer (30 días)', String(kpis.porVencer), 'Contratos')}
+				{@render tarjeta('fa-calendar-xmark', 'bg-rose-50 text-rose-500', 'Contratos Vencidos', String(kpis.vencidos), 'Requieren atención')}
+				{@render tarjeta('fa-sack-dollar', 'bg-teal-50 text-teal-600', 'Total por Pagar', fmt(kpis.porPagar), 'Valorizaciones por pagar')}
+				{@render tarjeta('fa-money-check-dollar', 'bg-violet-50 text-violet-600', 'Pagos del Mes', fmt(kpis.pagosMes), 'A subcontratistas')}
+			</div>
+
+			<!-- Pestañas -->
+			<div class="bg-white border border-slate-100 rounded-2xl shadow-sm px-2 overflow-x-auto">
+				<div class="flex gap-1 min-w-max" role="tablist">
+					{#each TABS as t}
+						<button type="button" role="tab" aria-selected={tab === t.id} onclick={() => (tab = t.id)} class={`px-4 py-3 text-sm font-semibold border-b-2 whitespace-nowrap transition-colors ${tab === t.id ? 'border-blue-600 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-700'}`}>{t.texto}</button>
+					{/each}
+				</div>
+			</div>
+
+			<!-- Filtros -->
+			<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 flex flex-col gap-3">
+				<div class="filtros-sub">
+					<div class="flex flex-col gap-1 min-w-0"><span class="text-xs font-semibold text-slate-600 truncate">Tipo de Contrato</span><SelectConSaldo options={[{ value: '', label: 'Todos' }, ...TIPOS_CONTRATO]} value={fTipo} onchange={(v) => (fTipo = v)} /></div>
+					<div class="flex flex-col gap-1 min-w-0"><span class="text-xs font-semibold text-slate-600 truncate">Modalidad de Pago</span><SelectConSaldo options={[{ value: '', label: 'Todas' }, ...MODALIDADES.map((m) => ({ value: m.value, label: m.corto }))]} value={fModalidad} onchange={(v) => (fModalidad = v)} /></div>
+					<div class="flex flex-col gap-1 min-w-0"><span class="text-xs font-semibold text-slate-600 truncate">Especialidad</span><SelectConSaldo options={opcionesEspecialidad} value={fEspecialidad} onchange={(v) => (fEspecialidad = v)} /></div>
+					<div class="flex flex-col gap-1 min-w-0"><span class="text-xs font-semibold text-slate-600 truncate">Estado</span><SelectConSaldo options={OPC_ESTADO} value={fEstado} onchange={(v) => (fEstado = v)} /></div>
+					<div class="flex flex-col gap-1 min-w-0"><span class="text-xs font-semibold text-slate-600 truncate">Obra / Proyecto</span><SelectConSaldo options={opcionesObra} value={fObra} onchange={(v) => (fObra = v)} /></div>
+					<div class="flex flex-col gap-1 min-w-0 f-ancho">
+						<span class="text-xs font-semibold text-slate-600 truncate">Vigencia entre</span>
+						<div class="grid items-center gap-1.5" style="grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr)">
+							<input type="date" bind:value={fDesde} class="h-10 w-full min-w-0 rounded-xl border border-slate-200 px-2 text-xs" aria-label="Desde" />
+							<span class="text-slate-400 text-xs">a</span>
+							<input type="date" bind:value={fHasta} class="h-10 w-full min-w-0 rounded-xl border border-slate-200 px-2 text-xs" aria-label="Hasta" />
+						</div>
+					</div>
+					<div class="flex items-center gap-1.5 f-ancho">
+						<button type="button" onclick={() => (avanzados = !avanzados)} title="Filtros avanzados" class={`h-10 px-3 rounded-xl border text-sm font-semibold flex items-center gap-2 whitespace-nowrap ${avanzados ? 'border-blue-300 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
+							<i class="fas fa-sliders"></i><span class="lg:hidden 2xl:inline">Filtros avanzados</span>
+						</button>
+						{#if hayFiltros}<button type="button" onclick={limpiar} title="Limpiar filtros" class="h-10 w-10 shrink-0 rounded-xl border border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-200"><i class="fas fa-xmark"></i></button>{/if}
+					</div>
+				</div>
+				{#if avanzados}
+					<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 border-t border-slate-100 pt-3">
+						<div class="flex flex-col gap-1"><span class="text-xs font-semibold text-slate-600">Moneda</span><SelectConSaldo options={[{ value: '', label: 'Todas' }, { value: 'PEN', label: 'Soles' }, { value: 'USD', label: 'Dólares' }]} value={fMoneda} onchange={(v) => (fMoneda = v)} /></div>
+						<div class="flex flex-col gap-1"><span class="text-xs font-semibold text-slate-600">Incidencias</span><SelectConSaldo options={[{ value: '', label: 'Todas' }, { value: 'abiertas', label: 'Con incidencias abiertas' }]} value={fIncidencias} onchange={(v) => (fIncidencias = v)} /></div>
+					</div>
+				{/if}
+			</div>
+
+			{#if tab === 'lista'}
+				<div class="grid grid-cols-1 2xl:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] gap-4 items-start">
+					<!-- Lista -->
+					<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+						<div class="flex items-center justify-between gap-2 mb-3">
+							<h3 class="text-sm font-bold text-slate-800">Lista de Subcontratistas</h3>
+							<button type="button" onclick={() => (verMapa = !verMapa)} class={`h-8 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 ${verMapa ? 'border-blue-300 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}><i class="fas fa-map-location-dot"></i>{verMapa ? 'Ver lista' : 'Ver mapa'}</button>
+						</div>
+						{#if verMapa}
+							{@const grupos = [...new Map(vigentesFiltrados.map((c) => [nombreCentroSub(c.centro), vigentesFiltrados.filter((x) => nombreCentroSub(x.centro) === nombreCentroSub(c.centro))])).entries()]}
+							{#if grupos.length}
+								<div class="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[30rem] overflow-y-auto pr-1">
+									{#each grupos as [obra, cs]}
+										<div class="rounded-xl border border-slate-100 p-3">
+											<div class="flex items-center gap-2 mb-2"><i class="fas fa-building text-blue-600"></i><span class="text-xs font-bold text-slate-700 truncate">{obra}</span><span class="ml-auto text-[11px] text-slate-400">{cs.length}</span></div>
+											<div class="flex flex-col gap-1">
+												{#each cs as c}
+													<div class="flex items-center justify-between gap-2 text-[11px]"><span class="text-slate-600 truncate">{nombreSub(subPorId.get(c.id_subcontratista))}</span><span class="text-slate-400 shrink-0">{etiquetaDe(TIPOS_CONTRATO, c.tipo_contrato)}</span></div>
+												{/each}
+											</div>
+										</div>
+									{/each}
+								</div>
+							{:else}
+								<div class="py-10 text-center text-xs text-slate-400">No hay contratos vigentes con los filtros elegidos.</div>
+							{/if}
+						{:else}
+							{@const pg = paginar(subsFiltrados)}
+							<div class="overflow-x-auto">
+								<table class="w-full text-xs">
+									<thead>
+										<tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap">
+											<th>RUC</th><th>Subcontratista</th><th>Especialidad</th><th>Obra / Proyecto</th><th>Tipo de Contrato</th><th>Modalidad de Pago</th><th>Estado</th><th class="text-center">Contratos Activos</th><th class="text-right">Monto Estimado (S/)</th><th class="text-center">Acciones</th>
+										</tr>
+									</thead>
+									<tbody>
+										{#each pg.filas as s (s.id_subcontratista)}
+											{@const r = resumenSub(s)}
+											<tr class="border-t border-slate-100 hover:bg-slate-50/60 [&_td]:px-2 [&_td]:py-2">
+												<td class="whitespace-nowrap text-slate-600 tabular-nums">{s.proveedor?.ruc ?? '—'}</td>
+												<td class="min-w-[10rem]"><div class="font-semibold text-slate-700">{nombreSub(s)}</div>{#if r.trabajadores}<div class="text-[10px] text-slate-400">{r.trabajadores} trabajador{r.trabajadores === 1 ? '' : 'es'} en Personal</div>{/if}</td>
+												<td class="text-slate-600 whitespace-nowrap">{s.especialidad}</td>
+												<td class="text-slate-600 min-w-[8rem]">{r.obras.join(', ') || '—'}</td>
+												<td class="text-slate-600 whitespace-nowrap">{r.tipo}</td>
+												<td class="text-slate-600 whitespace-nowrap">{r.modalidad}</td>
+												<td>{@render badge(ESTADO_SUB[r.estado].texto, ESTADO_SUB[r.estado].clase)}</td>
+												<td class="text-center font-semibold text-slate-700">{r.activos}</td>
+												<td class="text-right tabular-nums text-slate-700 whitespace-nowrap">{r.monto ? fmtCorto(r.monto) : '—'}</td>
+												<td class="text-center">
+													{@render menu(`s${s.id_subcontratista}`, [
+														{ texto: 'Editar', icono: 'fa-pen', fn: () => (mSub = { open: true, sub: s }) },
+														{ texto: 'Nuevo contrato', icono: 'fa-file-signature', fn: () => abrirContrato({ contrato: null, idSub: s.id_subcontratista }) },
+														{ texto: 'Evaluar desempeño', icono: 'fa-star-half-stroke', fn: () => (mEval = { open: true, ev: null, idSub: s.id_subcontratista }) },
+														{ texto: 'Subir documento', icono: 'fa-file-arrow-up', fn: () => (mDoc = { open: true, doc: null, idSub: s.id_subcontratista }) },
+														{ texto: 'Ver contratos', icono: 'fa-list', fn: () => { busqueda = s.proveedor?.ruc || nombreSub(s); tab = 'contratos'; } },
+														{ texto: 'Dar de baja', icono: 'fa-trash-can', fn: () => darDeBajaSub(s), peligro: true }
+													])}
+												</td>
+											</tr>
+										{:else}
+											<tr><td colspan="10" class="py-10 text-center text-slate-400">{hayFiltros ? 'Ningún subcontratista coincide con los filtros.' : 'Aún no hay subcontratistas. Registra el primero con "+ Nuevo Subcontratista".'}</td></tr>
+										{/each}
+									</tbody>
+								</table>
+							</div>
+							{@render paginacion(pg, 'subcontratistas')}
+						{/if}
+					</div>
+
+					<div class="flex flex-col gap-4 min-w-0">
+						<!-- Contratos próximos a vencer -->
+						<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+							{@render cabecera('Contratos próximos a vencer', { texto: 'Ver todos', fn: () => { tab = 'contratos'; fEstado = 'por_vencer'; } })}
+							{#if proximos.length}
+								<div class="overflow-x-auto max-h-64 overflow-y-auto">
+									<table class="w-full text-xs">
+										<thead class="sticky top-0 bg-white"><tr class="text-left text-slate-400 [&_th]:font-semibold [&_th]:pb-2 [&_th]:pr-2 [&_th]:whitespace-nowrap"><th>Subcontratista</th><th>Obra / Proyecto</th><th>Tipo</th><th>Vence en</th><th>Acción</th></tr></thead>
+										<tbody>
+											{#each proximos as c (c.id_subcontrato)}
+												<tr class="border-t border-slate-100 [&_td]:py-2 [&_td]:pr-2">
+													<td class="font-semibold text-slate-700 min-w-[8rem]">{nombreSub(subPorId.get(c.id_subcontratista))}</td>
+													<td class="text-slate-600">{nombreCentroSub(c.centro)}</td>
+													<td class="text-slate-600 whitespace-nowrap">{etiquetaDe(TIPOS_CONTRATO, c.tipo_contrato)}</td>
+													<td class={`whitespace-nowrap ${claseVence(c.fecha_fin)}`}>{textoVence(c.fecha_fin)}</td>
+													<td><button type="button" onclick={() => abrirContrato({ contrato: c, idSub: null })} class="px-2 py-1 rounded-lg bg-blue-50 text-blue-700 font-semibold hover:bg-blue-100">Ver</button></td>
+												</tr>
+											{/each}
+										</tbody>
+									</table>
+								</div>
+							{:else}
+								<div class="py-8 text-center text-xs text-slate-400">Ningún contrato vence en los próximos {DIAS_POR_VENCER} días.</div>
+							{/if}
+						</div>
+
+						<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+							<!-- Modalidad de pago -->
+							<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+								{@render cabecera('Modalidad de Pago')}
+								<div class="flex flex-col items-center gap-3">
+									<Dona segmentos={modalidades.map((m) => ({ valor: m.n, color: m.color }))} centro={String(vigentesFiltrados.length)} subtitulo="Contratos activos" size={120} />
+									<div class="w-full flex flex-col gap-1.5 text-[11px]">
+										{#each modalidades as m}
+											<div class="flex items-center gap-2">
+												<span class="w-2.5 h-2.5 rounded-full shrink-0" style:background-color={m.color}></span>
+												<span class="flex-1 text-slate-600 truncate">{m.label}</span>
+												<b class="text-slate-800">{m.n}</b>
+												<span class="text-slate-400 w-9 text-right">({vigentesFiltrados.length ? Math.round((m.n / vigentesFiltrados.length) * 100) : 0}%)</span>
+											</div>
+										{/each}
+									</div>
+								</div>
+							</div>
+							<!-- Pagos -->
+							<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+								{@render cabecera('Pagos a Subcontratistas', { texto: 'Ver reporte', fn: () => (tab = 'pagos') })}
+								<div class="grid grid-cols-3 gap-1 text-center mb-2">
+									<div><div class="text-[10px] text-slate-400">Total pagado {hoy.slice(0, 4)}</div><div class="text-xs font-bold text-slate-800 truncate">{fmt(pagosResumen.anio)}</div></div>
+									<div><div class="text-[10px] text-slate-400">Pagado este mes</div><div class="text-xs font-bold text-emerald-600 truncate">{fmt(pagosResumen.mes)}</div></div>
+									<div><div class="text-[10px] text-slate-400">Pendiente de pago</div><div class="text-xs font-bold text-amber-600 truncate">{fmt(pagosResumen.pendiente)}</div></div>
+								</div>
+								<svg viewBox={`0 0 300 ${linea.H + 16}`} class="w-full h-auto" role="img" aria-label="Pagos de los últimos 6 meses">
+									<path d={linea.area} fill="#3b82f6" fill-opacity="0.08" />
+									<path d={linea.d} fill="none" stroke="#3b82f6" stroke-width="2" stroke-linejoin="round" />
+									{#each linea.pts as p}
+										<circle cx={p.x} cy={p.y} r="3" fill="#fff" stroke="#3b82f6" stroke-width="2"><title>{MESES[Number(p.mes.slice(5)) - 1]} {p.mes.slice(0, 4)}: {fmt(p.monto)}</title></circle>
+										<text x={p.x} y={linea.H + 13} text-anchor="middle" class="fill-slate-400" font-size="9">{MESES[Number(p.mes.slice(5)) - 1]}</text>
+									{/each}
+								</svg>
+							</div>
+						</div>
+					</div>
+				</div>
+
+				<!-- Fila de gráficos -->
+				<div class="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-4 gap-4">
+					<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+						{@render cabecera('Subcontratistas por Especialidad')}
+						{@render barras(porEspecialidad, 'bg-blue-500', 'Sin subcontratistas registrados.')}
+					</div>
+					<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+						{@render cabecera('Contratos por Obra / Proyecto', { texto: 'Ver contratos', fn: () => (tab = 'contratos') })}
+						{@render barras(porObra, 'bg-indigo-500', 'Sin contratos vigentes.')}
+					</div>
+					<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+						{@render cabecera('Rendimiento Promedio en Obra', { texto: 'Ver evaluaciones', fn: () => (tab = 'evaluaciones') })}
+						{@render barras(rendimiento, 'bg-emerald-500', 'Aún no hay evaluaciones en los últimos 12 meses.', '/100', 100)}
+						{#if rendimiento.length}<p class="text-[10px] text-slate-400 mt-2">Promedio de las evaluaciones de desempeño en obra (últimos 12 meses).</p>{/if}
+					</div>
+					<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+						{@render cabecera('Alertas y Control')}
+						<div class="flex flex-col gap-1">
+							{#each alertas as a}
+								<button type="button" onclick={a.ir} class="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-slate-50 text-[11px] text-left">
+									<i class={`fas ${a.icono} w-4 text-center`}></i>
+									<span class="flex-1 text-slate-600">{a.texto}</span>
+									<span class={`min-w-6 text-center px-1.5 py-0.5 rounded-full font-bold ${a.n ? 'bg-rose-50 text-rose-600' : 'bg-slate-100 text-slate-500'}`}>{a.n}</span>
+								</button>
+							{/each}
+						</div>
+					</div>
+				</div>
+			{:else if tab === 'contratos'}
+				{@const pg = paginar(contratosFiltrados)}
+				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+					<div class="flex items-center justify-between gap-2 mb-3">
+						<h3 class="text-sm font-bold text-slate-800">Contratos</h3>
+						<button type="button" onclick={() => abrirContrato({ contrato: null, idSub: null })} class="h-8 px-3 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"><i class="fas fa-plus mr-1"></i>Nuevo contrato</button>
+					</div>
+					<div class="overflow-x-auto">
+						<table class="w-full text-xs">
+							<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th>N°</th><th>Subcontratista</th><th>Obra / Proyecto</th><th>Tipo</th><th>Modalidad</th><th>Inicio</th><th>Fin</th><th class="text-right">Monto</th><th class="text-right">Valorizado</th><th>Estado</th><th class="text-center">Acciones</th></tr></thead>
+							<tbody>
+								{#each pg.filas as c (c.id_subcontrato)}
+									{@const est = estadoVisible(c, hoy)}
+									{@const valorizado = datos.valorizaciones.filter((v) => v.id_subcontrato === c.id_subcontrato && v.estado !== 'observada').reduce((t, v) => t + v.monto_bruto, 0)}
+									<tr class="border-t border-slate-100 hover:bg-slate-50/60 [&_td]:px-2 [&_td]:py-2">
+										<td class="whitespace-nowrap font-semibold text-blue-700">{c.numero || `#${c.id_subcontrato}`}</td>
+										<td class="font-semibold text-slate-700 min-w-[9rem]">{nombreSub(subPorId.get(c.id_subcontratista))}</td>
+										<td class="text-slate-600 min-w-[8rem]">{nombreCentroSub(c.centro)}</td>
+										<td class="text-slate-600 whitespace-nowrap">{etiquetaDe(TIPOS_CONTRATO, c.tipo_contrato)}</td>
+										<td class="text-slate-600 whitespace-nowrap">{MODALIDADES.find((m) => m.value === c.modalidad_pago)?.corto}</td>
+										<td class="whitespace-nowrap text-slate-600">{fmtFecha(c.fecha_inicio)}</td>
+										<td class={`whitespace-nowrap ${contratoPorVencer(c, hoy) || est === 'vencido' ? claseVence(c.fecha_fin) : 'text-slate-600'}`}>{fmtFecha(c.fecha_fin)}</td>
+										<td class="text-right tabular-nums whitespace-nowrap">{fmt(c.monto, c.moneda)}</td>
+										<td class="text-right whitespace-nowrap"><span class="tabular-nums">{c.monto ? Math.round((valorizado / c.monto) * 100) : 0}%</span><div class="h-1 w-16 ml-auto rounded bg-slate-100 overflow-hidden"><div class="h-full bg-blue-500" style:width={`${Math.min(100, c.monto ? (valorizado / c.monto) * 100 : 0)}%`}></div></div></td>
+										<td>{@render badge(ESTADOS_SUBCONTRATO[est].texto, ESTADOS_SUBCONTRATO[est].clase)}</td>
+										<td class="text-center">
+											{@render menu(`c${c.id_subcontrato}`, [
+												{ texto: c.estado === 'borrador' ? 'Continuar borrador' : 'Editar', icono: 'fa-pen', fn: () => abrirContrato({ contrato: c, idSub: null }) },
+												{ texto: 'Ver contrato firmado', icono: 'fa-paperclip', fn: () => {}, href: c.archivo_url },
+												...(c.estado === 'borrador'
+													? []
+													: [
+															{ texto: 'Registrar valorización', icono: 'fa-file-invoice-dollar', fn: () => (mVal = { open: true, val: null, idContrato: c.id_subcontrato }) },
+															{ texto: 'Registrar incidencia', icono: 'fa-triangle-exclamation', fn: () => (mInc = { open: true, inc: null }) }
+														]),
+												{ texto: 'Dar de baja', icono: 'fa-trash-can', fn: () => darDeBajaContrato(c), peligro: true }
+											])}
+										</td>
+									</tr>
+								{:else}
+									<tr><td colspan="11" class="py-10 text-center text-slate-400">{hayFiltros ? 'Ningún contrato coincide con los filtros.' : 'Aún no hay contratos.'}</td></tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+					{@render paginacion(pg, 'contratos')}
+				</div>
+			{:else if tab === 'pagos'}
+				{@const pg = paginar(valsFiltradas)}
+				<div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+					{@render tarjeta('fa-file-invoice-dollar', 'bg-blue-50 text-blue-600', 'Total valorizado', fmt(valsFiltradas.filter((v) => v.estado !== 'observada').reduce((t, v) => t + v.monto_bruto, 0)), 'Monto bruto')}
+					{@render tarjeta('fa-circle-check', 'bg-emerald-50 text-emerald-600', 'Pagado', fmt(valsFiltradas.filter((v) => v.estado === 'pagada').reduce((t, v) => t + v.monto_neto, 0)), 'Neto pagado')}
+					{@render tarjeta('fa-hourglass-half', 'bg-amber-50 text-amber-600', 'Por pagar', fmt(pagosResumen.pendiente), 'Pendientes y aprobadas')}
+					{@render tarjeta('fa-vault', 'bg-violet-50 text-violet-600', 'Retenciones acumuladas', fmt(valsFiltradas.filter((v) => v.estado !== 'observada').reduce((t, v) => t + v.retencion, 0)), 'Garantía retenida')}
+				</div>
+				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+					<div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+						<h3 class="text-sm font-bold text-slate-800">Pagos y Valorizaciones</h3>
+						<div class="flex gap-2">
+							<button type="button" onclick={() => (mPago = { open: true, val: null })} class="h-8 px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"><i class="fas fa-money-bill-wave mr-1 text-emerald-600"></i>Registrar pago</button>
+							<button type="button" onclick={() => (mVal = { open: true, val: null, idContrato: null })} class="h-8 px-3 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"><i class="fas fa-plus mr-1"></i>Registrar valorización</button>
+						</div>
+					</div>
+					<div class="overflow-x-auto">
+						<table class="w-full text-xs">
+							<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th>Contrato</th><th>Subcontratista</th><th class="text-center">Val. N°</th><th>Fecha</th><th class="text-right">Bruto</th><th class="text-right">Descuentos</th><th class="text-right">Neto</th><th>Estado</th><th>Fecha de pago</th><th class="text-center">Acciones</th></tr></thead>
+							<tbody>
+								{#each pg.filas as v (v.id_valorizacion)}
+									{@const c = contratoPorId.get(v.id_subcontrato)!}
+									<tr class="border-t border-slate-100 hover:bg-slate-50/60 [&_td]:px-2 [&_td]:py-2">
+										<td class="whitespace-nowrap font-semibold text-blue-700">{c.numero || `#${c.id_subcontrato}`}</td>
+										<td class="font-semibold text-slate-700 min-w-[9rem]">{nombreSub(subPorId.get(c.id_subcontratista))}<div class="text-[10px] text-slate-400 font-normal">{nombreCentroSub(c.centro)}</div></td>
+										<td class="text-center">{v.numero}</td>
+										<td class="whitespace-nowrap">{fmtFecha(v.fecha)}</td>
+										<td class="text-right tabular-nums whitespace-nowrap">{fmt(v.monto_bruto, c.moneda)}</td>
+										<td class="text-right tabular-nums whitespace-nowrap text-rose-600" title={`Adelanto ${fmt(v.amortizacion)} · Retención ${fmt(v.retencion)} · Penalidad ${fmt(v.penalidad)}`}>− {fmt(v.amortizacion + v.retencion + v.penalidad, c.moneda)}</td>
+										<td class="text-right tabular-nums whitespace-nowrap font-bold text-slate-800">{fmt(v.monto_neto, c.moneda)}</td>
+										<td>{@render badge(ESTADOS_VALORIZACION[v.estado].texto, ESTADOS_VALORIZACION[v.estado].clase)}</td>
+										<td class="whitespace-nowrap">{fmtFecha(v.fecha_pago)}{#if v.referencia_pago}<div class="text-[10px] text-slate-400">{v.referencia_pago}</div>{/if}</td>
+										<td class="text-center">
+											{@render menu(`v${v.id_valorizacion}`, [
+												...(v.estado !== 'pagada' ? [{ texto: 'Registrar pago', icono: 'fa-money-bill-wave', fn: () => (mPago = { open: true, val: v }) }] : []),
+												{ texto: 'Editar', icono: 'fa-pen', fn: () => (mVal = { open: true, val: v, idContrato: null }) },
+												{ texto: 'Ver sustento', icono: 'fa-paperclip', fn: () => {}, href: v.archivo_url },
+												{ texto: 'Eliminar', icono: 'fa-trash-can', fn: () => borrarDetalle('rrhh_valorizacion', v.id_valorizacion, `la valorización N° ${v.numero}`), peligro: true }
+											])}
+										</td>
+									</tr>
+								{:else}
+									<tr><td colspan="10" class="py-10 text-center text-slate-400">No hay valorizaciones{hayFiltros ? ' con los filtros elegidos' : ''}.</td></tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+					{@render paginacion(pg, 'valorizaciones')}
+				</div>
+			{:else if tab === 'evaluaciones'}
+				{@const pg = paginar(evalFiltradas)}
+				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+					<div class="flex items-center justify-between gap-2 mb-3">
+						<h3 class="text-sm font-bold text-slate-800">Evaluaciones de Desempeño en Obra</h3>
+						<button type="button" onclick={() => (mEval = { open: true, ev: null, idSub: null })} class="h-8 px-3 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"><i class="fas fa-plus mr-1"></i>Evaluar desempeño</button>
+					</div>
+					<div class="overflow-x-auto">
+						<table class="w-full text-xs">
+							<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th>Fecha</th><th>Subcontratista</th><th>Contrato / Obra</th><th class="text-center">Calidad</th><th class="text-center">Plazo</th><th class="text-center">Seguridad</th><th class="text-center">Orden</th><th class="text-center">Nota</th><th>Evaluador</th><th class="text-center">Acciones</th></tr></thead>
+							<tbody>
+								{#each pg.filas as e (e.id_evaluacion)}
+									{@const c = e.id_subcontrato ? contratoPorId.get(e.id_subcontrato) : null}
+									<tr class="border-t border-slate-100 hover:bg-slate-50/60 [&_td]:px-2 [&_td]:py-2">
+										<td class="whitespace-nowrap">{fmtFecha(e.fecha)}</td>
+										<td class="font-semibold text-slate-700 min-w-[9rem]">{nombreSub(subPorId.get(e.id_subcontratista))}</td>
+										<td class="text-slate-600">{c ? `${c.numero || `#${c.id_subcontrato}`} · ${nombreCentroSub(c.centro)}` : 'General'}</td>
+										<td class="text-center tabular-nums">{e.calidad}</td><td class="text-center tabular-nums">{e.plazo}</td><td class="text-center tabular-nums">{e.seguridad}</td><td class="text-center tabular-nums">{e.orden}</td>
+										<td class="text-center"><span class={`px-2 py-0.5 rounded-full font-bold ${e.puntaje >= 90 ? 'bg-emerald-50 text-emerald-700' : e.puntaje >= 75 ? 'bg-blue-50 text-blue-700' : e.puntaje >= 60 ? 'bg-amber-50 text-amber-700' : 'bg-rose-50 text-rose-700'}`}>{e.puntaje}</span></td>
+										<td class="text-slate-600">{e.evaluador ?? '—'}</td>
+										<td class="text-center">
+											{@render menu(`e${e.id_evaluacion}`, [
+												{ texto: 'Editar', icono: 'fa-pen', fn: () => (mEval = { open: true, ev: e, idSub: null }) },
+												{ texto: 'Eliminar', icono: 'fa-trash-can', fn: () => borrarDetalle('rrhh_subcontratista_evaluacion', e.id_evaluacion, 'la evaluación'), peligro: true }
+											])}
+										</td>
+									</tr>
+								{:else}
+									<tr><td colspan="10" class="py-10 text-center text-slate-400">No hay evaluaciones{hayFiltros ? ' con los filtros elegidos' : ''}.</td></tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+					{@render paginacion(pg, 'evaluaciones')}
+				</div>
+			{:else if tab === 'incidencias'}
+				{@const pg = paginar(incFiltradas)}
+				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+					<div class="flex items-center justify-between gap-2 mb-3">
+						<h3 class="text-sm font-bold text-slate-800">Incidencias y Penalidades</h3>
+						<button type="button" onclick={() => (mInc = { open: true, inc: null })} class="h-8 px-3 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"><i class="fas fa-plus mr-1"></i>Registrar incidencia</button>
+					</div>
+					<div class="overflow-x-auto">
+						<table class="w-full text-xs">
+							<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th>Fecha</th><th>Subcontratista</th><th>Contrato</th><th>Tipo</th><th>Gravedad</th><th>Descripción</th><th class="text-right">Penalidad</th><th>Estado</th><th class="text-center">Acciones</th></tr></thead>
+							<tbody>
+								{#each pg.filas as i (i.id_incidencia)}
+									{@const c = contratoPorId.get(i.id_subcontrato)!}
+									{@const g = GRAVEDADES.find((x) => x.value === i.gravedad)!}
+									<tr class="border-t border-slate-100 hover:bg-slate-50/60 [&_td]:px-2 [&_td]:py-2">
+										<td class="whitespace-nowrap">{fmtFecha(i.fecha)}</td>
+										<td class="font-semibold text-slate-700 min-w-[9rem]">{nombreSub(subPorId.get(c.id_subcontratista))}</td>
+										<td class="text-slate-600 whitespace-nowrap">{c.numero || `#${c.id_subcontrato}`}</td>
+										<td class="text-slate-600 whitespace-nowrap">{etiquetaDe(TIPOS_INCIDENCIA, i.tipo)}</td>
+										<td>{@render badge(g.label, g.clase)}</td>
+										<td class="text-slate-600 min-w-[14rem]"><div class="line-clamp-2" title={i.descripcion}>{i.descripcion}</div></td>
+										<td class="text-right tabular-nums whitespace-nowrap">{i.monto_penalidad ? fmt(i.monto_penalidad) : '—'}</td>
+										<td>{@render badge(i.estado === 'abierta' ? 'Abierta' : 'Cerrada', i.estado === 'abierta' ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200')}</td>
+										<td class="text-center">
+											{@render menu(`i${i.id_incidencia}`, [
+												...(i.estado === 'abierta' ? [{ texto: 'Cerrar', icono: 'fa-circle-check', fn: () => cerrarIncidencia(i) }] : []),
+												{ texto: 'Editar', icono: 'fa-pen', fn: () => (mInc = { open: true, inc: i }) },
+												{ texto: 'Eliminar', icono: 'fa-trash-can', fn: () => borrarDetalle('rrhh_subcontrato_incidencia', i.id_incidencia, 'la incidencia'), peligro: true }
+											])}
+										</td>
+									</tr>
+								{:else}
+									<tr><td colspan="9" class="py-10 text-center text-slate-400">No hay incidencias{hayFiltros ? ' con los filtros elegidos' : ''}.</td></tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+					{@render paginacion(pg, 'incidencias')}
+				</div>
+			{:else if tab === 'documentos'}
+				{@const pg = paginar(docsFiltrados)}
+				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+					<div class="flex items-center justify-between gap-2 mb-3">
+						<h3 class="text-sm font-bold text-slate-800">Documentos</h3>
+						<button type="button" onclick={() => (mDoc = { open: true, doc: null, idSub: null })} class="h-8 px-3 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"><i class="fas fa-plus mr-1"></i>Subir documento</button>
+					</div>
+					<div class="overflow-x-auto">
+						<table class="w-full text-xs">
+							<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th>Subcontratista</th><th>Tipo</th><th>Documento</th><th>Contrato</th><th>Emisión</th><th>Vencimiento</th><th>Archivo</th><th class="text-center">Acciones</th></tr></thead>
+							<tbody>
+								{#each pg.filas as d (d.id_documento)}
+									{@const c = d.id_subcontrato ? contratoPorId.get(d.id_subcontrato) : null}
+									<tr class="border-t border-slate-100 hover:bg-slate-50/60 [&_td]:px-2 [&_td]:py-2">
+										<td class="font-semibold text-slate-700 min-w-[9rem]">{nombreSub(subPorId.get(d.id_subcontratista))}</td>
+										<td class="text-slate-600 whitespace-nowrap">{etiquetaDe(TIPOS_DOCUMENTO, d.tipo)}</td>
+										<td class="text-slate-700">{d.nombre}</td>
+										<td class="text-slate-600 whitespace-nowrap">{c ? c.numero || `#${c.id_subcontrato}` : 'General'}</td>
+										<td class="whitespace-nowrap">{fmtFecha(d.fecha_emision)}</td>
+										<td class={`whitespace-nowrap ${claseVence(d.fecha_vencimiento)}`}>{fmtFecha(d.fecha_vencimiento)}{#if d.fecha_vencimiento && diasEntre(hoy, d.fecha_vencimiento) <= 30}<div class="text-[10px]">{textoVence(d.fecha_vencimiento)}</div>{/if}</td>
+										<td>{#if d.archivo_url}<a href={d.archivo_url} target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:underline"><i class="fas fa-paperclip mr-1"></i>Ver</a>{:else}<span class="text-slate-300">—</span>{/if}</td>
+										<td class="text-center">
+											{@render menu(`d${d.id_documento}`, [
+												{ texto: 'Editar', icono: 'fa-pen', fn: () => (mDoc = { open: true, doc: d, idSub: null }) },
+												{ texto: 'Eliminar', icono: 'fa-trash-can', fn: () => borrarDetalle('rrhh_subcontratista_documento', d.id_documento, `el documento "${d.nombre}"`), peligro: true }
+											])}
+										</td>
+									</tr>
+								{:else}
+									<tr><td colspan="8" class="py-10 text-center text-slate-400">No hay documentos{hayFiltros ? ' con los filtros elegidos' : ''}.</td></tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+					{@render paginacion(pg, 'documentos')}
+				</div>
+			{/if}
+
+			<!-- Acciones rápidas -->
+			<div class="bg-white border border-slate-100 rounded-2xl shadow-sm px-4 py-3">
+				<div class="text-sm font-bold text-slate-800 mb-2">Acciones Rápidas</div>
+				<div class="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2">
+					{#each ACCIONES as a}
+						<button type="button" onclick={a.fn} disabled={a.texto === 'Generar Reporte' && exportando} class="flex items-center gap-2 rounded-xl border border-slate-100 px-3 py-2 text-xs text-slate-600 text-left hover:bg-blue-50 hover:text-blue-700 hover:border-blue-100 transition-colors disabled:opacity-60">
+							<i class={`fas ${a.texto === 'Generar Reporte' && exportando ? 'fa-spinner fa-spin' : a.icono} text-blue-600`}></i><span class="leading-tight">{a.texto}</span>
+						</button>
+					{/each}
+				</div>
+			</div>
+		</div>
+	{/if}
+</div>
+
+<SubcontratistaModal open={mSub.open} sub={mSub.sub} {proveedores} {ocupados} usuario={usuario()} onClose={() => (mSub = { open: false, sub: null })} onSaved={() => guardado(() => (mSub = { open: false, sub: null }))} />
+<ValorizacionModal open={mVal.open} valorizacion={mVal.val} idContrato={mVal.idContrato} contratos={contratosOperativos} valorizaciones={datos.valorizaciones} {etiquetaContrato} {rucDeContrato} {hoy} usuario={usuario()} onClose={() => (mVal = { open: false, val: null, idContrato: null })} onSaved={() => guardado(() => (mVal = { open: false, val: null, idContrato: null }))} />
+<PagoModal open={mPago.open} valorizacion={mPago.val} pendientes={porPagar} etiqueta={etiquetaValorizacion} {hoy} onClose={() => (mPago = { open: false, val: null })} onSaved={() => guardado(() => (mPago = { open: false, val: null }))} />
+<EvaluacionSubModal open={mEval.open} evaluacion={mEval.ev} idSubcontratista={mEval.idSub} subcontratistas={subsActivos} contratos={contratosActivos} {etiquetaContrato} {hoy} usuario={usuario()} onClose={() => (mEval = { open: false, ev: null, idSub: null })} onSaved={() => guardado(() => (mEval = { open: false, ev: null, idSub: null }))} />
+<IncidenciaModal open={mInc.open} incidencia={mInc.inc} contratos={contratosOperativos} {etiquetaContrato} {hoy} usuario={usuario()} onClose={() => (mInc = { open: false, inc: null })} onSaved={() => guardado(() => (mInc = { open: false, inc: null }))} />
+<DocumentoModal open={mDoc.open} documento={mDoc.doc} idSubcontratista={mDoc.idSub} subcontratistas={subsActivos} contratos={contratosActivos} {etiquetaContrato} usuario={usuario()} onClose={() => (mDoc = { open: false, doc: null, idSub: null })} onSaved={() => guardado(() => (mDoc = { open: false, doc: null, idSub: null }))} />
+
+<ConfirmModal open={!!confirmar} title={confirmar?.titulo} message={confirmar?.mensaje} confirmLabel={confirmar?.texto} danger={confirmar?.peligro ?? true} onConfirm={ejecutar} onClose={() => (confirmar = null)} />
+<AdminConfirmModal open={!!confirmarAdmin} title={confirmarAdmin?.titulo ?? ''} message={confirmarAdmin?.mensaje ?? ''} confirmLabel="Eliminar permanentemente" onConfirm={ejecutarAdmin} onClose={() => (confirmarAdmin = null)} />
+
+<style>
+	/* Filtros: CSS propio para que la grilla se aplique siempre (ver Personal → Resumen).
+	   Celular: 2 columnas · tableta: 4 · desde 1024 px: todo en una fila. */
+	.filtros-sub {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 0.75rem 0.625rem;
+		align-items: end;
+	}
+	.filtros-sub > .f-ancho {
+		grid-column: span 2;
+	}
+	@media (min-width: 768px) {
+		.filtros-sub {
+			grid-template-columns: repeat(4, minmax(0, 1fr));
+		}
+	}
+	@media (min-width: 1024px) {
+		.filtros-sub {
+			grid-template-columns: repeat(5, minmax(0, 1fr)) minmax(14rem, 1.6fr) auto;
+		}
+		.filtros-sub > .f-ancho {
+			grid-column: auto;
+		}
+	}
+</style>

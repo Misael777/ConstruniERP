@@ -346,7 +346,7 @@
 </script>
 
 <svelte:head>
-	<title>Asistencia | Personal y Asistencia - Construni ERP</title>
+	<title>Asistencia | Recursos Humanos - Construni ERP</title>
 </svelte:head>
 
 {#snippet estado(d: DiaAsistencia)}

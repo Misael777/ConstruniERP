@@ -1,0 +1,887 @@
+/**
+ * Recursos Humanos → Subcontratistas (diseño de la clienta, 18/12/2026). Migración 20261218100000.
+ *  - Un subcontratista ES un proveedor (razón social, RUC, contacto y banco están en `proveedor`); su ficha RR. HH.
+ *    (rrhh_subcontratista) guarda especialidad y representante.
+ *  - Contratos (rrhh_subcontrato) con una obra / proyecto; "vencido" = activo con fecha_fin pasada.
+ *  - Valorizaciones, evaluaciones en obra, incidencias / penalidades y documentos.
+ *  - Sus trabajadores son las fichas de Personal con vínculo subcontratista y el mismo RUC de empleador.
+ * Dar de baja / restaurar / eliminar permanente (subcontratista y contrato): skill dar-de-baja-pattern.
+ */
+import type { SupabaseClient } from '@supabase/supabase-js';
+
+// ─────────────────────────── Tipos ───────────────────────────
+
+export interface ProveedorBase {
+	id_proveedor: number;
+	razon_social: string;
+	ruc: string | null;
+	contacto: string | null;
+	telefono: string | null;
+	email: string | null;
+	banco: string | null;
+	cci: string | null;
+	cuenta_banco: string | null;
+	logo_url?: string | null;
+}
+
+export interface Subcontratista {
+	id_subcontratista: number;
+	id_proveedor: number;
+	especialidad: string;
+	representante: string | null;
+	representante_dni: string | null;
+	direccion: string | null;
+	observacion: string | null;
+	/** Experiencia en obras similares (migración 20261218110000; undefined sin ella). */
+	experiencia?: string | null;
+	estado: 'activo' | 'baja';
+	created_at: string;
+	proveedor: ProveedorBase | null;
+}
+
+export type TipoContrato = 'casco_gris' | 'acabados' | 'instalaciones' | 'estructuras' | 'servicio' | 'consultoria' | 'otro';
+export type ModalidadPago = 'partidas' | 'planilla' | 'mixto';
+export type EstadoSubcontrato = 'borrador' | 'activo' | 'finalizado' | 'resuelto' | 'baja';
+
+export interface CentroSub {
+	id_centro_costo: number;
+	codigo: string;
+	nombre: string;
+}
+
+export interface Subcontrato {
+	id_subcontrato: number;
+	id_subcontratista: number;
+	id_centro_costo: number | null;
+	numero: string | null;
+	tipo_contrato: TipoContrato;
+	modalidad_pago: ModalidadPago;
+	fecha_inicio: string;
+	fecha_fin: string;
+	moneda: 'PEN' | 'USD';
+	monto: number;
+	incluye_igv: boolean;
+	adelanto_pct: number;
+	retencion_pct: number;
+	penalidad_diaria: number;
+	supervisor: string | null;
+	alcance: string | null;
+	observacion: string | null;
+	archivo_url: string | null;
+	estado: EstadoSubcontrato;
+	created_at: string;
+	centro: CentroSub | null;
+	// ── Formulario completo "Nuevo Subcontrato" (migración 20261218110000) ──
+	fecha_contrato: string | null;
+	igv_pct: number;
+	forma_pago: string | null;
+	garantia_pct: number;
+	/** Valor sin IGV (de las partidas / planilla, o ingresado a mano si no se detalla). */
+	valor_referencial: number;
+	partidas: PartidaSub[];
+	planilla: PlanillaSub[];
+	duracion_meses: number | null;
+	// ── Paso 2 "Tipo y Condiciones" (migración 20261218120000) ──
+	clase_contrato: ClaseContrato;
+	/** Plazo pactado, contado desde la fecha de inicio (la fecha de fin se calcula con calcularFechaFin). */
+	plazo_ejecucion: number | null;
+	plazo_unidad: UnidadPlazo;
+	jornada: Jornada;
+	horario_inicio: string | null;
+	horario_fin: string | null;
+	lugar_ejecucion: string | null;
+	periodicidad_pago: string | null;
+	/** Cómo se lee penalidad_diaria: monto por día o % diario del valor total. */
+	penalidad_unidad: 'monto_diario' | 'pct_diario';
+	otras_penalidades: string | null;
+	clausulas_especiales: string | null;
+	// ── Paso 3 "Alcance del Trabajo" (migración 20261218130000); la descripción general va en alcance ──
+	objetivo: string | null;
+	actividades: ActividadSub[];
+	entregables: EntregableSub[];
+	exclusiones: { descripcion: string }[];
+	/** Responsabilidades marcadas (texto). */
+	responsabilidades: string[];
+	/** Normas, códigos y estándares marcados (texto). */
+	normas: string[];
+	observacion_alcance: string | null;
+}
+export interface ActividadSub {
+	descripcion: string;
+	/** Partida relacionada (código y nombre, del paso 4 o del catálogo). */
+	partida: string;
+	unidad: string;
+	cantidad: number;
+	observacion: string;
+}
+export interface EntregableSub {
+	nombre: string;
+	descripcion: string;
+	fecha: string;
+}
+export type ClaseContrato = 'ejecucion' | 'servicios' | 'suministro_instalacion';
+export type UnidadPlazo = 'dias_calendario' | 'dias_habiles' | 'meses';
+export type Jornada = 'diurno' | 'nocturno' | 'mixta';
+
+export interface PartidaSub {
+	codigo: string;
+	descripcion: string;
+	unidad: string;
+	metrado: number;
+	precio_unitario: number;
+}
+export interface PlanillaSub {
+	cargo: string;
+	cantidad: number;
+	categoria: string;
+	/** Sueldo mensual por persona. */
+	sueldo: number;
+	/** Beneficios mensuales por persona (gratificación, CTS, EsSalud… prorrateados). */
+	beneficios: number;
+}
+
+export type EstadoValorizacion = 'pendiente' | 'aprobada' | 'pagada' | 'observada';
+export interface Valorizacion {
+	id_valorizacion: number;
+	id_subcontrato: number;
+	numero: number;
+	fecha: string;
+	periodo_inicio: string | null;
+	periodo_fin: string | null;
+	avance_pct: number | null;
+	monto_bruto: number;
+	amortizacion: number;
+	retencion: number;
+	penalidad: number;
+	monto_neto: number;
+	estado: EstadoValorizacion;
+	fecha_pago: string | null;
+	referencia_pago: string | null;
+	observacion: string | null;
+	archivo_url: string | null;
+	created_at: string;
+}
+
+export interface EvaluacionSub {
+	id_evaluacion: number;
+	id_subcontratista: number;
+	id_subcontrato: number | null;
+	fecha: string;
+	calidad: number;
+	plazo: number;
+	seguridad: number;
+	orden: number;
+	puntaje: number;
+	comentario: string | null;
+	evaluador: string | null;
+	created_at: string;
+}
+
+export type TipoIncidencia = 'incidencia' | 'penalidad' | 'accidente' | 'calidad' | 'retraso';
+export interface Incidencia {
+	id_incidencia: number;
+	id_subcontrato: number;
+	fecha: string;
+	tipo: TipoIncidencia;
+	gravedad: 'leve' | 'moderada' | 'grave';
+	descripcion: string;
+	monto_penalidad: number;
+	estado: 'abierta' | 'cerrada';
+	accion: string | null;
+	fecha_cierre: string | null;
+	created_at: string;
+}
+
+export type TipoDocumento = 'contrato' | 'sctr' | 'poliza' | 'carta_fianza' | 'ficha_ruc' | 'vigencia_poder' | 'cronograma' | 'presupuesto' | 'garantia' | 'otro';
+export interface DocumentoSub {
+	id_documento: number;
+	id_subcontratista: number;
+	id_subcontrato: number | null;
+	tipo: TipoDocumento;
+	nombre: string;
+	archivo_url: string | null;
+	fecha_emision: string | null;
+	fecha_vencimiento: string | null;
+	created_at: string;
+}
+
+// ─────────────────────────── Catálogos de presentación ───────────────────────────
+
+export const ESPECIALIDADES_SUB = [
+	'Albañilería',
+	'Acabados',
+	'Estructuras',
+	'Instalaciones eléctricas',
+	'Instalaciones sanitarias',
+	'Instalaciones mecánicas',
+	'Carpintería',
+	'Drywall',
+	'Pintura',
+	'Movimiento de tierras',
+	'Topografía',
+	'Seguridad y SSOMA',
+	'Servicios generales',
+	'Otros'
+];
+/** Colores por especialidad (gráfico "Subcontratistas por Especialidad"). */
+export const COLOR_BARRA = '#3b82f6';
+
+export const TIPOS_CONTRATO: { value: TipoContrato; label: string }[] = [
+	{ value: 'casco_gris', label: 'Casco gris' },
+	{ value: 'acabados', label: 'Acabados' },
+	{ value: 'instalaciones', label: 'Instalaciones' },
+	{ value: 'estructuras', label: 'Estructuras' },
+	{ value: 'servicio', label: 'Servicio' },
+	{ value: 'consultoria', label: 'Consultoría' },
+	{ value: 'otro', label: 'Otro' }
+];
+export const MODALIDADES: { value: ModalidadPago; label: string; corto: string; color: string; descripcion: string }[] = [
+	{ value: 'partidas', label: 'Por Partidas (Subcontrato)', corto: 'Por Partidas', color: '#3b82f6', descripcion: 'Se paga por el avance valorizado de las partidas.' },
+	{ value: 'planilla', label: 'Por Planilla', corto: 'Por Planilla', color: '#22c55e', descripcion: 'Se paga por el personal asignado (tareo).' },
+	{ value: 'mixto', label: 'Mixto', corto: 'Mixto', color: '#f59e0b', descripcion: 'Combina partidas y planilla.' }
+];
+export const ESTADOS_SUBCONTRATO: Record<EstadoSubcontrato | 'vencido', { texto: string; clase: string }> = {
+	borrador: { texto: 'Borrador', clase: 'bg-violet-50 text-violet-700 border-violet-200' },
+	activo: { texto: 'Activo', clase: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+	vencido: { texto: 'Vencido', clase: 'bg-rose-50 text-rose-700 border-rose-200' },
+	finalizado: { texto: 'Finalizado', clase: 'bg-slate-100 text-slate-600 border-slate-200' },
+	resuelto: { texto: 'Resuelto', clase: 'bg-amber-50 text-amber-700 border-amber-200' },
+	baja: { texto: 'Dado de baja', clase: 'bg-slate-100 text-slate-500 border-slate-200' }
+};
+export const ESTADOS_VALORIZACION: Record<EstadoValorizacion, { texto: string; clase: string }> = {
+	pendiente: { texto: 'Pendiente', clase: 'bg-amber-50 text-amber-700 border-amber-200' },
+	aprobada: { texto: 'Aprobada', clase: 'bg-blue-50 text-blue-700 border-blue-200' },
+	pagada: { texto: 'Pagada', clase: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+	observada: { texto: 'Observada', clase: 'bg-rose-50 text-rose-700 border-rose-200' }
+};
+export const TIPOS_INCIDENCIA: { value: TipoIncidencia; label: string }[] = [
+	{ value: 'incidencia', label: 'Incidencia' },
+	{ value: 'penalidad', label: 'Penalidad' },
+	{ value: 'accidente', label: 'Accidente' },
+	{ value: 'calidad', label: 'Observación de calidad' },
+	{ value: 'retraso', label: 'Retraso' }
+];
+export const GRAVEDADES = [
+	{ value: 'leve', label: 'Leve', clase: 'bg-slate-100 text-slate-600 border-slate-200' },
+	{ value: 'moderada', label: 'Moderada', clase: 'bg-amber-50 text-amber-700 border-amber-200' },
+	{ value: 'grave', label: 'Grave', clase: 'bg-rose-50 text-rose-700 border-rose-200' }
+] as const;
+export const TIPOS_DOCUMENTO: { value: TipoDocumento; label: string }[] = [
+	{ value: 'contrato', label: 'Contrato' },
+	{ value: 'sctr', label: 'SCTR' },
+	{ value: 'poliza', label: 'Póliza de seguro' },
+	{ value: 'carta_fianza', label: 'Carta fianza' },
+	{ value: 'ficha_ruc', label: 'Ficha RUC' },
+	{ value: 'vigencia_poder', label: 'Vigencia de poder' },
+	{ value: 'cronograma', label: 'Cronograma de trabajo' },
+	{ value: 'presupuesto', label: 'Presupuesto / Oferta' },
+	{ value: 'garantia', label: 'Garantía de fiel cumplimiento' },
+	{ value: 'otro', label: 'Otro' }
+];
+export const CRITERIOS_EVALUACION: { key: 'calidad' | 'plazo' | 'seguridad' | 'orden'; label: string; descripcion: string }[] = [
+	{ key: 'calidad', label: 'Calidad', descripcion: 'Acabado y cumplimiento de especificaciones.' },
+	{ key: 'plazo', label: 'Cumplimiento de plazos', descripcion: 'Avance según cronograma.' },
+	{ key: 'seguridad', label: 'Seguridad (SSOMA)', descripcion: 'Uso de EPP, charlas y cero incidentes.' },
+	{ key: 'orden', label: 'Orden y limpieza', descripcion: 'Frente de trabajo ordenado y limpio.' }
+];
+export const etiquetaDe = <T extends string>(lista: readonly { value: T; label: string }[], v: T | string | null | undefined) =>
+	lista.find((x) => x.value === v)?.label ?? (v || '—');
+
+// ─────────────────────────── Cálculos (puros) ───────────────────────────
+
+export const DIAS_POR_VENCER = 30;
+const r2 = (n: number) => Math.round(n * 100) / 100;
+export const diasEntre = (desde: string, hasta: string) => Math.round((Date.parse(`${hasta}T00:00:00Z`) - Date.parse(`${desde}T00:00:00Z`)) / 86_400_000);
+
+/** Estado a mostrar: un contrato activo cuya fecha de fin ya pasó está "vencido". */
+export const estadoVisible = (c: Pick<Subcontrato, 'estado' | 'fecha_fin'>, hoy: string): EstadoSubcontrato | 'vencido' =>
+	c.estado === 'activo' && c.fecha_fin < hoy ? 'vencido' : c.estado;
+export const contratoVigente = (c: Pick<Subcontrato, 'estado' | 'fecha_fin'>, hoy: string) => c.estado === 'activo' && c.fecha_fin >= hoy;
+export const contratoPorVencer = (c: Pick<Subcontrato, 'estado' | 'fecha_fin'>, hoy: string, dias = DIAS_POR_VENCER) =>
+	contratoVigente(c, hoy) && diasEntre(hoy, c.fecha_fin) <= dias;
+
+/** Montos de una valorización a partir del bruto y las condiciones del contrato (la penalidad se ingresa aparte). */
+export function calcularValorizacion(bruto: number, contrato: Pick<Subcontrato, 'adelanto_pct' | 'retencion_pct'>, penalidad = 0) {
+	const b = Math.max(0, Number(bruto) || 0);
+	const amortizacion = r2((b * (Number(contrato.adelanto_pct) || 0)) / 100);
+	const retencion = r2((b * (Number(contrato.retencion_pct) || 0)) / 100);
+	const pen = Math.max(0, Number(penalidad) || 0);
+	return { amortizacion, retencion, penalidad: r2(pen), neto: r2(Math.max(0, b - amortizacion - retencion - pen)) };
+}
+
+export const CLASES_CONTRATO: { value: ClaseContrato; label: string; descripcion: string }[] = [
+	{ value: 'ejecucion', label: 'Subcontrato de Ejecución', descripcion: 'El subcontratista ejecuta actividades específicas de la obra.' },
+	{ value: 'servicios', label: 'Subcontrato de Servicios', descripcion: 'El subcontratista brinda servicios especializados.' },
+	{ value: 'suministro_instalacion', label: 'Suministro con Instalación', descripcion: 'Incluye suministro de materiales y su instalación.' }
+];
+export const UNIDADES_PLAZO: { value: UnidadPlazo; label: string }[] = [
+	{ value: 'dias_calendario', label: 'Días calendario' },
+	{ value: 'dias_habiles', label: 'Días hábiles' },
+	{ value: 'meses', label: 'Meses' }
+];
+export const JORNADAS: { value: Jornada; label: string }[] = [
+	{ value: 'diurno', label: 'Diurno' },
+	{ value: 'nocturno', label: 'Nocturno' },
+	{ value: 'mixta', label: 'Mixta' }
+];
+export const PERIODICIDADES_PAGO = ['Según valorizaciones', 'Semanal', 'Quincenal', 'Mensual', 'Por hitos / entregables', 'Al término del trabajo'].map((v) => ({ value: v, label: v }));
+export const UNIDADES_PENALIDAD = [
+	{ value: 'pct_diario', label: '% diario' },
+	{ value: 'monto_diario', label: 'Monto por día' }
+];
+export function textoPlazo(n: number | null | undefined, u: UnidadPlazo): string {
+	if (!n) return '—';
+	const uno = n === 1;
+	return `${n} ${u === 'meses' ? (uno ? 'mes' : 'meses') : `${uno ? 'día' : 'días'} ${u === 'dias_habiles' ? (uno ? 'hábil' : 'hábiles') : 'calendario'}`}`;
+}
+
+/**
+ * Fecha de fin a partir del inicio y el plazo (el día de inicio cuenta como el primero).
+ * Días hábiles: de lunes a sábado (jornada de construcción civil); los domingos no cuentan.
+ */
+export function calcularFechaFin(inicio: string, plazo: number, unidad: UnidadPlazo): string | null {
+	if (!inicio || !(plazo > 0) || !Number.isInteger(plazo)) return null;
+	const f = new Date(`${inicio}T00:00:00Z`);
+	if (Number.isNaN(f.getTime())) return null;
+	if (unidad === 'meses') {
+		const dia = f.getUTCDate();
+		f.setUTCDate(1);
+		f.setUTCMonth(f.getUTCMonth() + plazo);
+		const ultimo = new Date(Date.UTC(f.getUTCFullYear(), f.getUTCMonth() + 1, 0)).getUTCDate();
+		f.setUTCDate(Math.min(dia, ultimo));
+		f.setUTCDate(f.getUTCDate() - 1);
+	} else if (unidad === 'dias_habiles') {
+		let quedan = plazo;
+		while (f.getUTCDay() === 0) f.setUTCDate(f.getUTCDate() + 1);
+		quedan--;
+		while (quedan > 0) {
+			f.setUTCDate(f.getUTCDate() + 1);
+			if (f.getUTCDay() !== 0) quedan--;
+		}
+	} else f.setUTCDate(f.getUTCDate() + plazo - 1);
+	return f.toISOString().slice(0, 10);
+}
+
+export const RESPONSABILIDADES_BASE = [
+	'Cumplir con el alcance y especificaciones técnicas del contrato.',
+	'Contar con su propio personal, herramientas, equipos y EPP.',
+	'Cumplir con las normas de seguridad, salud y medio ambiente del proyecto.',
+	'Presentar valorizaciones e informes según lo establecido.',
+	'Responder por la calidad de los trabajos ejecutados.'
+];
+export const NORMAS_BASE = [
+	'Reglamento Nacional de Edificaciones (RNE)',
+	'Normas Técnicas Peruanas (NTP)',
+	'Norma G.050 Seguridad durante la Construcción',
+	'Ley de Seguridad y Salud en el Trabajo (Ley 29783)',
+	'Estándares de Calidad de la Empresa',
+	'Otras normas indicadas por la supervisión'
+];
+export const actividadVacia = (): ActividadSub => ({ descripcion: '', partida: '', unidad: '', cantidad: 0, observacion: '' });
+export const entregableVacio = (): EntregableSub => ({ nombre: '', descripcion: '', fecha: '' });
+export const TOPE_TEXTO_ALCANCE = 2000;
+
+export const FORMAS_PAGO = ['Valorizaciones mensuales', 'Valorizaciones quincenales', 'Pago semanal (planilla)', 'Por hitos / entregables', 'Contra entrega'].map((v) => ({ value: v, label: v }));
+export const CATEGORIAS_PLANILLA = ['Capataz', 'Operario', 'Oficial', 'Peón', 'Técnico', 'Profesional'].map((v) => ({ value: v, label: v }));
+export const partidaVacia = (): PartidaSub => ({ codigo: '', descripcion: '', unidad: '', metrado: 0, precio_unitario: 0 });
+export const planillaVacia = (): PlanillaSub => ({ cargo: '', cantidad: 1, categoria: 'Operario', sueldo: 0, beneficios: 0 });
+
+export const parcialPartida = (p: PartidaSub) => r2((Number(p.metrado) || 0) * (Number(p.precio_unitario) || 0));
+export const costoMensualFila = (f: PlanillaSub) => r2((Number(f.cantidad) || 0) * ((Number(f.sueldo) || 0) + (Number(f.beneficios) || 0)));
+
+/**
+ * Totales del contrato. El valor referencial (sin IGV) sale de las partidas (por partidas), de la planilla × meses
+ * (por planilla) o de ambas (mixto); si no hay detalle se usa el que se ingresó a mano. Valor total = referencial + IGV.
+ */
+export function totalesSubcontrato(c: Pick<Subcontrato, 'modalidad_pago' | 'partidas' | 'planilla' | 'duracion_meses' | 'igv_pct' | 'adelanto_pct' | 'retencion_pct' | 'garantia_pct' | 'valor_referencial'>) {
+	const usaPartidas = c.modalidad_pago !== 'planilla';
+	const usaPlanilla = c.modalidad_pago !== 'partidas';
+	const subtotalPartidas = usaPartidas ? r2(c.partidas.reduce((t, p) => t + parcialPartida(p), 0)) : 0;
+	const costoMensual = usaPlanilla ? r2(c.planilla.reduce((t, f) => t + costoMensualFila(f), 0)) : 0;
+	const costoPlanilla = r2(costoMensual * (Number(c.duracion_meses) || 0));
+	const conDetalle = (usaPartidas && c.partidas.length > 0) || (usaPlanilla && c.planilla.length > 0);
+	const referencial = conDetalle ? r2(subtotalPartidas + costoPlanilla) : r2(Number(c.valor_referencial) || 0);
+	const igv = r2((referencial * (Number(c.igv_pct) || 0)) / 100);
+	const total = r2(referencial + igv);
+	const pct = (x: number) => r2((total * (Number(x) || 0)) / 100);
+	return {
+		subtotalPartidas,
+		igvPartidas: r2((subtotalPartidas * (Number(c.igv_pct) || 0)) / 100),
+		totalPartidas: r2(subtotalPartidas * (1 + (Number(c.igv_pct) || 0) / 100)),
+		costoMensual,
+		costoPlanilla,
+		conDetalle,
+		referencial,
+		igv,
+		total,
+		adelanto: pct(c.adelanto_pct),
+		retencion: pct(c.retencion_pct),
+		garantia: pct(c.garantia_pct)
+	};
+}
+
+/** Nota de la evaluación en obra: promedio simple de los 4 criterios (0–100, un decimal). */
+export const puntajeEvaluacion = (e: Pick<EvaluacionSub, 'calidad' | 'plazo' | 'seguridad' | 'orden'>) =>
+	Math.round(((Number(e.calidad) + Number(e.plazo) + Number(e.seguridad) + Number(e.orden)) / 4) * 10) / 10;
+
+/** Siguiente número de valorización del contrato. */
+export const siguienteNumeroValorizacion = (vals: Pick<Valorizacion, 'id_subcontrato' | 'numero'>[], idSubcontrato: number) =>
+	vals.filter((v) => v.id_subcontrato === idSubcontrato).reduce((m, v) => Math.max(m, v.numero), 0) + 1;
+
+/** Pagos por mes (últimos `n` meses hasta el de `hoy`), con las valorizaciones pagadas. */
+export function pagosPorMes(vals: Pick<Valorizacion, 'estado' | 'fecha_pago' | 'monto_neto'>[], hoy: string, n = 6): { mes: string; monto: number }[] {
+	const [a, m] = hoy.split('-').map(Number);
+	const meses = Array.from({ length: n }, (_, i) => {
+		const d = new Date(Date.UTC(a, m - 1 - (n - 1 - i), 1));
+		return d.toISOString().slice(0, 7);
+	});
+	return meses.map((mes) => ({
+		mes,
+		monto: r2(vals.filter((v) => v.estado === 'pagada' && v.fecha_pago?.startsWith(mes)).reduce((t, v) => t + Number(v.monto_neto), 0))
+	}));
+}
+
+export const nombreSub = (s: Pick<Subcontratista, 'proveedor'> | null | undefined) => s?.proveedor?.razon_social?.trim() || 'Sin nombre';
+export const nombreCentroSub = (c: CentroSub | null | undefined) => (c ? c.nombre : 'Sin obra');
+
+// ─────────────────────────── Lectura ───────────────────────────
+
+/** Indica si la base aún no tiene la migración (tabla inexistente). */
+export const faltaMigracion = (e: unknown) => {
+	const c = (e as { code?: string })?.code;
+	return c === '42P01' || c === 'PGRST205';
+};
+
+const SELECT_SUB = '*, proveedor:id_proveedor(id_proveedor, razon_social, ruc, contacto, telefono, email, banco, cci, cuenta_banco, logo_url)';
+const SELECT_CONTRATO = '*, centro:id_centro_costo(id_centro_costo, codigo, nombre, proyecto(nombre_proyecto))';
+
+async function todas<T>(consulta: (desde: number) => PromiseLike<{ data: unknown[] | null; error: unknown }>): Promise<T[]> {
+	const lista: T[] = [];
+	for (let desde = 0; ; desde += 1000) {
+		const { data, error } = await consulta(desde);
+		if (error) throw error;
+		lista.push(...((data ?? []) as T[]));
+		if ((data ?? []).length < 1000) break;
+	}
+	return lista;
+}
+
+const aCentro = (c: any): CentroSub | null => {
+	if (!c) return null;
+	const pr = Array.isArray(c.proyecto) ? c.proyecto[0] : c.proyecto;
+	return { id_centro_costo: c.id_centro_costo, codigo: c.codigo ?? '', nombre: pr?.nombre_proyecto?.trim() || c.nombre };
+};
+
+export interface DatosSubcontratistas {
+	subcontratistas: Subcontratista[];
+	contratos: Subcontrato[];
+	valorizaciones: Valorizacion[];
+	evaluaciones: EvaluacionSub[];
+	incidencias: Incidencia[];
+	documentos: DocumentoSub[];
+}
+
+/** Todo el módulo de una vez (incluidos los dados de baja: la página los separa para la vista "Ver eliminados"). */
+export async function getDatosSubcontratistas(client: SupabaseClient): Promise<DatosSubcontratistas> {
+	const [subcontratistas, contratos, valorizaciones, evaluaciones, incidencias, documentos] = await Promise.all([
+		todas<Subcontratista>((d) => client.from('rrhh_subcontratista').select(SELECT_SUB).order('id_subcontratista').range(d, d + 999)),
+		todas<any>((d) => client.from('rrhh_subcontrato').select(SELECT_CONTRATO).order('fecha_inicio', { ascending: false }).range(d, d + 999)),
+		todas<Valorizacion>((d) => client.from('rrhh_valorizacion').select('*').order('fecha', { ascending: false }).range(d, d + 999)),
+		todas<EvaluacionSub>((d) => client.from('rrhh_subcontratista_evaluacion').select('*').order('fecha', { ascending: false }).range(d, d + 999)),
+		todas<Incidencia>((d) => client.from('rrhh_subcontrato_incidencia').select('*').order('fecha', { ascending: false }).range(d, d + 999)),
+		todas<DocumentoSub>((d) => client.from('rrhh_subcontratista_documento').select('*').order('created_at', { ascending: false }).range(d, d + 999))
+	]);
+	const num = (x: unknown) => Number(x ?? 0);
+	return {
+		subcontratistas,
+		contratos: contratos.map((c) => ({
+			...c,
+			monto: num(c.monto),
+			adelanto_pct: num(c.adelanto_pct),
+			retencion_pct: num(c.retencion_pct),
+			penalidad_diaria: num(c.penalidad_diaria),
+			igv_pct: c.igv_pct == null ? 18 : num(c.igv_pct),
+			garantia_pct: num(c.garantia_pct),
+			valor_referencial: num(c.valor_referencial),
+			duracion_meses: c.duracion_meses == null ? null : num(c.duracion_meses),
+			partidas: Array.isArray(c.partidas) ? c.partidas : [],
+			planilla: Array.isArray(c.planilla) ? c.planilla : [],
+			fecha_contrato: c.fecha_contrato ?? null,
+			forma_pago: c.forma_pago ?? null,
+			centro: aCentro(c.centro)
+		})),
+		valorizaciones: valorizaciones.map((v) => ({
+			...v,
+			monto_bruto: num(v.monto_bruto),
+			amortizacion: num(v.amortizacion),
+			retencion: num(v.retencion),
+			penalidad: num(v.penalidad),
+			monto_neto: num(v.monto_neto),
+			avance_pct: v.avance_pct == null ? null : num(v.avance_pct)
+		})),
+		evaluaciones: evaluaciones.map((e) => ({ ...e, puntaje: num(e.puntaje) })),
+		incidencias: incidencias.map((i) => ({ ...i, monto_penalidad: num(i.monto_penalidad) })),
+		documentos
+	};
+}
+
+/** Proveedores para elegir al registrar un subcontratista (activos). */
+export async function getProveedoresParaSub(client: SupabaseClient): Promise<ProveedorBase[]> {
+	const { data, error } = await client
+		.from('proveedor')
+		.select('id_proveedor, razon_social, ruc, contacto, telefono, email, banco, cci, cuenta_banco')
+		.neq('estado', 'baja')
+		.order('razon_social');
+	if (error) throw error;
+	return (data ?? []) as ProveedorBase[];
+}
+
+/** Obras y proyectos (centros de costo activos de proyecto / obra / consultoría). */
+export async function getObrasSub(client: SupabaseClient): Promise<CentroSub[]> {
+	const { data, error } = await client
+		.from('centro_costo')
+		.select('id_centro_costo, codigo, nombre, proyecto(nombre_proyecto)')
+		.in('tipo', ['proyecto', 'obra', 'consultoria'])
+		.eq('estado', 'activo')
+		.order('codigo');
+	if (error) throw error;
+	return (data ?? []).map(aCentro).filter((c): c is CentroSub => !!c);
+}
+
+/** Trabajadores activos de Personal por RUC del empleador (vínculo subcontratista). */
+export async function getTrabajadoresPorRuc(client: SupabaseClient, hoy: string): Promise<Map<string, number>> {
+	const { data, error } = await client.from('personal').select('empleador_ruc, fecha_cese, vinculo').neq('estado', 'baja').not('empleador_ruc', 'is', null);
+	if (error) return new Map();
+	const m = new Map<string, number>();
+	for (const p of data ?? []) {
+		const ruc = (p.empleador_ruc ?? '').trim();
+		if (!ruc || (p.fecha_cese && p.fecha_cese < hoy)) continue;
+		m.set(ruc, (m.get(ruc) ?? 0) + 1);
+	}
+	return m;
+}
+
+// ─────────────────────────── Escritura ───────────────────────────
+
+const RUC_VALIDO = /^\d{11}$/;
+
+export interface DatosProveedorNuevo {
+	razon_social: string;
+	ruc: string;
+	contacto: string;
+	telefono: string;
+	email: string;
+	banco: string;
+	cci: string;
+	cuenta_banco: string;
+}
+export interface DatosFichaSub {
+	especialidad: string;
+	representante: string;
+	representante_dni: string;
+	direccion: string;
+	observacion: string;
+}
+
+const vacioANull = (s: string | null | undefined) => (s ?? '').trim() || null;
+
+/**
+ * Crea o actualiza un subcontratista. Con `idProveedor` usa un proveedor existente (y actualiza sus datos de
+ * contacto); sin él crea el proveedor. El RUC no se puede repetir entre proveedores.
+ */
+export async function guardarSubcontratista(
+	client: SupabaseClient,
+	args: { id?: number; idProveedor?: number | null; proveedor: DatosProveedorNuevo; ficha: DatosFichaSub; usuario: string | null }
+): Promise<number> {
+	const p = args.proveedor;
+	const ruc = p.ruc.trim();
+	if (!p.razon_social.trim()) throw new Error('Ingresa la razón social.');
+	if (ruc && !RUC_VALIDO.test(ruc)) throw new Error('El RUC debe tener 11 dígitos.');
+	if (!args.ficha.especialidad.trim()) throw new Error('Elige la especialidad.');
+	if (ruc) {
+		let q = client.from('proveedor').select('id_proveedor, razon_social').eq('ruc', ruc).neq('estado', 'baja');
+		if (args.idProveedor) q = q.neq('id_proveedor', args.idProveedor);
+		const { data: otro } = await q.limit(1);
+		if (otro?.length) throw new Error(`El RUC ${ruc} ya es del proveedor "${otro[0].razon_social}". Elígelo de la lista en vez de crearlo.`);
+	}
+	const datosProveedor = {
+		razon_social: p.razon_social.trim(),
+		ruc: vacioANull(ruc),
+		contacto: vacioANull(p.contacto),
+		telefono: vacioANull(p.telefono),
+		email: vacioANull(p.email),
+		banco: vacioANull(p.banco),
+		cci: vacioANull(p.cci),
+		cuenta_banco: vacioANull(p.cuenta_banco)
+	};
+	let idProveedor = args.idProveedor ?? null;
+	if (idProveedor) {
+		const { error } = await client.from('proveedor').update({ ...datosProveedor, updated_at: new Date().toISOString() }).eq('id_proveedor', idProveedor);
+		if (error) throw error;
+	} else {
+		const { data, error } = await client.from('proveedor').insert({ ...datosProveedor, usuario_registro: args.usuario }).select('id_proveedor').single();
+		if (error) throw error;
+		idProveedor = data.id_proveedor as number;
+	}
+	const ficha = {
+		id_proveedor: idProveedor,
+		especialidad: args.ficha.especialidad.trim(),
+		representante: vacioANull(args.ficha.representante),
+		representante_dni: vacioANull(args.ficha.representante_dni),
+		direccion: vacioANull(args.ficha.direccion),
+		observacion: vacioANull(args.ficha.observacion)
+	};
+	if (args.id) {
+		const { error } = await client.from('rrhh_subcontratista').update(ficha).eq('id_subcontratista', args.id);
+		if (error) throw error;
+		return args.id;
+	}
+	const { data, error } = await client.from('rrhh_subcontratista').insert({ ...ficha, usuario: args.usuario }).select('id_subcontratista').single();
+	if (error) {
+		if (error.code === '23505') throw new Error('Ese proveedor ya está registrado como subcontratista.');
+		throw error;
+	}
+	return data.id_subcontratista as number;
+}
+
+export async function cambiarEstadoSubcontratista(client: SupabaseClient, id: number, estado: 'activo' | 'baja'): Promise<void> {
+	const { error } = await client.from('rrhh_subcontratista').update({ estado }).eq('id_subcontratista', id);
+	if (error) throw error;
+}
+/** Borrado real de la ficha RR. HH. (y en cascada sus contratos, valorizaciones, etc.). El proveedor se conserva. */
+export async function eliminarSubcontratistaPermanente(client: SupabaseClient, id: number): Promise<void> {
+	const { error } = await client.from('rrhh_subcontratista').delete().eq('id_subcontratista', id);
+	if (error) throw error;
+}
+
+export type DatosContrato = Omit<Subcontrato, 'id_subcontrato' | 'created_at' | 'centro' | 'estado'> & { estado?: EstadoSubcontrato };
+
+export function validarContrato(c: DatosContrato): string | null {
+	if (!c.id_subcontratista) return 'Elige el subcontratista.';
+	if (!c.fecha_inicio || !c.fecha_fin) return 'Ingresa las fechas de inicio y fin.';
+	if (c.fecha_fin < c.fecha_inicio) return 'La fecha de fin no puede ser anterior a la de inicio.';
+	if (!(Number(c.monto) >= 0)) return 'El monto no es válido.';
+	if (c.duracion_meses != null && !(Number(c.duracion_meses) > 0)) return 'La duración en meses debe ser mayor que 0.';
+	if (c.plazo_ejecucion != null && !(Number.isInteger(Number(c.plazo_ejecucion)) && Number(c.plazo_ejecucion) > 0)) return 'El plazo de ejecución debe ser un número entero mayor que 0.';
+	for (const [v, n] of [[c.objetivo, 'objetivo'], [c.observacion_alcance, 'las observaciones del alcance']] as const)
+		if ((v ?? '').length > TOPE_TEXTO_ALCANCE) return `El texto de ${n} supera los ${TOPE_TEXTO_ALCANCE} caracteres.`;
+	if (!(Number(c.penalidad_diaria) >= 0) || (c.penalidad_unidad === 'pct_diario' && Number(c.penalidad_diaria) > 100)) return 'La penalidad no es válida.';
+	for (const [v, n] of [[c.adelanto_pct, 'adelanto'], [c.retencion_pct, 'retención']] as const)
+		if (!(Number(v) >= 0 && Number(v) <= 100)) return `El % de ${n} debe estar entre 0 y 100.`;
+	return null;
+}
+
+export async function guardarContrato(client: SupabaseClient, datos: DatosContrato, id: number | null, usuario: string | null): Promise<number> {
+	const error0 = validarContrato(datos);
+	if (error0) throw new Error(error0);
+	const fila = {
+		...datos,
+		numero: vacioANull(datos.numero),
+		supervisor: vacioANull(datos.supervisor),
+		alcance: vacioANull(datos.alcance),
+		observacion: vacioANull(datos.observacion),
+		lugar_ejecucion: vacioANull(datos.lugar_ejecucion),
+		periodicidad_pago: vacioANull(datos.periodicidad_pago),
+		otras_penalidades: vacioANull(datos.otras_penalidades),
+		clausulas_especiales: vacioANull(datos.clausulas_especiales),
+		objetivo: vacioANull(datos.objetivo),
+		observacion_alcance: vacioANull(datos.observacion_alcance),
+		horario_inicio: datos.horario_inicio || null,
+		horario_fin: datos.horario_fin || null
+	};
+	const { data, error } = id
+		? await client.from('rrhh_subcontrato').update(fila).eq('id_subcontrato', id).select('id_subcontrato').single()
+		: await client.from('rrhh_subcontrato').insert({ ...fila, usuario }).select('id_subcontrato').single();
+	if (error) {
+		if (error.code === '23505') throw new Error(`Ya existe un contrato con el número "${datos.numero}".`);
+		throw error;
+	}
+	return data.id_subcontrato as number;
+}
+export async function cambiarEstadoContrato(client: SupabaseClient, id: number, estado: EstadoSubcontrato): Promise<void> {
+	const { error } = await client.from('rrhh_subcontrato').update({ estado }).eq('id_subcontrato', id);
+	if (error) throw error;
+}
+export async function eliminarContratoPermanente(client: SupabaseClient, id: number): Promise<void> {
+	const { error } = await client.from('rrhh_subcontrato').delete().eq('id_subcontrato', id);
+	if (error) throw error;
+}
+
+export type DatosValorizacion = Omit<Valorizacion, 'id_valorizacion' | 'created_at'>;
+export async function guardarValorizacion(client: SupabaseClient, datos: DatosValorizacion, id: number | null, usuario: string | null): Promise<void> {
+	if (!datos.id_subcontrato) throw new Error('Elige el contrato.');
+	if (!(datos.monto_bruto > 0)) throw new Error('Ingresa el monto valorizado.');
+	if (datos.estado === 'pagada' && !datos.fecha_pago) throw new Error('Ingresa la fecha de pago.');
+	const fila = { ...datos, referencia_pago: vacioANull(datos.referencia_pago), observacion: vacioANull(datos.observacion) };
+	const { error } = id ? await client.from('rrhh_valorizacion').update(fila).eq('id_valorizacion', id) : await client.from('rrhh_valorizacion').insert({ ...fila, usuario });
+	if (error) {
+		if (error.code === '23505') throw new Error(`El contrato ya tiene la valorización N° ${datos.numero}.`);
+		throw error;
+	}
+}
+export async function registrarPago(client: SupabaseClient, id: number, fecha: string, referencia: string): Promise<void> {
+	if (!fecha) throw new Error('Ingresa la fecha de pago.');
+	const { error } = await client.from('rrhh_valorizacion').update({ estado: 'pagada', fecha_pago: fecha, referencia_pago: vacioANull(referencia) }).eq('id_valorizacion', id);
+	if (error) throw error;
+}
+
+export type DatosEvaluacionSub = Omit<EvaluacionSub, 'id_evaluacion' | 'created_at' | 'puntaje'>;
+export async function guardarEvaluacionSub(client: SupabaseClient, datos: DatosEvaluacionSub, id: number | null): Promise<void> {
+	if (!datos.id_subcontratista) throw new Error('Elige el subcontratista.');
+	for (const k of ['calidad', 'plazo', 'seguridad', 'orden'] as const) if (!(datos[k] >= 0 && datos[k] <= 100)) throw new Error('Cada criterio va de 0 a 100.');
+	const fila = { ...datos, comentario: vacioANull(datos.comentario), puntaje: puntajeEvaluacion(datos) };
+	const { error } = id ? await client.from('rrhh_subcontratista_evaluacion').update(fila).eq('id_evaluacion', id) : await client.from('rrhh_subcontratista_evaluacion').insert(fila);
+	if (error) throw error;
+}
+
+export type DatosIncidencia = Omit<Incidencia, 'id_incidencia' | 'created_at'>;
+export async function guardarIncidencia(client: SupabaseClient, datos: DatosIncidencia, id: number | null, usuario: string | null): Promise<void> {
+	if (!datos.id_subcontrato) throw new Error('Elige el contrato.');
+	if (!datos.descripcion.trim()) throw new Error('Describe la incidencia.');
+	const fila = { ...datos, accion: vacioANull(datos.accion), fecha_cierre: datos.estado === 'cerrada' ? datos.fecha_cierre : null };
+	const { error } = id ? await client.from('rrhh_subcontrato_incidencia').update(fila).eq('id_incidencia', id) : await client.from('rrhh_subcontrato_incidencia').insert({ ...fila, usuario });
+	if (error) throw error;
+}
+
+export type DatosDocumento = Omit<DocumentoSub, 'id_documento' | 'created_at'>;
+export async function guardarDocumento(client: SupabaseClient, datos: DatosDocumento, id: number | null, usuario: string | null): Promise<void> {
+	if (!datos.id_subcontratista) throw new Error('Elige el subcontratista.');
+	if (!datos.nombre.trim()) throw new Error('Ingresa el nombre del documento.');
+	const { error } = id ? await client.from('rrhh_subcontratista_documento').update(datos).eq('id_documento', id) : await client.from('rrhh_subcontratista_documento').insert({ ...datos, usuario });
+	if (error) throw error;
+}
+
+/** Borra una fila de las tablas de detalle (valorización, evaluación, incidencia, documento). */
+export async function eliminarDetalle(
+	client: SupabaseClient,
+	tabla: 'rrhh_valorizacion' | 'rrhh_subcontratista_evaluacion' | 'rrhh_subcontrato_incidencia' | 'rrhh_subcontratista_documento',
+	id: number
+): Promise<void> {
+	const pk = { rrhh_valorizacion: 'id_valorizacion', rrhh_subcontratista_evaluacion: 'id_evaluacion', rrhh_subcontrato_incidencia: 'id_incidencia', rrhh_subcontratista_documento: 'id_documento' }[tabla];
+	const { error } = await client.from(tabla).delete().eq(pk, id);
+	if (error) throw error;
+}
+
+// ─────────────────────────── Formulario "Nuevo Subcontrato" ───────────────────────────
+
+/** Validación completa para registrar el contrato (no aplica a un borrador). Devuelve la lista de faltantes. */
+export function faltantesContrato(c: DatosContrato, totalContrato: number): string[] {
+	const f: string[] = [];
+	if (!c.id_subcontratista) f.push('Subcontratista');
+	if (!c.id_centro_costo) f.push('Obra / Proyecto');
+	if (!c.fecha_inicio || !c.fecha_fin) f.push('Fechas de inicio y fin');
+	if (!(totalContrato > 0)) f.push('Valor del contrato (partidas, planilla o valor referencial)');
+	if (c.modalidad_pago !== 'partidas' && c.planilla.length && !(Number(c.duracion_meses) > 0)) f.push('Duración estimada (meses)');
+	if (c.partidas.some((p) => !p.descripcion.trim())) f.push('Descripción de todas las partidas');
+	if (c.planilla.some((p) => !p.cargo.trim())) f.push('Cargo de todo el personal');
+	if ((c.actividades ?? []).some((a) => !a.descripcion.trim())) f.push('Descripción de todas las actividades');
+	if ((c.entregables ?? []).some((e) => !e.nombre.trim())) f.push('Nombre de todos los entregables');
+	if ((c.exclusiones ?? []).some((e) => !e.descripcion.trim())) f.push('Descripción de todas las exclusiones');
+	return f;
+}
+
+export async function getContrato(client: SupabaseClient, id: number): Promise<Subcontrato> {
+	const { data, error } = await client.from('rrhh_subcontrato').select(SELECT_CONTRATO).eq('id_subcontrato', id).single();
+	if (error) throw error;
+	const c: any = data;
+	const num = (x: unknown) => Number(x ?? 0);
+	return {
+		...c,
+		monto: num(c.monto),
+		adelanto_pct: num(c.adelanto_pct),
+		retencion_pct: num(c.retencion_pct),
+		penalidad_diaria: num(c.penalidad_diaria),
+		igv_pct: c.igv_pct == null ? 18 : num(c.igv_pct),
+		garantia_pct: num(c.garantia_pct),
+		valor_referencial: num(c.valor_referencial),
+		duracion_meses: c.duracion_meses == null ? null : num(c.duracion_meses),
+		partidas: Array.isArray(c.partidas) ? c.partidas : [],
+		planilla: Array.isArray(c.planilla) ? c.planilla : [],
+		plazo_ejecucion: c.plazo_ejecucion == null ? null : num(c.plazo_ejecucion),
+		actividades: Array.isArray(c.actividades) ? c.actividades : [],
+		entregables: Array.isArray(c.entregables) ? c.entregables : [],
+		exclusiones: Array.isArray(c.exclusiones) ? c.exclusiones : [],
+		responsabilidades: Array.isArray(c.responsabilidades) ? c.responsabilidades : [],
+		normas: Array.isArray(c.normas) ? c.normas : [],
+		horario_inicio: c.horario_inicio ? String(c.horario_inicio).slice(0, 5) : null,
+		horario_fin: c.horario_fin ? String(c.horario_fin).slice(0, 5) : null,
+		centro: aCentro(c.centro)
+	};
+}
+
+/** Personal activo, para elegir el supervisor responsable (por parte de la empresa). */
+export async function getSupervisoresSub(client: SupabaseClient): Promise<{ value: string; label: string; detalle?: string }[]> {
+	const { data, error } = await client.from('personal').select('nombre, cargo').neq('estado', 'baja').order('nombre');
+	if (error) throw error;
+	const vistos = new Set<string>();
+	return (data ?? [])
+		.filter((p) => p.nombre?.trim() && !vistos.has(p.nombre.trim()) && vistos.add(p.nombre.trim()))
+		.map((p) => ({ value: p.nombre.trim(), label: p.nombre.trim(), detalle: p.cargo ?? undefined }));
+}
+
+export async function getSubcontratistasActivos(client: SupabaseClient): Promise<Subcontratista[]> {
+	const { data, error } = await client.from('rrhh_subcontratista').select(SELECT_SUB).neq('estado', 'baja').order('id_subcontratista');
+	if (error) throw error;
+	return (data ?? []) as Subcontratista[];
+}
+
+export async function getDocumentosContrato(client: SupabaseClient, idContrato: number): Promise<DocumentoSub[]> {
+	const { data, error } = await client.from('rrhh_subcontratista_documento').select('*').eq('id_subcontrato', idContrato);
+	if (error) throw error;
+	return (data ?? []) as DocumentoSub[];
+}
+
+/** Partidas del catálogo (Proyectos → Catálogo) para agregarlas a la estructura del contrato. */
+export async function getPartidasCatalogo(client: SupabaseClient): Promise<{ codigo: string; nombre: string; unidad: string; precio_referencia: number }[]> {
+	const { data, error } = await client.from('partida_catalogo').select('codigo, nombre, unidad, precio_referencia').eq('activo', true).order('codigo');
+	if (error) return [];
+	return (data ?? []).map((p: any) => ({ codigo: p.codigo ?? '', nombre: p.nombre ?? '', unidad: p.unidad ?? '', precio_referencia: Number(p.precio_referencia ?? 0) }));
+}
+
+/** Guarda la experiencia en obras similares (y, si se indica, la especialidad) en la ficha del subcontratista. */
+export async function guardarExperiencia(client: SupabaseClient, idSubcontratista: number, experiencia: string, especialidad?: string): Promise<void> {
+	const cambios: Record<string, string | null> = { experiencia: vacioANull(experiencia) };
+	if (especialidad?.trim()) cambios.especialidad = especialidad.trim();
+	const { error } = await client.from('rrhh_subcontratista').update(cambios).eq('id_subcontratista', idSubcontratista);
+	if (error) throw error;
+}
+
+/** Documentos del formulario: uno por tipo (la clave es el tipo de documento). */
+export const DOCUMENTOS_CONTRATO: { tipo: TipoDocumento; titulo: string; icono: string }[] = [
+	{ tipo: 'contrato', titulo: 'Contrato Firmado', icono: 'fa-file-signature' },
+	{ tipo: 'ficha_ruc', titulo: 'RUC / Ficha RUC', icono: 'fa-id-card' },
+	{ tipo: 'cronograma', titulo: 'Cronograma de Trabajo', icono: 'fa-calendar-days' },
+	{ tipo: 'presupuesto', titulo: 'Presupuesto / Oferta', icono: 'fa-file-invoice-dollar' },
+	{ tipo: 'garantia', titulo: 'Garantía de Fiel Cumplimiento', icono: 'fa-shield-halved' },
+	{ tipo: 'otro', titulo: 'Otros Documentos', icono: 'fa-folder-open' }
+];
+
+/**
+ * Deja los documentos del contrato como en el formulario: crea los nuevos, actualiza el enlace de los cambiados y
+ * borra los que se quitaron (solo los de los tipos del formulario y de ESTE contrato).
+ */
+export async function sincronizarDocumentosContrato(
+	client: SupabaseClient,
+	idSubcontratista: number,
+	idContrato: number,
+	urls: Partial<Record<TipoDocumento, string | null>>,
+	usuario: string | null
+): Promise<void> {
+	const actuales = await getDocumentosContrato(client, idContrato);
+	for (const d of DOCUMENTOS_CONTRATO) {
+		const url = urls[d.tipo] ?? null;
+		const existente = actuales.find((x) => x.tipo === d.tipo);
+		if (existente && !url) {
+			const { error } = await client.from('rrhh_subcontratista_documento').delete().eq('id_documento', existente.id_documento);
+			if (error) throw error;
+		} else if (existente && url && existente.archivo_url !== url) {
+			const { error } = await client.from('rrhh_subcontratista_documento').update({ archivo_url: url, id_subcontratista: idSubcontratista }).eq('id_documento', existente.id_documento);
+			if (error) throw error;
+		} else if (!existente && url) {
+			const { error } = await client
+				.from('rrhh_subcontratista_documento')
+				.insert({ id_subcontratista: idSubcontratista, id_subcontrato: idContrato, tipo: d.tipo, nombre: d.titulo, archivo_url: url, usuario });
+			if (error) throw error;
+		}
+	}
+}

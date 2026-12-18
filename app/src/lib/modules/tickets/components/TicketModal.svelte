@@ -9,7 +9,7 @@
 	import { X, ImagePlus, Trash2, Loader2 } from '@lucide/svelte';
 	import { supabase } from '$lib/supabaseClient';
 	import { toast } from '$lib/stores/toast';
-	import { MODULE_REGISTRY } from '$lib/config/modules';
+	import { MODULE_REGISTRY, subItemsPlanos } from '$lib/config/modules';
 	import { uploadProjectDocument } from '$lib/shared/uploadProjectDocument';
 	import { crearTicket, type TipoTicket, type PrioridadTicket, type PlataformaTicket } from '../services/tickets.service';
 	import { getInfoVersionApp } from '$lib/shared/appVersion';
@@ -22,7 +22,7 @@
 	 * cualquier pantalla del ERP, no solo a un módulo de primer nivel. */
 	const opcionesModulo = MODULE_REGISTRY.flatMap((mod) => [
 		{ value: mod.path, label: mod.label },
-		...(mod.subItems ?? []).map((sub) => ({ value: sub.path, label: `${mod.label} — ${sub.label}` }))
+		...subItemsPlanos(mod.subItems).map((sub) => ({ value: sub.path, label: `${mod.label} — ${sub.label}` }))
 	]);
 
 	const OPCIONES_TIPO: { value: TipoTicket; label: string }[] = [
