@@ -231,6 +231,8 @@ export const FIELDS_CONFIG: FieldConfig[] = [
 			{ value: 'Donación', label: 'Donación' },
 			{ value: 'Diezmo', label: 'Diezmo' },
 			{ value: 'Utilidad', label: 'Utilidad' },
+			// Clase "Trámite" (18/12/2026): SUNARP; "Municipalidad" ya está más abajo en este catálogo.
+			{ value: 'SUNARP', label: 'SUNARP' },
 			// Subcategorías del dropdown en cascada de Obra + Egreso y Corporativo + Egreso (ver
 			// TIPOS_GASTO_OBRA/TIPOS_GASTO_CORPORATIVO en TransaccionModal.svelte) — el valor final que se
 			// guarda en `categoria` es la subcategoría elegida (ej. "Acero 6mm"), no la categoría

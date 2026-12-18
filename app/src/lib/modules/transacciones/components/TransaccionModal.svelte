@@ -1587,7 +1587,7 @@
 	// categoriaEsPrestamoOtorgado, justo abajo, ya necesita leerlo — TypeScript exige que un `let`
 	// exista antes de su primera referencia en el archivo, aunque sea dentro de un $derived que recién
 	// se evalúa después.
-	type ClaseDestino = '' | 'proveedores' | 'subcontratista' | 'empleados' | 'cliente' | 'otro' | 'prestamo' | 'tributo' | 'obra_caridad' | 'accionistas';
+	type ClaseDestino = '' | 'proveedores' | 'subcontratista' | 'empleados' | 'cliente' | 'otro' | 'prestamo' | 'tributo' | 'obra_caridad' | 'accionistas' | 'tramite';
 	let claseDestino = $state<ClaseDestino>('');
 	// Clasificación de transacciones (Excel de la clienta, 24/11/2026): en un EGRESO la Categoría depende SOLO de la
 	// Clase ("no habrá más categorías para esta clase") — ya no del tipo de proyecto del Centro de Costo Origen
@@ -1604,10 +1604,12 @@
 		// Ticket #139 (25/11/2026): "Donación" y "Diezmo" pasan a ser categorías de la Clase "Obra de caridad".
 		obra_caridad: ['Donación', 'Diezmo'],
 		// Ticket #140: Clase "Accionistas" con la Categoría "Utilidad".
-		accionistas: ['Utilidad']
+		accionistas: ['Utilidad'],
+		// Pedido de la clienta (18/12/2026): Clase "Trámite" con Municipalidad y SUNARP.
+		tramite: ['Municipalidad', 'SUNARP']
 	};
 	/** Clases cuyo Centro de Costo Destino es el mismo que "Otro" (Obra, Consultoría, Corporativo, tipo Otro). */
-	const claseComoOtro = (c: string) => c === 'otro' || c === 'tributo' || c === 'obra_caridad' || c === 'accionistas';
+	const claseComoOtro = (c: string) => c === 'otro' || c === 'tributo' || c === 'obra_caridad' || c === 'accionistas' || c === 'tramite';
 	/** Centros "propios" de cada Clase (los que antes eran la lista completa del Destino); ahora van primero y debajo
 	 * el resto de centros activos (pedido de la clienta, 27/11/2026). */
 	function opcionesPropiasDeClase(clase: ClaseDestino): FieldOption[] {
@@ -2152,6 +2154,7 @@
 		{ value: 'prestamo', label: 'Préstamo' },
 		{ value: 'proveedores', label: 'Proveedores' },
 		{ value: 'subcontratista', label: 'Subcontratista' },
+		{ value: 'tramite', label: 'Trámite' },
 		// A pedido explícito del usuario: pago de tributos (IGV/Renta/Multa, ver CATEGORIA_TRIBUTO_EGRESO)
 		// — mismo criterio de Destino que "Otro" (no hay un tipo de Centro de Costo dedicado para esto).
 		{ value: 'tributo', label: 'Tributo' },
