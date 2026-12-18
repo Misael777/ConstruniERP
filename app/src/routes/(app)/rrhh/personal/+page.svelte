@@ -106,7 +106,13 @@
 	onDestroy(setMobileFab(() => abrirFicha(null), 'Nuevo trabajador'));
 
 	onMount(async () => {
-		fetchPersonal();
+		// Enlaces desde Personal → Resumen: ?ver=<id> abre el resumen de esa ficha; ?nuevo=1, una ficha nueva.
+		const params = new URLSearchParams(window.location.search);
+		const ver = Number(params.get('ver'));
+		if (params.get('nuevo') === '1') abrirFicha(null);
+		void fetchPersonal().then(() => {
+			if (ver) enResumen = personal.find((p) => p.id_personal === ver) ?? null;
+		});
 		void getColoresCentrosCosto(supabase).then((m) => (colores = m));
 		void getColoresCargo(supabase).then((m) => (coloresCargo = m));
 		try {
@@ -423,7 +429,7 @@
 </script>
 
 <svelte:head>
-	<title>Personal | Personal y Asistencia - Construni ERP</title>
+	<title>Personal | Recursos Humanos - Construni ERP</title>
 </svelte:head>
 
 {#snippet avisos(p: Personal)}

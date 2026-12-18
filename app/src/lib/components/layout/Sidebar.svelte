@@ -29,7 +29,10 @@
 			// Filter subItems if they have granular permissions
 			let subItems = mod.subItems;
 			if (subItems) {
-				subItems = subItems.filter(sub => !sub.permiso || hasPermiso(sub.permiso));
+				// Un grupo (3.er nivel) se muestra si queda al menos uno de sus hijos.
+				subItems = subItems
+					.map((sub) => (sub.children ? { ...sub, children: sub.children.filter((c) => !c.permiso || hasPermiso(c.permiso)) } : sub))
+					.filter((sub) => (sub.children ? sub.children.length > 0 : !sub.permiso || hasPermiso(sub.permiso)));
 			}
 
 			// Return module with filtered subItems (if any remain)
@@ -50,6 +53,7 @@
 		for (const mod of MODULE_REGISTRY) {
 			if (mod.subItems && currentPath.startsWith(mod.path)) {
 				openMenus[mod.path] = true;
+				for (const sub of mod.subItems) if (sub.children?.some((c) => currentPath.startsWith(c.path))) openMenus[sub.path] = true;
 			}
 		}
 	});
@@ -157,20 +161,58 @@
 				{#if item.subItems && openMenus[item.path] && !effectiveCollapsed}
 					<ul class="mt-1 mb-2 relative before:content-[''] before:absolute before:left-6 before:top-0 before:bottom-0 before:w-px before:bg-white/10">
 						{#each item.subItems as sub}
+							{#if sub.children}
+								<!-- Grupo de 3.er nivel (ej. Recursos Humanos → Asistencia → Horarios). -->
+								{@const grupoActivo = sub.children.some((c) => page.url.pathname.startsWith(c.path))}
+								<li class="relative">
+									<button
+										type="button"
+										onclick={() => (openMenus[sub.path] = !openMenus[sub.path])}
+										aria-expanded={!!openMenus[sub.path]}
+										class={`w-full flex items-center gap-2 pl-11 pr-4 py-2.5 text-xs text-left transition-colors rounded-r-xl ${grupoActivo ? 'text-white font-semibold' : 'text-slate-400 hover:text-white'}`}
+									>
+										{#if sub.icon}<i class={`${sub.icon} w-4 text-center opacity-80`}></i>{/if}
+										<span class="flex-1">{sub.label}</span>
+										<i class={`fas fa-chevron-${openMenus[sub.path] ? 'up' : 'down'} text-[10px] opacity-50`}></i>
+									</button>
+									{#if openMenus[sub.path]}
+										<ul class="mb-1">
+											{#each sub.children as hijo}
+												{@const hijoActivo = page.url.pathname === hijo.path}
+												<li>
+													<a
+														href={hijo.path}
+														onclick={() => (mobileOpen = false)}
+														class={`relative block pl-[4.25rem] pr-4 py-2 text-xs transition-colors rounded-r-xl ${
+															hijoActivo
+																? 'text-white font-semibold before:content-[""] before:absolute before:left-[3.25rem] before:top-1/2 before:-translate-y-1/2 before:w-1.5 before:h-1.5 before:rounded-full before:bg-blue-500'
+																: 'text-slate-400 hover:text-white'
+														}`}
+													>
+														{hijo.label}
+													</a>
+												</li>
+											{/each}
+										</ul>
+									{/if}
+								</li>
+							{:else}
 							{@const subActive = page.url.pathname === sub.path}
 							<li class="relative">
 								<a
 									href={sub.path}
 									onclick={() => (mobileOpen = false)}
-									class={`block pl-11 pr-4 py-2.5 text-xs transition-colors rounded-r-xl ${
+									class={`flex items-center gap-2 pl-11 pr-4 py-2.5 text-xs transition-colors rounded-r-xl ${
 										subActive 
 											? 'text-white font-semibold relative before:content-[""] before:absolute before:left-6 before:top-1/2 before:-translate-y-1/2 before:w-1.5 before:h-1.5 before:rounded-full before:bg-blue-500' 
 											: 'text-slate-400 hover:text-white'
 									}`}
 								>
-									{sub.label}
+									{#if sub.icon}<i class={`${sub.icon} w-4 text-center opacity-80`}></i>{/if}
+									<span>{sub.label}</span>
 								</a>
 							</li>
+							{/if}
 						{/each}
 					</ul>
 				{/if}

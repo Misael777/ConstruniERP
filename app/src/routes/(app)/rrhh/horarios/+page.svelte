@@ -148,7 +148,7 @@
 </script>
 
 <svelte:head>
-	<title>Horarios | Personal y Asistencia - Construni ERP</title>
+	<title>Horarios | Recursos Humanos - Construni ERP</title>
 </svelte:head>
 
 <div class="flex flex-col md:h-[calc(100vh-80px)] md:overflow-hidden bg-slate-50/50">

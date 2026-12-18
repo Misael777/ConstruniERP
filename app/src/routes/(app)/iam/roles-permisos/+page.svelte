@@ -59,11 +59,23 @@
 			submodules: [
 				{ key: 'ver_empleados', label: 'Empleados' },
 				// Ticket #143: los permisos de Personal y Asistencia existían pero no estaban en la matriz.
-				{ key: 'ver_rrhh', label: 'General Personal y Asistencia' },
+				{ key: 'ver_rrhh', label: 'General Recursos Humanos' },
+				{ key: 'ver_rrhh_dashboard', label: 'Dashboard (en construcción)' },
 				{ key: 'ver_rrhh_personal', label: 'Personal (fichas de trabajadores)' },
 				{ key: 'ver_rrhh_asistencia', label: 'Asistencia (entrar al módulo)' },
 				{ key: 'ver_rrhh_huelleros', label: 'Huelleros' },
-				{ key: 'ver_rrhh_horarios', label: 'Horarios' }
+				{ key: 'ver_rrhh_horarios', label: 'Horarios' },
+				// 17/12/2026: submódulos nuevos de Recursos Humanos (migración 20261217100000_permisos_recursos_humanos.sql).
+				{ key: 'ver_rrhh_subcontratistas', label: 'Subcontratistas (fichas, contratos, valorizaciones y pagos)' },
+				{ key: 'ver_rrhh_contratos', label: 'Contratos (en construcción)' },
+				{ key: 'ver_rrhh_evaluaciones', label: 'Evaluaciones (ver y registrar evaluaciones)' },
+				{ key: 'aprobar_evaluaciones', label: 'Evaluaciones: revisar y aprobar (RR. HH.) y editar competencias y KPIs' },
+				{ key: 'ver_rrhh_bonos', label: 'Bonos e Incentivos (ver y solicitar bonos)' },
+				{ key: 'aprobar_bonos', label: 'Bonos e Incentivos: aprobar o rechazar, registrar pagos y administrar programas' },
+				{ key: 'ver_rrhh_desempeno', label: 'Desempeño en Obra (en construcción)' },
+				{ key: 'ver_rrhh_anuncios', label: 'Anuncios (en construcción)' },
+				{ key: 'ver_rrhh_reportes', label: 'Reportes (en construcción)' },
+				{ key: 'ver_rrhh_configuracion', label: 'Configuración (en construcción)' }
 			]
 		},
 		{
