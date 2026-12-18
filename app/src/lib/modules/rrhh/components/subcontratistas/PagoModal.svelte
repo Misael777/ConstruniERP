@@ -1,26 +1,29 @@
 <script lang="ts">
-	/** Registrar el pago de una valorización (la marca como pagada con fecha y referencia). */
+	/** Registrar el pago de una valorización aprobada (la marca como pagada con fecha y referencia). */
 	import { supabase } from '$lib/supabaseClient';
 	import { toast } from '$lib/stores/toast';
 	import { describeError } from '$lib/shared/describeError';
 	import SelectConSaldo from '$lib/shared/components/SelectConSaldo.svelte';
 	import ModalBase from './ModalBase.svelte';
-	import { registrarPago, type Valorizacion } from '$lib/modules/rrhh/services/subcontratistas.service';
+	import { fmtMonto, registrarPago, type Moneda, type Valorizacion } from '$lib/modules/rrhh/services/subcontratistas.service';
 
 	let {
 		open,
 		valorizacion = null,
 		pendientes,
 		etiqueta,
+		monedaDe,
 		hoy,
 		onClose,
 		onSaved
 	}: {
 		open: boolean;
 		valorizacion?: Valorizacion | null;
-		/** Valorizaciones por pagar (pendientes o aprobadas), para elegir si no viene una. */
+		/** Valorizaciones por pagar (aprobadas), para elegir si no viene una. */
 		pendientes: Valorizacion[];
 		etiqueta: (v: Valorizacion) => { label: string; detalle: string };
+		/** Moneda del contrato de la valorización. */
+		monedaDe: (v: Valorizacion) => Moneda;
 		hoy: string;
 		onClose: () => void;
 		onSaved: () => void;
@@ -56,10 +59,10 @@
 
 <ModalBase {open} titulo="Registrar pago" icono="fa-money-bill-wave" ancho="max-w-lg" textoGuardar="Registrar pago" {guardando} {onClose} onGuardar={guardar}>
 	<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Valorización *
-		<SelectConSaldo options={pendientes.map((v) => ({ value: String(v.id_valorizacion), ...etiqueta(v) }))} value={id} onchange={(v) => (id = v)} placeholder={pendientes.length ? 'Elige la valorización' : 'No hay valorizaciones por pagar'} disabled={!!valorizacion} />
+		<SelectConSaldo options={pendientes.map((v) => ({ value: String(v.id_valorizacion), ...etiqueta(v) }))} value={id} onchange={(v) => (id = v)} placeholder={pendientes.length ? 'Elige la valorización' : 'No hay valorizaciones aprobadas por pagar'} disabled={!!valorizacion} />
 	</label>
 	{#if elegida}
-		<div class="rounded-xl bg-blue-50/60 px-3 py-2 flex justify-between text-sm"><span class="text-blue-800">Neto a pagar</span><b class="text-blue-800 tabular-nums">S/ {elegida.monto_neto.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b></div>
+		<div class="rounded-xl bg-blue-50/60 px-3 py-2 flex justify-between text-sm"><span class="text-blue-800">Neto a pagar</span><b class="text-blue-800 tabular-nums">{fmtMonto(elegida.monto_neto, monedaDe(elegida))}</b></div>
 	{/if}
 	<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
 		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Fecha de pago *<input class={IN} type="date" bind:value={fecha} required /></label>

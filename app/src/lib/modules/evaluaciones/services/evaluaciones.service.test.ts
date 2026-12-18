@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
 	antiguedad,
+	asistenciaPeriodo,
 	cumplimientoKpi,
+	esKpiAsistencia,
 	estadoKpi,
 	evaluacionNueva,
 	nivelDe,
@@ -39,6 +41,29 @@ const kpi = (meta: number, resultado: number | null, peso: number, puntaje: numb
 	peso,
 	resultado,
 	puntaje
+});
+
+describe('Evaluaciones: asistencia del periodo', () => {
+	type Dia = Parameters<typeof asistenciaPeriodo>[0][number];
+	const programado = { dia: 1, hora_entrada: '07:30', hora_salida: '17:00' } as Dia['programado'];
+	const marca = { fecha: '', minuto: 450, huellero: 'H' };
+	const dia = (fecha: string, o: Partial<Dia> = {}): Dia => ({ fecha, programado, estado: 'puntual', marcas: [marca], tardanza: 0, ...o });
+	const falta = { estado: 'falta', marcas: [] } as Partial<Dia>;
+
+	it('cuenta días laborables, faltas y tardanzas', () => {
+		const dias = [dia('1'), dia('2', { estado: 'tarde', tardanza: 20 }), dia('3', falta), dia('4', { programado: null, estado: 'descanso', marcas: [] }), dia('5', { estado: 'en_curso', marcas: [] }), dia('6', { ...falta, estado: 'fuera_contrato' })];
+		expect(asistenciaPeriodo(dias, new Map())).toEqual({ laborables: 3, asistidos: 2, tardanzas: 1, pct: 67 });
+	});
+	it('manda la corrección del Tareo; el feriado sin marcas no cuenta', () => {
+		const dias = [dia('1', falta), dia('2', falta), dia('3', falta), dia('4')];
+		expect(asistenciaPeriodo(dias, new Map([['1', 'feriado'], ['2', 'asistio'], ['3', 'sin_trabajo'], ['4', 'falta']]))).toEqual({ laborables: 2, asistidos: 1, tardanzas: 0, pct: 50 });
+		expect(asistenciaPeriodo([dia('1')], new Map([['1', 'feriado']]))?.pct).toBe(100);
+	});
+	it('sin días laborables no sugiere nada', () => {
+		expect(asistenciaPeriodo([dia('1', { programado: null })], new Map())).toBeNull();
+		expect(esKpiAsistencia({ nombre: 'Asistencia y puntualidad' })).toBe(true);
+		expect(esKpiAsistencia({ nombre: 'Calidad' })).toBe(false);
+	});
 });
 
 describe('Evaluaciones: puntajes', () => {

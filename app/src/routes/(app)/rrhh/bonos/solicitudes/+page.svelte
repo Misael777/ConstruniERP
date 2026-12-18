@@ -21,9 +21,11 @@
 		anularBono,
 		eliminarBonoPermanente,
 		getBonos,
+		idUsuarioActual,
 		nombreCentro,
 		nombrePeriodoMes,
 		nombrePersona,
+		puedeCorregirBono,
 		restaurarBono,
 		tipoBono,
 		type Bono,
@@ -37,6 +39,7 @@
 
 	let cargando = $state(true);
 	let bonos = $state<Bono[]>([]);
+	let idUsuario = $state<string | null>(null);
 	let verEliminados = $state(false);
 	let fEstado = $state('');
 	let fPeriodo = $state('');
@@ -45,7 +48,7 @@
 
 	async function cargar() {
 		try {
-			bonos = await getBonos(supabase);
+			[bonos, idUsuario] = await Promise.all([getBonos(supabase), idUsuarioActual(supabase)]);
 		} catch (err) {
 			toast.error(`No se pudieron cargar las solicitudes. ${describeError(err)}`);
 		} finally {
@@ -180,8 +183,8 @@
 											<button type="button" onclick={() => (confirmarAdmin = { titulo: 'Eliminar bono permanentemente', mensaje: `Se borrará el bono de ${desc(b)}. Ingresa el correo y la contraseña de un administrador.`, accion: () => eliminarBonoPermanente(supabase, b.id_bono) })} class="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100 ml-1">Eliminar permanentemente</button>
 										{:else}
 											{#if b.estado === 'pendiente' && puedeAprobar}<a href={`/rrhh/bonos/aprobaciones?id=${b.id_bono}`} class="inline-flex px-2 py-1 rounded-lg bg-blue-50 text-blue-700 font-semibold hover:bg-blue-100 mr-1">Revisar</a>{/if}
-											{#if b.estado === 'pendiente' || b.estado === 'rechazado'}<a href={`/rrhh/bonos/nuevo?id=${b.id_bono}`} class="inline-flex w-7 h-7 items-center justify-center rounded-lg text-slate-500 hover:bg-blue-50 hover:text-blue-600" title="Corregir" aria-label="Corregir"><i class="fas fa-pen"></i></a>{/if}
-											{#if b.estado !== 'pagado' && (b.estado === 'pendiente' || b.estado === 'rechazado' || puedeAprobar)}
+											{#if puedeCorregirBono(b, idUsuario, puedeAprobar)}<a href={`/rrhh/bonos/nuevo?id=${b.id_bono}`} class="inline-flex w-7 h-7 items-center justify-center rounded-lg text-slate-500 hover:bg-blue-50 hover:text-blue-600" title="Corregir" aria-label="Corregir"><i class="fas fa-pen"></i></a>{/if}
+											{#if puedeCorregirBono(b, idUsuario, puedeAprobar) || (puedeAprobar && b.estado === 'aprobado')}
 												<button type="button" onclick={() => (confirmar = { titulo: 'Anular bono', mensaje: `Se anulará el bono de ${desc(b)}. Un administrador puede restaurarlo.`, boton: 'Anular', accion: async () => { await anularBono(supabase, b.id_bono); toast.success('Bono anulado.'); } })} class="w-7 h-7 rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-600" title="Anular" aria-label="Anular"><i class="fas fa-ban"></i></button>
 											{/if}
 										{/if}

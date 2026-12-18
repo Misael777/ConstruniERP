@@ -43,6 +43,7 @@ la fuente y reportan inconsistencias; se pueden llamar en cualquier momento, tam
 | Cambio de periodicidad a mitad de plan (Pagar y Cobrar) | [fraccionamiento.md](fraccionamiento.md) | 22 casos ejecutados (2026-09-25) — `npm run test:negocio:fraccionamiento` |
 | El lápiz de las cuotas y montos desiguales | [lapiz-cuotas.md](lapiz-cuotas.md) | 12 casos ejecutados (2026-09-25) — `npm run test:negocio:lapiz` |
 | Control Financiero (de punta a punta, todas las pestañas) | [control-financiero.md](control-financiero.md) | 1211 casos (2026-11-12) — `npm run test:negocio:control-financiero` |
+| Recursos Humanos (Subcontratistas, Evaluaciones, Bonos) | [recursos-humanos.md](recursos-humanos.md) | 56 casos ejecutados (2026-12-18) |
 | Transacciones, Centro de Costos, Cuentas Bancarias, Ventas, Facturación | — | pendientes |
 
 ## Hallazgos (resumen)

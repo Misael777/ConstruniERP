@@ -1,5 +1,8 @@
 <script lang="ts">
-	/** Nueva / editar valorización de un contrato. El neto se calcula con el adelanto y la retención del contrato. */
+	/**
+	 * Nueva / editar valorización de un contrato. El neto se calcula con el adelanto y la retención del contrato. Queda
+	 * siempre "pendiente": aprobar, observar y pagar son acciones aparte (aprobar_subcontratistas).
+	 */
 	import { supabase } from '$lib/supabaseClient';
 	import { toast } from '$lib/stores/toast';
 	import { describeError } from '$lib/shared/describeError';
@@ -7,12 +10,12 @@
 	import ModalBase from './ModalBase.svelte';
 	import CampoArchivo from './CampoArchivo.svelte';
 	import {
-		ESTADOS_VALORIZACION,
 		calcularValorizacion,
+		fmtMonto,
 		guardarValorizacion,
+		simboloMoneda,
 		siguienteNumeroValorizacion,
 		type DatosValorizacion,
-		type EstadoValorizacion,
 		type Subcontrato,
 		type Valorizacion
 	} from '$lib/modules/rrhh/services/subcontratistas.service';
@@ -56,9 +59,6 @@
 		retencion: 0,
 		penalidad: 0,
 		monto_neto: 0,
-		estado: 'pendiente',
-		fecha_pago: null,
-		referencia_pago: '',
 		observacion: '',
 		archivo_url: null
 	});
@@ -69,8 +69,22 @@
 	$effect(() => {
 		if (!open) return;
 		if (valorizacion) {
-			const { id_valorizacion: _i, created_at: _c, ...resto } = valorizacion;
-			d = { ...resto, referencia_pago: resto.referencia_pago ?? '', observacion: resto.observacion ?? '' };
+			const v = valorizacion;
+			d = {
+				id_subcontrato: v.id_subcontrato,
+				numero: v.numero,
+				fecha: v.fecha,
+				periodo_inicio: v.periodo_inicio,
+				periodo_fin: v.periodo_fin,
+				avance_pct: v.avance_pct,
+				monto_bruto: v.monto_bruto,
+				amortizacion: v.amortizacion,
+				retencion: v.retencion,
+				penalidad: v.penalidad,
+				monto_neto: v.monto_neto,
+				observacion: v.observacion ?? '',
+				archivo_url: v.archivo_url
+			};
 		} else d = nueva(idContrato);
 	});
 
@@ -80,7 +94,8 @@
 	const yaValorizado = $derived(
 		contrato ? valorizaciones.filter((v) => v.id_subcontrato === contrato.id_subcontrato && v.id_valorizacion !== valorizacion?.id_valorizacion && v.estado !== 'observada').reduce((t, v) => t + v.monto_bruto, 0) : 0
 	);
-	const fmt = (n: number) => `${contrato?.moneda === 'USD' ? 'US$' : 'S/'} ${n.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+	const fmt = (n: number) => fmtMonto(n, contrato?.moneda);
+	const saldo = $derived(contrato ? contrato.monto - yaValorizado - (Number(d.monto_bruto) || 0) : 0);
 
 	function elegirContrato(v: string) {
 		d.id_subcontrato = Number(v);
@@ -103,14 +118,13 @@
 					retencion: calculo.retencion,
 					penalidad: calculo.penalidad,
 					monto_neto: calculo.neto,
-					fecha_pago: d.estado === 'pagada' ? d.fecha_pago : null,
 					periodo_inicio: d.periodo_inicio || null,
 					periodo_fin: d.periodo_fin || null
 				},
 				valorizacion?.id_valorizacion ?? null,
 				usuario
 			);
-			toast.success(valorizacion ? 'Valorización actualizada.' : 'Valorización registrada.');
+			toast.success(valorizacion?.estado === 'observada' ? 'Valorización corregida: queda pendiente de aprobación.' : valorizacion ? 'Valorización actualizada.' : 'Valorización registrada: queda pendiente de aprobación.');
 			onSaved();
 		} catch (err) {
 			toast.error(describeError(err));
@@ -121,6 +135,9 @@
 </script>
 
 <ModalBase {open} titulo={valorizacion ? `Editar valorización N° ${valorizacion.numero}` : 'Registrar valorización'} icono="fa-file-invoice-dollar" ancho="max-w-3xl" {guardando} {onClose} onGuardar={guardar}>
+	{#if valorizacion?.estado === 'observada' && valorizacion.comentario_revision}
+		<div class="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"><b>Observada{valorizacion.revisado_por ? ` por ${valorizacion.revisado_por}` : ''}:</b> {valorizacion.comentario_revision}</div>
+	{/if}
 	<div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
 		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600 sm:col-span-3">Contrato *
 			<SelectConSaldo options={opcionesContrato} value={d.id_subcontrato ? String(d.id_subcontrato) : ''} onchange={elegirContrato} placeholder="Elige el contrato" disabled={!!valorizacion} />
@@ -131,15 +148,16 @@
 		<div class="grid grid-cols-3 gap-2 text-[11px]">
 			<div class="rounded-xl bg-slate-50 px-3 py-2"><div class="text-slate-400">Valor del contrato</div><b class="text-slate-700">{fmt(contrato.monto)}</b></div>
 			<div class="rounded-xl bg-slate-50 px-3 py-2"><div class="text-slate-400">Ya valorizado</div><b class="text-slate-700">{fmt(yaValorizado)}</b></div>
-			<div class="rounded-xl bg-slate-50 px-3 py-2"><div class="text-slate-400">Saldo por valorizar</div><b class={contrato.monto - yaValorizado - Number(d.monto_bruto) < 0 ? 'text-rose-600' : 'text-slate-700'}>{fmt(contrato.monto - yaValorizado - (Number(d.monto_bruto) || 0))}</b></div>
+			<div class="rounded-xl bg-slate-50 px-3 py-2"><div class="text-slate-400">Saldo por valorizar</div><b class={saldo < 0 ? 'text-rose-600' : 'text-slate-700'}>{fmt(saldo)}</b></div>
 		</div>
+		{#if saldo < -0.005}<p class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800"><i class="fas fa-triangle-exclamation mr-1"></i>Con este monto se supera el valor del contrato en {fmt(-saldo)}. Revísalo antes de registrar.</p>{/if}
 	{/if}
 	<div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
 		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Fecha<input class={IN} type="date" bind:value={d.fecha} required /></label>
 		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Periodo desde<input class={IN} type="date" bind:value={d.periodo_inicio} /></label>
 		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Periodo hasta<input class={IN} type="date" bind:value={d.periodo_fin} min={d.periodo_inicio ?? undefined} /></label>
 		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Avance (%)<input class={IN} type="number" min="0" max="100" step="0.01" bind:value={d.avance_pct} /></label>
-		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600 col-span-2">Monto valorizado (bruto) *<input class={IN} type="number" min="0" step="0.01" bind:value={d.monto_bruto} /></label>
+		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600 col-span-2">{`Monto valorizado bruto${contrato ? ` (${simboloMoneda(contrato.moneda)}${contrato.incluye_igv ? ', con IGV' : ''})` : ''} *`}<input class={IN} type="number" min="0" step="0.01" bind:value={d.monto_bruto} /></label>
 		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600 col-span-2">Penalidades a descontar<input class={IN} type="number" min="0" step="0.01" bind:value={d.penalidad} /></label>
 	</div>
 	{#if calculo && contrato}
@@ -151,15 +169,6 @@
 			<div class="flex justify-between px-3 py-2 bg-blue-50/60 font-bold"><span class="text-blue-800">Neto a pagar</span><span class="tabular-nums text-blue-800">{fmt(calculo.neto)}</span></div>
 		</div>
 	{/if}
-	<div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Estado
-			<SelectConSaldo options={Object.entries(ESTADOS_VALORIZACION).map(([value, e]) => ({ value, label: e.texto }))} value={d.estado} onchange={(v) => { d.estado = v as EstadoValorizacion; if (v === 'pagada' && !d.fecha_pago) d.fecha_pago = hoy; }} />
-		</label>
-		{#if d.estado === 'pagada'}
-			<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Fecha de pago *<input class={IN} type="date" bind:value={d.fecha_pago} required /></label>
-			<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Referencia (operación)<input class={IN} bind:value={d.referencia_pago} maxlength="120" /></label>
-		{/if}
-	</div>
 	<div class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Sustento (PDF)<CampoArchivo bind:url={d.archivo_url} ruc={d.id_subcontrato ? rucDeContrato(d.id_subcontrato) : ''} tipo="valorizacion" onSubiendo={(v) => (subiendo = v)} /></div>
 	<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Observaciones<textarea class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" rows="2" bind:value={d.observacion}></textarea></label>
 </ModalBase>

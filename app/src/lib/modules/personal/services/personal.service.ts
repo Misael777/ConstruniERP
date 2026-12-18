@@ -172,6 +172,8 @@ export const CARGOS_POR_AREA: { area: string; grupos: { grupo: string; cargos: s
 ];
 /** Todos los cargos de la lista (sin repetir). */
 export const CARGOS_SUGERIDOS = [...new Set(CARGOS_POR_AREA.flatMap((a) => a.grupos.flatMap((g) => g.cargos)))];
+/** Los mismos cargos agrupados, para el campo con lista (InputConLista): cargo, planilla de un subcontrato, puesto… */
+export const OPCIONES_CARGO = CARGOS_POR_AREA.flatMap((a) => a.grupos.flatMap((g) => g.cargos.map((c) => ({ value: c, grupo: `${a.area} · ${g.grupo}` }))));
 /** Cargo del referente (a pedido del usuario). Para agregar otro, súmalo aquí. */
 export const CARGOS_REFERENTE = ['Subcontratista', 'Contratista'].map((v) => ({ value: v, label: v }));
 

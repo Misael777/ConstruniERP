@@ -4,13 +4,15 @@
 	 * rrhh_subcontrato, rrhh_valorizacion, rrhh_subcontratista_evaluacion, rrhh_subcontrato_incidencia y
 	 * rrhh_subcontratista_documento (migración 20261218100000). Los filtros se aplican a todas las pestañas.
 	 * Dar de baja / Ver eliminados / eliminar permanente: skill dar-de-baja-pattern.
+	 * Valorizaciones: quien ve el módulo las registra; aprobar, observar, pagar y eliminar es de aprobar_subcontratistas.
+	 * Los montos en soles y en dólares se muestran por separado (nunca se suman).
 	 */
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { supabase } from '$lib/supabaseClient';
 	import { toast } from '$lib/stores/toast';
 	import { describeError } from '$lib/shared/describeError';
-	import { isAdmin, permisosState } from '$lib/stores/permisos.svelte';
+	import { hasPermiso, isAdmin, permisosState } from '$lib/stores/permisos.svelte';
 	import { verifyAdminCredentials } from '$lib/shared/adminAuth';
 	import ConfirmModal from '$lib/shared/components/ConfirmModal.svelte';
 	import AdminConfirmModal from '$lib/shared/components/AdminConfirmModal.svelte';
@@ -20,6 +22,7 @@
 	import Encabezado from '$lib/modules/evaluaciones/components/Encabezado.svelte';
 	import SubcontratistaModal from '$lib/modules/rrhh/components/subcontratistas/SubcontratistaModal.svelte';
 	import ValorizacionModal from '$lib/modules/rrhh/components/subcontratistas/ValorizacionModal.svelte';
+	import ObservarModal from '$lib/modules/rrhh/components/subcontratistas/ObservarModal.svelte';
 	import PagoModal from '$lib/modules/rrhh/components/subcontratistas/PagoModal.svelte';
 	import EvaluacionSubModal from '$lib/modules/rrhh/components/subcontratistas/EvaluacionSubModal.svelte';
 	import IncidenciaModal from '$lib/modules/rrhh/components/subcontratistas/IncidenciaModal.svelte';
@@ -34,6 +37,8 @@
 		TIPOS_CONTRATO,
 		TIPOS_DOCUMENTO,
 		TIPOS_INCIDENCIA,
+		anularPago,
+		aprobarValorizacion,
 		cambiarEstadoContrato,
 		cambiarEstadoSubcontratista,
 		contratoPorVencer,
@@ -42,9 +47,11 @@
 		eliminarContratoPermanente,
 		eliminarDetalle,
 		eliminarSubcontratistaPermanente,
+		estadoAlRestaurar,
 		estadoVisible,
 		etiquetaDe,
 		faltaMigracion,
+		fmtMonto,
 		getDatosSubcontratistas,
 		getObrasSub,
 		getProveedoresParaSub,
@@ -53,11 +60,16 @@
 		nombreCentroSub,
 		nombreSub,
 		pagosPorMes,
+		simboloMoneda,
+		sumarPorMoneda,
+		textoMontos,
+		valorizacionEditable,
 		type CentroSub,
 		type DatosSubcontratistas,
 		type DocumentoSub,
 		type EvaluacionSub,
 		type Incidencia,
+		type Moneda,
 		type ProveedorBase,
 		type Subcontratista,
 		type Subcontrato,
@@ -67,6 +79,7 @@
 	const hoy = hoyLima();
 	const mesActual = hoy.slice(0, 7);
 	const esAdmin = isAdmin();
+	const puedeAprobar = hasPermiso('aprobar_subcontratistas');
 	const usuario = () => permisosState.userName || null;
 
 	let cargando = $state(true);
@@ -97,8 +110,7 @@
 	});
 
 	// ── Utilidades ──
-	const fmt = (n: number, moneda: 'PEN' | 'USD' = 'PEN') => `${moneda === 'USD' ? 'US$' : 'S/'} ${n.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-	const fmtCorto = (n: number) => n.toLocaleString('es-PE', { maximumFractionDigits: 0 });
+	const fmt = fmtMonto;
 	const fmtFecha = (f: string | null | undefined) => (f ? f.split('-').reverse().join('/') : '—');
 	const sinTildes = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 	const MESES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
@@ -120,14 +132,18 @@
 		detalle: `${nombreCentroSub(c.centro)} · ${fmtFecha(c.fecha_inicio)} – ${fmtFecha(c.fecha_fin)}`
 	});
 	const rucDeContrato = (id: number) => subPorId.get(contratoPorId.get(id)?.id_subcontratista ?? 0)?.proveedor?.ruc ?? '';
+	const monedaDe = (v: Valorizacion): Moneda => contratoPorId.get(v.id_subcontrato)?.moneda ?? 'PEN';
+	/** Suma de valorizaciones separada por moneda, lista para mostrar. */
+	const montos = (vals: Valorizacion[], campo: 'monto_neto' | 'monto_bruto' | 'retencion' = 'monto_neto') => textoMontos(sumarPorMoneda(vals, monedaDe, (v) => v[campo]));
 	const etiquetaValorizacion = (v: Valorizacion) => {
 		const c = contratoPorId.get(v.id_subcontrato);
-		return { label: `Val. N° ${v.numero} · ${c ? etiquetaContrato(c).label : ''}`, detalle: `${fmt(v.monto_neto)} · ${ESTADOS_VALORIZACION[v.estado].texto}` };
+		return { label: `Val. N° ${v.numero} · ${c ? etiquetaContrato(c).label : ''}`, detalle: `${fmt(v.monto_neto, monedaDe(v))} · ${ESTADOS_VALORIZACION[v.estado].texto}` };
 	};
 
 	// ── Tarjetas ──
 	const valsActivas = $derived(datos.valorizaciones.filter((v) => idsContratosActivos.has(v.id_subcontrato)));
-	const porPagar = $derived(valsActivas.filter((v) => v.estado === 'pendiente' || v.estado === 'aprobada'));
+	/** Por pagar = aprobadas; las pendientes aún no se pueden pagar. */
+	const porPagar = $derived(valsActivas.filter((v) => v.estado === 'aprobada'));
 	const kpis = $derived.by(() => {
 		const vigentes = contratosActivos.filter((c) => contratoVigente(c, hoy));
 		return {
@@ -136,8 +152,9 @@
 			activos: vigentes.length,
 			porVencer: contratosActivos.filter((c) => contratoPorVencer(c, hoy)).length,
 			vencidos: contratosActivos.filter((c) => estadoVisible(c, hoy) === 'vencido').length,
-			porPagar: porPagar.reduce((t, v) => t + v.monto_neto, 0),
-			pagosMes: valsActivas.filter((v) => v.estado === 'pagada' && v.fecha_pago?.startsWith(mesActual)).reduce((t, v) => t + v.monto_neto, 0)
+			porPagar: montos(porPagar),
+			porAprobar: valsActivas.filter((v) => v.estado === 'pendiente').length,
+			pagosMes: montos(valsActivas.filter((v) => v.estado === 'pagada' && v.fecha_pago?.startsWith(mesActual)))
 		};
 	});
 
@@ -244,7 +261,7 @@
 			modalidad: ref ? (MODALIDADES.find((m) => m.value === ref.modalidad_pago)?.label ?? '—') : '—',
 			estado,
 			activos: vigentes.length,
-			monto: vigentes.reduce((t, c) => t + (c.moneda === 'PEN' ? c.monto : 0), 0),
+			montos: sumarPorMoneda(vigentes, (c) => c.moneda, (c) => c.monto),
 			trabajadores: s.proveedor?.ruc ? (trabajadoresPorRuc.get(s.proveedor.ruc) ?? 0) : 0
 		};
 	}
@@ -261,6 +278,16 @@
 		return { filas: lista.slice((p - 1) * POR_PAGINA, p * POR_PAGINA), paginas, desde: lista.length ? (p - 1) * POR_PAGINA + 1 : 0, hasta: Math.min(p * POR_PAGINA, lista.length), total: lista.length, p };
 	}
 	let menuFila = $state<string | null>(null);
+	/** El menú de la fila va con posición fija: dentro de la tabla (con scroll horizontal) quedaba cortado. */
+	let menuEstilo = $state('');
+	function alternarMenu(id: string, e: MouseEvent, opciones: number) {
+		if (menuFila === id) return void (menuFila = null);
+		const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+		const alto = opciones * 34 + 10;
+		const arriba = r.bottom + alto > window.innerHeight && r.top > alto;
+		menuEstilo = `right:${Math.max(8, window.innerWidth - r.right)}px;${arriba ? `bottom:${window.innerHeight - r.top + 4}px` : `top:${r.bottom + 4}px`}`;
+		menuFila = id;
+	}
 	let verMapa = $state(false);
 
 	// ── Contratos próximos a vencer ──
@@ -269,11 +296,15 @@
 	// ── Gráficos ──
 	const vigentesFiltrados = $derived(contratosFiltrados.filter((c) => contratoVigente(c, hoy)));
 	const modalidades = $derived(MODALIDADES.map((m) => ({ ...m, n: vigentesFiltrados.filter((c) => c.modalidad_pago === m.value).length })));
-	const pagos = $derived(pagosPorMes(valsFiltradas, hoy, 6));
+	/** El gráfico muestra una moneda a la vez; si hay pagos en ambas se puede cambiar. */
+	const monedasPagadas = $derived((['PEN', 'USD'] as const).filter((m) => valsFiltradas.some((v) => v.estado === 'pagada' && monedaDe(v) === m)));
+	let monedaElegida = $state<Moneda>('PEN');
+	const monedaGrafico = $derived<Moneda>(monedasPagadas.includes(monedaElegida) ? monedaElegida : (monedasPagadas[0] ?? 'PEN'));
+	const pagos = $derived(pagosPorMes(valsFiltradas.filter((v) => monedaDe(v) === monedaGrafico), hoy, 6));
 	const pagosResumen = $derived({
-		anio: valsFiltradas.filter((v) => v.estado === 'pagada' && v.fecha_pago?.startsWith(hoy.slice(0, 4))).reduce((t, v) => t + v.monto_neto, 0),
-		mes: valsFiltradas.filter((v) => v.estado === 'pagada' && v.fecha_pago?.startsWith(mesActual)).reduce((t, v) => t + v.monto_neto, 0),
-		pendiente: valsFiltradas.filter((v) => v.estado === 'pendiente' || v.estado === 'aprobada').reduce((t, v) => t + v.monto_neto, 0)
+		anio: montos(valsFiltradas.filter((v) => v.estado === 'pagada' && v.fecha_pago?.startsWith(hoy.slice(0, 4)))),
+		mes: montos(valsFiltradas.filter((v) => v.estado === 'pagada' && v.fecha_pago?.startsWith(mesActual))),
+		pendiente: montos(valsFiltradas.filter((v) => v.estado === 'aprobada'))
 	});
 	const linea = $derived.by(() => {
 		const max = Math.max(1, ...pagos.map((p) => p.monto));
@@ -309,7 +340,8 @@
 			{ icono: 'fa-calendar-xmark text-orange-500', texto: `Contratos por vencer en ${DIAS_POR_VENCER} días`, n: proximos.length, ir: () => { tab = 'contratos'; fEstado = 'por_vencer'; } },
 			{ icono: 'fa-file-circle-xmark text-rose-500', texto: 'Contratos vencidos', n: contratosFiltrados.filter((c) => estadoVisible(c, hoy) === 'vencido').length, ir: () => { tab = 'contratos'; fEstado = 'vencido'; } },
 			{ icono: 'fa-shield-halved text-amber-500', texto: 'SCTR por vencer o vencidos', n: docsVencimiento.filter((d) => d.tipo === 'sctr' && diasEntre(hoy, d.fecha_vencimiento!) <= 7).length, ir: () => (tab = 'documentos') },
-			{ icono: 'fa-money-bill-wave text-blue-500', texto: 'Pagos pendientes', n: valsFiltradas.filter((v) => v.estado === 'pendiente' || v.estado === 'aprobada').length, ir: () => (tab = 'pagos') },
+			{ icono: 'fa-file-signature text-blue-500', texto: 'Valorizaciones por aprobar', n: valsFiltradas.filter((v) => v.estado === 'pendiente').length, ir: () => (tab = 'pagos') },
+			{ icono: 'fa-money-check-dollar text-teal-600', texto: 'Valorizaciones por pagar', n: valsFiltradas.filter((v) => v.estado === 'aprobada').length, ir: () => (tab = 'pagos') },
 			{ icono: 'fa-triangle-exclamation text-violet-500', texto: 'Incidencias abiertas', n: incFiltradas.filter((i) => i.estado === 'abierta').length, ir: () => (tab = 'incidencias') },
 			{ icono: 'fa-clipboard-list text-emerald-600', texto: 'Evaluaciones pendientes del mes', n: [...new Set(vigentesFiltrados.map((c) => c.id_subcontratista))].filter((id) => !evaluadosMes.has(id)).length, ir: () => (tab = 'evaluaciones') }
 		];
@@ -331,6 +363,7 @@
 		goto(args.contrato ? `/rrhh/subcontratistas/nuevo?id=${args.contrato.id_subcontrato}` : `/rrhh/subcontratistas/nuevo${args.idSub ? `?sub=${args.idSub}` : ''}`);
 	let mVal = $state<{ open: boolean; val: Valorizacion | null; idContrato: number | null }>({ open: false, val: null, idContrato: null });
 	let mPago = $state<{ open: boolean; val: Valorizacion | null }>({ open: false, val: null });
+	let observar = $state<Valorizacion | null>(null);
 	let mEval = $state<{ open: boolean; ev: EvaluacionSub | null; idSub: number | null }>({ open: false, ev: null, idSub: null });
 	let mInc = $state<{ open: boolean; inc: Incidencia | null }>({ open: false, inc: null });
 	let mDoc = $state<{ open: boolean; doc: DocumentoSub | null; idSub: number | null }>({ open: false, doc: null, idSub: null });
@@ -389,6 +422,23 @@
 			await eliminarDetalle(supabase, tabla, id);
 			toast.success('Eliminado.');
 		});
+	const aprobar = (v: Valorizacion) =>
+		pedir('Aprobar valorización', `¿Aprobar la ${etiquetaValorizacion(v).label} por ${fmt(v.monto_neto, monedaDe(v))}? Quedará lista para pagar y ya no se podrán cambiar sus montos.`, 'Aprobar', async () => {
+			await aprobarValorizacion(supabase, v.id_valorizacion);
+			toast.success('Valorización aprobada.');
+		}, false);
+	const deshacerPago = (v: Valorizacion) =>
+		pedir('Anular pago', `¿Anular el pago de la ${etiquetaValorizacion(v).label}? Volverá a "Aprobada" y se borrarán la fecha y la referencia del pago.`, 'Anular pago', async () => {
+			await anularPago(supabase, v.id_valorizacion);
+			toast.success('Pago anulado.');
+		});
+	const restaurarContrato = (c: Subcontrato) => {
+		const estado = estadoAlRestaurar(c);
+		pedir('Restaurar contrato', `El contrato volverá como "${ESTADOS_SUBCONTRATO[estado].texto}". ¿Restaurarlo?`, 'Restaurar', async () => {
+			await cambiarEstadoContrato(supabase, c.id_subcontrato, estado);
+			toast.success('Contrato restaurado.');
+		}, false);
+	};
 	const cerrarIncidencia = (i: Incidencia) =>
 		pedir('Cerrar incidencia', '¿Marcar la incidencia como cerrada con fecha de hoy?', 'Cerrar', async () => {
 			const { id_incidencia: _i, created_at: _c, ...resto } = i;
@@ -400,7 +450,7 @@
 	const subsBaja = $derived(datos.subcontratistas.filter((s) => s.estado === 'baja'));
 	const contratosBaja = $derived(datos.contratos.filter((c) => c.estado === 'baja'));
 
-	const ACCIONES = [
+	const TODAS_ACCIONES = [
 		{ icono: 'fa-user-plus', texto: 'Nuevo Subcontratista', fn: () => abrirContrato({ contrato: null, idSub: null }) },
 		{ icono: 'fa-file-signature', texto: 'Nuevo Contrato', fn: () => abrirContrato({ contrato: null, idSub: null }) },
 		{ icono: 'fa-file-invoice-dollar', texto: 'Registrar Valorización', fn: () => (mVal = { open: true, val: null, idContrato: null }) },
@@ -410,6 +460,7 @@
 		{ icono: 'fa-file-arrow-up', texto: 'Subir Documento', fn: () => (mDoc = { open: true, doc: null, idSub: null }) },
 		{ icono: 'fa-file-excel', texto: 'Generar Reporte', fn: () => void exportarExcel() }
 	];
+	const ACCIONES = TODAS_ACCIONES.filter((a) => puedeAprobar || a.texto !== 'Registrar Pago');
 
 	// ── Reporte Excel (lo filtrado) ──
 	let exportando = $state(false);
@@ -428,12 +479,12 @@
 				});
 				filas.forEach((f) => ws.addRow(f));
 			};
-			hoja('Subcontratistas', [['RUC', 14], ['Subcontratista', 34], ['Especialidad', 20], ['Representante', 26], ['Contacto', 22], ['Teléfono', 14], ['Obras', 36], ['Estado', 12], ['Contratos activos', 10], ['Monto vigente (S/)', 16], ['Trabajadores', 10]],
-				subsFiltrados.map((s) => { const r = resumenSub(s); return [s.proveedor?.ruc ?? '', nombreSub(s), s.especialidad, s.representante ?? '', s.proveedor?.contacto ?? '', s.proveedor?.telefono ?? '', r.obras.join(' | '), ESTADO_SUB[r.estado].texto, r.activos, r.monto, r.trabajadores]; }));
+			hoja('Subcontratistas', [['RUC', 14], ['Subcontratista', 34], ['Especialidad', 20], ['Representante', 26], ['Contacto', 22], ['Teléfono', 14], ['Obras', 36], ['Estado', 12], ['Contratos activos', 10], ['Monto vigente (S/)', 16], ['Monto vigente (US$)', 16], ['Trabajadores', 10]],
+				subsFiltrados.map((s) => { const r = resumenSub(s); return [s.proveedor?.ruc ?? '', nombreSub(s), s.especialidad, s.representante ?? '', s.proveedor?.contacto ?? '', s.proveedor?.telefono ?? '', r.obras.join(' | '), ESTADO_SUB[r.estado].texto, r.activos, r.montos.PEN, r.montos.USD, r.trabajadores]; }));
 			hoja('Contratos', [['N°', 14], ['Subcontratista', 34], ['Obra / Proyecto', 30], ['Tipo', 14], ['Modalidad', 22], ['Inicio', 12], ['Fin', 12], ['Moneda', 8], ['Monto', 14], ['Estado', 12]],
 				contratosFiltrados.map((c) => [c.numero ?? '', nombreSub(subPorId.get(c.id_subcontratista)), nombreCentroSub(c.centro), etiquetaDe(TIPOS_CONTRATO, c.tipo_contrato), MODALIDADES.find((m) => m.value === c.modalidad_pago)?.label ?? '', fmtFecha(c.fecha_inicio), fmtFecha(c.fecha_fin), c.moneda, c.monto, ESTADOS_SUBCONTRATO[estadoVisible(c, hoy)].texto]));
-			hoja('Valorizaciones', [['Contrato', 16], ['Subcontratista', 34], ['N°', 6], ['Fecha', 12], ['Bruto', 14], ['Amortización', 14], ['Retención', 14], ['Penalidad', 12], ['Neto', 14], ['Estado', 12], ['Fecha de pago', 13]],
-				valsFiltradas.map((v) => { const c = contratoPorId.get(v.id_subcontrato)!; return [c.numero ?? '', nombreSub(subPorId.get(c.id_subcontratista)), v.numero, fmtFecha(v.fecha), v.monto_bruto, v.amortizacion, v.retencion, v.penalidad, v.monto_neto, ESTADOS_VALORIZACION[v.estado].texto, fmtFecha(v.fecha_pago)]; }));
+			hoja('Valorizaciones', [['Contrato', 16], ['Subcontratista', 34], ['N°', 6], ['Fecha', 12], ['Moneda', 8], ['Bruto', 14], ['Amortización', 14], ['Retención', 14], ['Penalidad', 12], ['Neto', 14], ['Estado', 12], ['Revisado por', 24], ['Fecha de pago', 13], ['Referencia', 18]],
+				valsFiltradas.map((v) => { const c = contratoPorId.get(v.id_subcontrato)!; return [c.numero ?? '', nombreSub(subPorId.get(c.id_subcontratista)), v.numero, fmtFecha(v.fecha), c.moneda, v.monto_bruto, v.amortizacion, v.retencion, v.penalidad, v.monto_neto, ESTADOS_VALORIZACION[v.estado].texto, v.revisado_por ?? '', fmtFecha(v.fecha_pago), v.referencia_pago ?? '']; }));
 			const buffer = (await wb.xlsx.writeBuffer()) as ArrayBuffer;
 			const [{ guardarArchivoBinario }, { arrayBufferToBase64 }] = await Promise.all([import('$lib/shared/saveFile'), import('$lib/shared/base64')]);
 			await guardarArchivoBinario(arrayBufferToBase64(buffer), `Subcontratistas_${hoy}.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -445,16 +496,22 @@
 	}
 </script>
 
+<svelte:window onresize={() => (menuFila = null)} onscrollcapture={() => (menuFila = null)} />
+
 <svelte:head>
 	<title>Subcontratistas | Recursos Humanos - Construni ERP</title>
 </svelte:head>
 
 {#snippet tarjeta(icono: string, color: string, titulo: string, valor: string, detalle: string)}
-	<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-3 flex items-center gap-2.5 min-w-0">
+	{@const compacto = valor.includes(' + ') || valor.length > 11}
+	<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-3 flex flex-col items-start sm:flex-row sm:items-center gap-2.5 min-w-0">
 		<div class={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${color}`}><i class={`fas ${icono} text-base`}></i></div>
-		<div class="min-w-0 flex-1">
+		<div class="min-w-0 w-full sm:w-auto sm:flex-1">
 			<div class="text-[11px] font-semibold text-slate-600 leading-tight truncate" title={titulo}>{titulo}</div>
-			<div class="text-xl font-extrabold text-slate-800 leading-tight truncate" title={valor}>{valor}</div>
+			<!-- Una línea por moneda; la letra se achica en montos largos para que nunca se corten. -->
+			{#each valor.split(' + ') as v, i}
+				<div class={`font-extrabold text-slate-800 leading-tight break-words ${compacto ? 'text-sm' : 'text-xl'}`} title={valor}>{i ? '+ ' : ''}{v}</div>
+			{/each}
 			<div class="text-[11px] text-slate-400 truncate" title={detalle}>{detalle}</div>
 		</div>
 	</div>
@@ -506,10 +563,10 @@
 
 {#snippet menu(id: string, opciones: { texto: string; icono: string; fn: () => void; peligro?: boolean; href?: string | null }[])}
 	<div class="relative">
-		<button type="button" aria-label="Acciones" onclick={() => (menuFila = menuFila === id ? null : id)} class="w-7 h-7 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"><i class="fas fa-ellipsis-vertical"></i></button>
+		<button type="button" aria-label="Acciones" aria-haspopup="menu" aria-expanded={menuFila === id} onclick={(e) => alternarMenu(id, e, opciones.length)} class="w-7 h-7 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"><i class="fas fa-ellipsis-vertical"></i></button>
 		{#if menuFila === id}
 			<button type="button" class="fixed inset-0 z-20 cursor-default" aria-label="Cerrar menú" onclick={() => (menuFila = null)}></button>
-			<div class="absolute right-0 top-8 z-30 w-48 bg-white border border-slate-200 rounded-xl shadow-lg py-1 text-left">
+			<div style={menuEstilo} class="fixed z-30 w-48 bg-white border border-slate-200 rounded-xl shadow-lg py-1 text-left">
 				{#each opciones as o}
 					{#if o.href}
 						<a href={o.href} target="_blank" rel="noopener noreferrer" onclick={() => (menuFila = null)} class="flex items-center gap-2 px-3 py-2 text-xs text-slate-700 hover:bg-blue-50"><i class={`fas ${o.icono} w-4 text-blue-600`}></i>{o.texto}</a>
@@ -577,7 +634,7 @@
 								<tr class="border-t border-slate-100 [&_td]:px-2 [&_td]:py-2">
 									<td>{c.numero || `#${c.id_subcontrato}`}</td><td class="font-semibold text-slate-700">{nombreSub(subPorId.get(c.id_subcontratista))}</td><td>{nombreCentroSub(c.centro)}</td><td>{fmtFecha(c.fecha_inicio)} – {fmtFecha(c.fecha_fin)}</td><td class="text-right tabular-nums">{fmt(c.monto, c.moneda)}</td>
 									<td class="text-right whitespace-nowrap">
-										<button type="button" onclick={() => pedir('Restaurar contrato', '¿Restaurar este contrato como activo?', 'Restaurar', async () => { await cambiarEstadoContrato(supabase, c.id_subcontrato, 'activo'); toast.success('Restaurado.'); }, false)} class="px-2 py-1 rounded-lg bg-blue-50 text-blue-700 font-semibold hover:bg-blue-100">Restaurar</button>
+										<button type="button" onclick={() => restaurarContrato(c)} class="px-2 py-1 rounded-lg bg-blue-50 text-blue-700 font-semibold hover:bg-blue-100">Restaurar</button>
 										<button type="button" onclick={() => (confirmarAdmin = { titulo: 'Eliminar contrato permanentemente', mensaje: 'Se borrará el contrato con sus valorizaciones e incidencias. Ingresa el correo y la contraseña de un administrador.', accion: () => eliminarContratoPermanente(supabase, c.id_subcontrato) })} class="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100 ml-1">Eliminar permanentemente</button>
 									</td>
 								</tr>
@@ -592,13 +649,13 @@
 	{:else}
 		<div class="p-4 sm:p-6 flex flex-col gap-4">
 			<!-- Tarjetas -->
-			<div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+			<div class="grid grid-cols-2 md:grid-cols-3 2xl:grid-cols-6 gap-3">
 				{@render tarjeta('fa-users', 'bg-blue-50 text-blue-600', 'Total Subcontratistas', String(kpis.total), `Con contrato vigente: ${kpis.conContrato}`)}
 				{@render tarjeta('fa-file-circle-check', 'bg-emerald-50 text-emerald-600', 'Contratos Activos', String(kpis.activos), 'En ejecución')}
 				{@render tarjeta('fa-triangle-exclamation', 'bg-orange-50 text-orange-500', 'Por Vencer (30 días)', String(kpis.porVencer), 'Contratos')}
 				{@render tarjeta('fa-calendar-xmark', 'bg-rose-50 text-rose-500', 'Contratos Vencidos', String(kpis.vencidos), 'Requieren atención')}
-				{@render tarjeta('fa-sack-dollar', 'bg-teal-50 text-teal-600', 'Total por Pagar', fmt(kpis.porPagar), 'Valorizaciones por pagar')}
-				{@render tarjeta('fa-money-check-dollar', 'bg-violet-50 text-violet-600', 'Pagos del Mes', fmt(kpis.pagosMes), 'A subcontratistas')}
+				{@render tarjeta('fa-sack-dollar', 'bg-teal-50 text-teal-600', 'Total por Pagar', kpis.porPagar, kpis.porAprobar ? `Aprobadas · ${kpis.porAprobar} por aprobar` : 'Valorizaciones aprobadas')}
+				{@render tarjeta('fa-money-check-dollar', 'bg-violet-50 text-violet-600', 'Pagos del Mes', kpis.pagosMes, 'A subcontratistas')}
 			</div>
 
 			<!-- Pestañas -->
@@ -673,7 +730,7 @@
 								<table class="w-full text-xs">
 									<thead>
 										<tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap">
-											<th>RUC</th><th>Subcontratista</th><th>Especialidad</th><th>Obra / Proyecto</th><th>Tipo de Contrato</th><th>Modalidad de Pago</th><th>Estado</th><th class="text-center">Contratos Activos</th><th class="text-right">Monto Estimado (S/)</th><th class="text-center">Acciones</th>
+											<th>RUC</th><th>Subcontratista</th><th>Especialidad</th><th>Obra / Proyecto</th><th>Tipo de Contrato</th><th>Modalidad de Pago</th><th>Estado</th><th class="text-center">Contratos Activos</th><th class="text-right">Monto Vigente</th><th class="text-center">Acciones</th>
 										</tr>
 									</thead>
 									<tbody>
@@ -688,7 +745,7 @@
 												<td class="text-slate-600 whitespace-nowrap">{r.modalidad}</td>
 												<td>{@render badge(ESTADO_SUB[r.estado].texto, ESTADO_SUB[r.estado].clase)}</td>
 												<td class="text-center font-semibold text-slate-700">{r.activos}</td>
-												<td class="text-right tabular-nums text-slate-700 whitespace-nowrap">{r.monto ? fmtCorto(r.monto) : '—'}</td>
+												<td class="text-right tabular-nums text-slate-700 whitespace-nowrap">{#if r.activos}{#each textoMontos(r.montos).split(' + ') as m}<div>{m}</div>{/each}{:else}—{/if}</td>
 												<td class="text-center">
 													{@render menu(`s${s.id_subcontratista}`, [
 														{ texto: 'Editar', icono: 'fa-pen', fn: () => (mSub = { open: true, sub: s }) },
@@ -758,15 +815,23 @@
 							<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
 								{@render cabecera('Pagos a Subcontratistas', { texto: 'Ver reporte', fn: () => (tab = 'pagos') })}
 								<div class="grid grid-cols-3 gap-1 text-center mb-2">
-									<div><div class="text-[10px] text-slate-400">Total pagado {hoy.slice(0, 4)}</div><div class="text-xs font-bold text-slate-800 truncate">{fmt(pagosResumen.anio)}</div></div>
-									<div><div class="text-[10px] text-slate-400">Pagado este mes</div><div class="text-xs font-bold text-emerald-600 truncate">{fmt(pagosResumen.mes)}</div></div>
-									<div><div class="text-[10px] text-slate-400">Pendiente de pago</div><div class="text-xs font-bold text-amber-600 truncate">{fmt(pagosResumen.pendiente)}</div></div>
+									<div><div class="text-[10px] text-slate-400">Total pagado {hoy.slice(0, 4)}</div><div class="text-xs font-bold text-slate-800">{pagosResumen.anio}</div></div>
+									<div><div class="text-[10px] text-slate-400">Pagado este mes</div><div class="text-xs font-bold text-emerald-600">{pagosResumen.mes}</div></div>
+									<div><div class="text-[10px] text-slate-400">Por pagar</div><div class="text-xs font-bold text-amber-600">{pagosResumen.pendiente}</div></div>
 								</div>
-								<svg viewBox={`0 0 300 ${linea.H + 16}`} class="w-full h-auto" role="img" aria-label="Pagos de los últimos 6 meses">
+								<div class="flex items-center justify-between text-[10px] text-slate-400 mb-1">
+									<span>Últimos 6 meses ({simboloMoneda(monedaGrafico)})</span>
+									{#if monedasPagadas.length > 1}
+										<span class="flex rounded-lg border border-slate-200 overflow-hidden" role="group" aria-label="Moneda del gráfico">
+											{#each monedasPagadas as m}<button type="button" aria-pressed={m === monedaGrafico} onclick={() => (monedaElegida = m)} class={`px-2 py-0.5 font-semibold ${m === monedaGrafico ? 'bg-blue-600 text-white' : 'text-slate-500 hover:bg-slate-50'}`}>{simboloMoneda(m)}</button>{/each}
+										</span>
+									{/if}
+								</div>
+								<svg viewBox={`0 0 300 ${linea.H + 16}`} class="w-full h-auto" role="img" aria-label={`Pagos de los últimos 6 meses en ${monedaGrafico === 'USD' ? 'dólares' : 'soles'}`}>
 									<path d={linea.area} fill="#3b82f6" fill-opacity="0.08" />
 									<path d={linea.d} fill="none" stroke="#3b82f6" stroke-width="2" stroke-linejoin="round" />
 									{#each linea.pts as p}
-										<circle cx={p.x} cy={p.y} r="3" fill="#fff" stroke="#3b82f6" stroke-width="2"><title>{MESES[Number(p.mes.slice(5)) - 1]} {p.mes.slice(0, 4)}: {fmt(p.monto)}</title></circle>
+										<circle cx={p.x} cy={p.y} r="3" fill="#fff" stroke="#3b82f6" stroke-width="2"><title>{MESES[Number(p.mes.slice(5)) - 1]} {p.mes.slice(0, 4)}: {fmt(p.monto, monedaGrafico)}</title></circle>
 										<text x={p.x} y={linea.H + 13} text-anchor="middle" class="fill-slate-400" font-size="9">{MESES[Number(p.mes.slice(5)) - 1]}</text>
 									{/each}
 								</svg>
@@ -853,16 +918,16 @@
 			{:else if tab === 'pagos'}
 				{@const pg = paginar(valsFiltradas)}
 				<div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-					{@render tarjeta('fa-file-invoice-dollar', 'bg-blue-50 text-blue-600', 'Total valorizado', fmt(valsFiltradas.filter((v) => v.estado !== 'observada').reduce((t, v) => t + v.monto_bruto, 0)), 'Monto bruto')}
-					{@render tarjeta('fa-circle-check', 'bg-emerald-50 text-emerald-600', 'Pagado', fmt(valsFiltradas.filter((v) => v.estado === 'pagada').reduce((t, v) => t + v.monto_neto, 0)), 'Neto pagado')}
-					{@render tarjeta('fa-hourglass-half', 'bg-amber-50 text-amber-600', 'Por pagar', fmt(pagosResumen.pendiente), 'Pendientes y aprobadas')}
-					{@render tarjeta('fa-vault', 'bg-violet-50 text-violet-600', 'Retenciones acumuladas', fmt(valsFiltradas.filter((v) => v.estado !== 'observada').reduce((t, v) => t + v.retencion, 0)), 'Garantía retenida')}
+					{@render tarjeta('fa-file-invoice-dollar', 'bg-blue-50 text-blue-600', 'Total valorizado', montos(valsFiltradas.filter((v) => v.estado !== 'observada'), 'monto_bruto'), 'Monto bruto, sin observadas')}
+					{@render tarjeta('fa-circle-check', 'bg-emerald-50 text-emerald-600', 'Pagado', montos(valsFiltradas.filter((v) => v.estado === 'pagada')), 'Neto pagado')}
+					{@render tarjeta('fa-hourglass-half', 'bg-amber-50 text-amber-600', 'Por pagar', pagosResumen.pendiente, `Aprobadas · ${valsFiltradas.filter((v) => v.estado === 'pendiente').length} por aprobar`)}
+					{@render tarjeta('fa-vault', 'bg-violet-50 text-violet-600', 'Retenciones acumuladas', montos(valsFiltradas.filter((v) => v.estado !== 'observada'), 'retencion'), 'Garantía retenida')}
 				</div>
 				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
 					<div class="flex flex-wrap items-center justify-between gap-2 mb-3">
 						<h3 class="text-sm font-bold text-slate-800">Pagos y Valorizaciones</h3>
 						<div class="flex gap-2">
-							<button type="button" onclick={() => (mPago = { open: true, val: null })} class="h-8 px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"><i class="fas fa-money-bill-wave mr-1 text-emerald-600"></i>Registrar pago</button>
+							{#if puedeAprobar}<button type="button" onclick={() => (mPago = { open: true, val: null })} class="h-8 px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"><i class="fas fa-money-bill-wave mr-1 text-emerald-600"></i>Registrar pago</button>{/if}
 							<button type="button" onclick={() => (mVal = { open: true, val: null, idContrato: null })} class="h-8 px-3 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"><i class="fas fa-plus mr-1"></i>Registrar valorización</button>
 						</div>
 					</div>
@@ -878,16 +943,23 @@
 										<td class="text-center">{v.numero}</td>
 										<td class="whitespace-nowrap">{fmtFecha(v.fecha)}</td>
 										<td class="text-right tabular-nums whitespace-nowrap">{fmt(v.monto_bruto, c.moneda)}</td>
-										<td class="text-right tabular-nums whitespace-nowrap text-rose-600" title={`Adelanto ${fmt(v.amortizacion)} · Retención ${fmt(v.retencion)} · Penalidad ${fmt(v.penalidad)}`}>− {fmt(v.amortizacion + v.retencion + v.penalidad, c.moneda)}</td>
+										<td class="text-right tabular-nums whitespace-nowrap text-rose-600" title={`Adelanto ${fmt(v.amortizacion, c.moneda)} · Retención ${fmt(v.retencion, c.moneda)} · Penalidad ${fmt(v.penalidad, c.moneda)}`}>− {fmt(v.amortizacion + v.retencion + v.penalidad, c.moneda)}</td>
 										<td class="text-right tabular-nums whitespace-nowrap font-bold text-slate-800">{fmt(v.monto_neto, c.moneda)}</td>
-										<td>{@render badge(ESTADOS_VALORIZACION[v.estado].texto, ESTADOS_VALORIZACION[v.estado].clase)}</td>
+										<td>
+											{@render badge(ESTADOS_VALORIZACION[v.estado].texto, ESTADOS_VALORIZACION[v.estado].clase)}
+											{#if v.estado === 'observada' && v.comentario_revision}<div class="text-[10px] text-rose-600 mt-0.5 max-w-[11rem] line-clamp-2" title={v.comentario_revision}>{v.comentario_revision}</div>
+											{:else if v.revisado_por && v.estado !== 'pendiente'}<div class="text-[10px] text-slate-400 mt-0.5 truncate max-w-[11rem]" title={`Aprobó ${v.revisado_por}`}>Aprobó {v.revisado_por}</div>{/if}
+										</td>
 										<td class="whitespace-nowrap">{fmtFecha(v.fecha_pago)}{#if v.referencia_pago}<div class="text-[10px] text-slate-400">{v.referencia_pago}</div>{/if}</td>
 										<td class="text-center">
 											{@render menu(`v${v.id_valorizacion}`, [
-												...(v.estado !== 'pagada' ? [{ texto: 'Registrar pago', icono: 'fa-money-bill-wave', fn: () => (mPago = { open: true, val: v }) }] : []),
-												{ texto: 'Editar', icono: 'fa-pen', fn: () => (mVal = { open: true, val: v, idContrato: null }) },
+												...(puedeAprobar && v.estado === 'pendiente' ? [{ texto: 'Aprobar', icono: 'fa-circle-check', fn: () => aprobar(v) }] : []),
+												...(puedeAprobar && v.estado === 'aprobada' ? [{ texto: 'Registrar pago', icono: 'fa-money-bill-wave', fn: () => (mPago = { open: true, val: v }) }] : []),
+												...(puedeAprobar && (v.estado === 'pendiente' || v.estado === 'aprobada') ? [{ texto: 'Observar', icono: 'fa-comment-dots', fn: () => (observar = v) }] : []),
+												...(valorizacionEditable(v) ? [{ texto: v.estado === 'observada' ? 'Corregir' : 'Editar', icono: 'fa-pen', fn: () => (mVal = { open: true, val: v, idContrato: null }) }] : []),
 												{ texto: 'Ver sustento', icono: 'fa-paperclip', fn: () => {}, href: v.archivo_url },
-												{ texto: 'Eliminar', icono: 'fa-trash-can', fn: () => borrarDetalle('rrhh_valorizacion', v.id_valorizacion, `la valorización N° ${v.numero}`), peligro: true }
+												...(puedeAprobar && v.estado === 'pagada' ? [{ texto: 'Anular pago', icono: 'fa-rotate-left', fn: () => deshacerPago(v), peligro: true }] : []),
+												...(puedeAprobar && v.estado !== 'pagada' ? [{ texto: 'Eliminar', icono: 'fa-trash-can', fn: () => borrarDetalle('rrhh_valorizacion', v.id_valorizacion, `la valorización N° ${v.numero}`), peligro: true }] : [])
 											])}
 										</td>
 									</tr>
@@ -955,7 +1027,7 @@
 										<td class="text-slate-600 whitespace-nowrap">{etiquetaDe(TIPOS_INCIDENCIA, i.tipo)}</td>
 										<td>{@render badge(g.label, g.clase)}</td>
 										<td class="text-slate-600 min-w-[14rem]"><div class="line-clamp-2" title={i.descripcion}>{i.descripcion}</div></td>
-										<td class="text-right tabular-nums whitespace-nowrap">{i.monto_penalidad ? fmt(i.monto_penalidad) : '—'}</td>
+										<td class="text-right tabular-nums whitespace-nowrap">{i.monto_penalidad ? fmt(i.monto_penalidad, c.moneda) : '—'}</td>
 										<td>{@render badge(i.estado === 'abierta' ? 'Abierta' : 'Cerrada', i.estado === 'abierta' ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200')}</td>
 										<td class="text-center">
 											{@render menu(`i${i.id_incidencia}`, [
@@ -1028,7 +1100,8 @@
 
 <SubcontratistaModal open={mSub.open} sub={mSub.sub} {proveedores} {ocupados} usuario={usuario()} onClose={() => (mSub = { open: false, sub: null })} onSaved={() => guardado(() => (mSub = { open: false, sub: null }))} />
 <ValorizacionModal open={mVal.open} valorizacion={mVal.val} idContrato={mVal.idContrato} contratos={contratosOperativos} valorizaciones={datos.valorizaciones} {etiquetaContrato} {rucDeContrato} {hoy} usuario={usuario()} onClose={() => (mVal = { open: false, val: null, idContrato: null })} onSaved={() => guardado(() => (mVal = { open: false, val: null, idContrato: null }))} />
-<PagoModal open={mPago.open} valorizacion={mPago.val} pendientes={porPagar} etiqueta={etiquetaValorizacion} {hoy} onClose={() => (mPago = { open: false, val: null })} onSaved={() => guardado(() => (mPago = { open: false, val: null }))} />
+<PagoModal open={mPago.open} valorizacion={mPago.val} pendientes={porPagar} etiqueta={etiquetaValorizacion} {monedaDe} {hoy} onClose={() => (mPago = { open: false, val: null })} onSaved={() => guardado(() => (mPago = { open: false, val: null }))} />
+<ObservarModal valorizacion={observar} etiqueta={etiquetaValorizacion} onClose={() => (observar = null)} onSaved={() => guardado(() => (observar = null))} />
 <EvaluacionSubModal open={mEval.open} evaluacion={mEval.ev} idSubcontratista={mEval.idSub} subcontratistas={subsActivos} contratos={contratosActivos} {etiquetaContrato} {hoy} usuario={usuario()} onClose={() => (mEval = { open: false, ev: null, idSub: null })} onSaved={() => guardado(() => (mEval = { open: false, ev: null, idSub: null }))} />
 <IncidenciaModal open={mInc.open} incidencia={mInc.inc} contratos={contratosOperativos} {etiquetaContrato} {hoy} usuario={usuario()} onClose={() => (mInc = { open: false, inc: null })} onSaved={() => guardado(() => (mInc = { open: false, inc: null }))} />
 <DocumentoModal open={mDoc.open} documento={mDoc.doc} idSubcontratista={mDoc.idSub} subcontratistas={subsActivos} contratos={contratosActivos} {etiquetaContrato} usuario={usuario()} onClose={() => (mDoc = { open: false, doc: null, idSub: null })} onSaved={() => guardado(() => (mDoc = { open: false, doc: null, idSub: null }))} />

@@ -12,10 +12,69 @@ import {
 	faltantesContrato,
 	calcularFechaFin,
 	textoPlazo,
+	estadoAlRestaurar,
+	sumarPorMoneda,
+	textoMontos,
+	valorizacionEditable,
+	registrarPago,
+	observarValorizacion,
 	type DatosContrato
 } from './subcontratistas.service';
 
 const hoy = '2026-12-18';
+
+/** Contrato completo, listo para registrar. */
+const completo: DatosContrato = {
+	id_subcontratista: 1, id_centro_costo: 7, numero: 'SC-1', tipo_contrato: 'servicio', modalidad_pago: 'partidas', fecha_inicio: '2026-01-01',
+	fecha_fin: '2026-06-30', moneda: 'PEN', monto: 118, incluye_igv: true, adelanto_pct: 0, retencion_pct: 5, penalidad_diaria: 0,
+	supervisor: null, alcance: null, observacion: null, archivo_url: null, fecha_contrato: null, igv_pct: 18, forma_pago: null, garantia_pct: 0,
+	valor_referencial: 100, partidas: [{ codigo: '', descripcion: 'Muro', unidad: 'm2', metrado: 1, precio_unitario: 100 }], planilla: [], duracion_meses: null,
+	clase_contrato: 'ejecucion', plazo_ejecucion: 181, plazo_unidad: 'dias_calendario', jornada: 'diurno', horario_inicio: null, horario_fin: null,
+	lugar_ejecucion: null, periodicidad_pago: null, penalidad_unidad: 'pct_diario', otras_penalidades: null, clausulas_especiales: null, objetivo: null,
+	actividades: [], entregables: [], exclusiones: [], responsabilidades: [], normas: [], observacion_alcance: null
+};
+
+describe('subcontratistas: aprobación, monedas y restauración', () => {
+	it('soles y dólares no se suman', () => {
+		const s = sumarPorMoneda([{ m: 'PEN', v: 100.1 }, { m: 'USD', v: 50 }, { m: 'PEN', v: 0.2 }] as const, (x) => x.m, (x) => x.v);
+		expect(s).toEqual({ PEN: 100.3, USD: 50 });
+		expect(textoMontos(s)).toBe('S/ 100.30 + US$ 50.00');
+		expect(textoMontos({ PEN: 0, USD: 50 })).toBe('US$ 50.00');
+		expect(textoMontos({ PEN: 0, USD: 0 })).toBe('S/ 0.00');
+	});
+
+	it('solo se corrige una valorización pendiente u observada', () => {
+		expect((['pendiente', 'observada', 'aprobada', 'pagada'] as const).map((estado) => valorizacionEditable({ estado }))).toEqual([true, true, false, false]);
+	});
+
+	it('al pagar u observar exige el dato y avisa si la fila ya no está en el estado esperado', async () => {
+		const llamadas: unknown[] = [];
+		const q = { update: (c: unknown) => (llamadas.push(c), q), eq: () => q, in: (_: string, e: string[]) => (llamadas.push(e), q), select: async () => ({ data: [], error: null }) };
+		const client = { from: () => q } as never;
+		await expect(registrarPago(client, 1, '', '')).rejects.toThrow(/fecha de pago/);
+		await expect(observarValorizacion(client, 1, ' ')).rejects.toThrow(/motivo/);
+		expect(llamadas).toHaveLength(0);
+		await expect(registrarPago(client, 1, hoy, 'OP')).rejects.toThrow(/cambió de estado/);
+		expect(llamadas[1]).toEqual(['aprobada']);
+	});
+
+	it('las filas vacías de la modalidad que no se usa no bloquean el registro', () => {
+		const vacia = { codigo: '', descripcion: '', unidad: '', metrado: 0, precio_unitario: 0 };
+		const persona = { cargo: 'Capataz', cantidad: 1, categoria: 'Capataz', sueldo: 100, beneficios: 0 };
+		expect(faltantesContrato({ ...completo, partidas: [vacia] }, 118)).toEqual(['Descripción de todas las partidas']);
+		expect(faltantesContrato({ ...completo, modalidad_pago: 'planilla', partidas: [vacia], planilla: [persona], duracion_meses: 1 }, 118)).toEqual([]);
+		expect(faltantesContrato({ ...completo, planilla: [{ ...persona, cargo: '' }] }, 118)).toEqual([]);
+		expect(faltantesContrato({ ...completo, modalidad_pago: 'mixto', duracion_meses: 1, planilla: [{ ...persona, cargo: '' }] }, 118)).toEqual(['Cargo de todo el personal']);
+	});
+
+	it('un contrato se restaura como estaba', () => {
+		expect(estadoAlRestaurar({ ...completo, estado_previo: 'borrador' })).toBe('borrador');
+		expect(estadoAlRestaurar({ ...completo, estado_previo: 'finalizado' })).toBe('finalizado');
+		// Dados de baja antes de que la base guardara el estado previo.
+		expect(estadoAlRestaurar({ ...completo, estado_previo: null })).toBe('activo');
+		expect(estadoAlRestaurar({ ...completo, id_centro_costo: null })).toBe('borrador');
+	});
+});
 
 describe('subcontratistas', () => {
 	it('estado visible, vigente y por vencer', () => {

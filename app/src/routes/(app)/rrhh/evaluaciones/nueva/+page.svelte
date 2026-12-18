@@ -15,8 +15,9 @@
 	import { hasPermiso, permisosState } from '$lib/stores/permisos.svelte';
 	import { toDriveThumbnailUrl } from '$lib/shared/drivePreview';
 	import SelectConSaldo from '$lib/shared/components/SelectConSaldo.svelte';
+	import InputConLista from '$lib/shared/components/InputConLista.svelte';
 	import ConfirmModal from '$lib/shared/components/ConfirmModal.svelte';
-	import { getPersonal, getUsuariosErp, hoyLima, etiqueta, VINCULOS, vinculoDe, TODOS_REGIMENES, type Personal } from '$lib/modules/personal/services/personal.service';
+	import { OPCIONES_CARGO, getPersonal, getUsuariosErp, hoyLima, etiqueta, VINCULOS, vinculoDe, TODOS_REGIMENES, type Personal } from '$lib/modules/personal/services/personal.service';
 	import {
 		AREAS_EVALUACION,
 		ESCALA,
@@ -32,8 +33,10 @@
 		antiguedad,
 		cumplimientoKpi,
 		enviarARevision,
+		esKpiAsistencia,
 		estadoKpi,
 		evaluacionNueva,
+		getAsistenciaPeriodo,
 		getCentrosEvaluacion,
 		getCompetencias,
 		getEvaluacion,
@@ -54,6 +57,7 @@
 		sumaCompetencias,
 		validarPaso,
 		type AccionMejora,
+		type AsistenciaPeriodo,
 		type CentroEvaluacion,
 		type Evaluacion,
 		type EvaluacionLista,
@@ -183,6 +187,19 @@
 		const n = valor === '' ? null : Number(valor);
 		ev.kpis[i].puntaje = n == null || Number.isNaN(n) ? null : Math.min(100, Math.max(0, n));
 	}
+	/** Asistencia real del periodo: se ofrece como sugerencia para el indicador, no se escribe sola. */
+	let asistencia = $state<AsistenciaPeriodo | null>(null);
+	$effect(() => {
+		const p = paso === 3 && !bloqueado ? colaborador : null;
+		const [inicio, fin] = [ev.periodo_inicio, ev.periodo_fin];
+		asistencia = null;
+		if (!p) return;
+		let vigente = true;
+		getAsistenciaPeriodo(supabase, p, inicio, fin, hoy)
+			.then((a) => vigente && (asistencia = a))
+			.catch(() => {});
+		return () => (vigente = false);
+	});
 	const conteoKpi = $derived.by(() => {
 		const c = { cumplido: 0, parcial: 0, no_cumplido: 0 };
 		for (const k of ev.kpis) {
@@ -198,6 +215,22 @@
 		const a: AccionMejora = { area: '', prioridad: 'media', objetivo: '', acciones: '', responsable: nombreUsuario(ev.id_evaluador), fecha_inicio: hoy, fecha_limite: null, recurso: 'Capacitación', estado: 'pendiente' };
 		ev.plan_mejora = [...ev.plan_mejora, a];
 	}
+	/** Responsable de una mejora: trabajadores de Personal y usuarios del ERP (se guarda el nombre). */
+	const responsables = $derived.by(() => {
+		const m = new Map<string, { value: string; label: string; detalle?: string }>();
+		for (const p of personal) {
+			const n = ([p.nombres, p.apellidos].filter(Boolean).join(' ') || p.nombre || '').trim();
+			if (n && !m.has(n)) m.set(n, { value: n, label: n, detalle: p.cargo ?? undefined });
+		}
+		for (const u of usuarios) {
+			const n = u.label.split(' · ')[0].trim();
+			if (n && !m.has(n)) m.set(n, { value: n, label: n, detalle: 'Usuario del ERP' });
+		}
+		return [...m.values()].sort((a, b) => a.label.localeCompare(b.label, 'es'));
+	});
+	/** La lista con el valor ya guardado, aunque esa persona no esté en ella. */
+	const conActual = (lista: { value: string; label: string; detalle?: string }[], actual: string) =>
+		actual && !lista.some((x) => x.value === actual) ? [{ value: actual, label: actual }, ...lista] : lista;
 	const conteoPrioridad = $derived({
 		alta: ev.plan_mejora.filter((a) => a.prioridad === 'alta' && a.estado !== 'completado').length,
 		media: ev.plan_mejora.filter((a) => a.prioridad === 'media' && a.estado !== 'completado').length,
@@ -506,7 +539,7 @@
 											<SelectConSaldo value="" options={opcionesColaborador} placeholder="Busca al colaborador…" encabezadoNombre="Colaborador" onchange={elegirColaborador} />
 										{/if}
 									</div>
-									<label class="flex flex-col gap-1"><span class={etiquetaCampo}>Puesto</span><input bind:value={ev.puesto} class={input} placeholder="Cargo del colaborador" /></label>
+									<label class="flex flex-col gap-1"><span class={etiquetaCampo}>Puesto</span><InputConLista bind:value={() => ev.puesto ?? '', (v) => (ev.puesto = v)} opciones={OPCIONES_CARGO} maxlength={120} class={input} placeholder="Cargo del colaborador" ariaLabel="Puesto" /></label>
 									<div class="flex flex-col gap-1"><span class={etiquetaCampo}>Área</span><SelectConSaldo value={ev.area ?? ''} options={AREAS_EVALUACION.map((a) => ({ value: a, label: a }))} placeholder="Elige el área" onchange={(v) => (ev.area = v)} disabled={bloqueado} /></div>
 									<div class="flex flex-col gap-1 min-w-0"><span class={etiquetaCampo}>Proyecto / Obra</span><SelectConSaldo value={ev.id_centro_costo ? String(ev.id_centro_costo) : ''} options={opcionesCentro} placeholder="Elige el proyecto u obra" encabezadoNombre="Proyecto / Obra" onchange={elegirCentro} disabled={bloqueado} /></div>
 									<div class="flex flex-col gap-1"><span class={etiquetaCampo}>Periodo de Evaluación</span><SelectConSaldo value={ev.periodo} options={opcionesPeriodoEv} onchange={elegirPeriodo} disabled={bloqueado || !!ev.id_evaluacion} /></div>
@@ -672,7 +705,15 @@
 											<tr class="border-b border-slate-100">
 												<td class="px-2 py-2 text-slate-400">{i + 1}</td>
 												<td class="px-2 py-2 font-medium text-slate-800">{k.nombre}</td>
-												<td class="px-2 py-2 text-xs text-slate-500">{k.descripcion ?? ''}</td>
+												<td class="px-2 py-2 text-xs text-slate-500">
+													{k.descripcion ?? ''}
+													{#if asistencia && esKpiAsistencia(k)}
+														<div class="mt-1 text-[11px] text-slate-600">
+															Según Asistencia: {asistencia.asistidos} de {asistencia.laborables} días ({asistencia.pct}%), {asistencia.tardanzas} tardanza{asistencia.tardanzas === 1 ? '' : 's'}.
+															{#if k.resultado !== asistencia.pct}<button type="button" onclick={() => ponerResultado(i, String(asistencia!.pct))} class="font-semibold text-blue-600 hover:underline">Usar {asistencia.pct}%</button>{/if}
+														</div>
+													{/if}
+												</td>
 												<td class="px-2 py-2 text-slate-700">{k.meta}%</td>
 												<td class="px-2 py-2"><span class="flex items-center gap-1"><input type="number" min="0" step="1" value={k.resultado ?? ''} oninput={(ev2) => ponerResultado(i, (ev2.currentTarget as HTMLInputElement).value)} class="w-16 h-8 rounded border border-slate-200 px-2 text-sm text-right focus:outline-none focus:ring-2 focus:ring-blue-200" aria-label={`Resultado ${k.nombre}`} />%</span></td>
 												<td class="px-2 py-2"><span class="flex items-center gap-2"><span class="w-20 h-2 rounded-full bg-slate-100 overflow-hidden"><span class={`block h-full ${e ? ESTADOS_KPI[e].barra : ''}`} style:width={`${Math.min(100, c ?? 0)}%`}></span></span><span class="text-xs text-slate-600">{c != null ? `${c}%` : '—'}</span></span></td>
@@ -722,7 +763,7 @@
 												<td class="px-2 py-2"><select bind:value={ev.plan_mejora[i].prioridad} class={`h-8 rounded border px-1 font-semibold ${PRIORIDADES[a.prioridad].clase}`}>{#each Object.entries(PRIORIDADES) as [v, p]}<option value={v}>{p.texto}</option>{/each}</select></td>
 												<td class="px-2 py-2"><textarea bind:value={ev.plan_mejora[i].objetivo} rows="2" class="w-44 rounded border border-slate-200 px-2 py-1" placeholder="Qué debe lograr"></textarea></td>
 												<td class="px-2 py-2"><textarea bind:value={ev.plan_mejora[i].acciones} rows="2" class="w-44 rounded border border-slate-200 px-2 py-1" placeholder="Una acción por línea"></textarea></td>
-												<td class="px-2 py-2"><input bind:value={ev.plan_mejora[i].responsable} class="w-32 h-8 rounded border border-slate-200 px-2" /></td>
+												<td class="px-2 py-2"><div class="w-40"><SelectConSaldo options={conActual(responsables, a.responsable)} value={a.responsable} onchange={(v) => (ev.plan_mejora[i].responsable = v)} disabled={bloqueado} placeholder="Elige a la persona" encabezadoNombre="Responsable" claseBoton="h-8 w-full rounded border border-slate-200 bg-white px-2 text-xs flex items-center gap-1 text-left" /></div></td>
 												<td class="px-2 py-2"><input type="date" bind:value={ev.plan_mejora[i].fecha_inicio} class="h-8 rounded border border-slate-200 px-1" /></td>
 												<td class="px-2 py-2"><input type="date" bind:value={ev.plan_mejora[i].fecha_limite} class="h-8 rounded border border-slate-200 px-1" /></td>
 												<td class="px-2 py-2"><select bind:value={ev.plan_mejora[i].recurso} class="h-8 rounded border border-slate-200 px-1">{#each RECURSOS_MEJORA as r}<option value={r}>{r}</option>{/each}</select></td>

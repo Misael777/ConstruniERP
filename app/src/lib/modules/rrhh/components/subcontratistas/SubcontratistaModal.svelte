@@ -4,6 +4,9 @@
 	import { toast } from '$lib/stores/toast';
 	import { describeError } from '$lib/shared/describeError';
 	import SelectConSaldo from '$lib/shared/components/SelectConSaldo.svelte';
+	import InputConLista from '$lib/shared/components/InputConLista.svelte';
+	import { BANCOS } from '$lib/modules/personal/services/personalDocumentos.service';
+	import { VENDEDOR_SUBCONTRATISTA } from '$lib/modules/centro-costos/services/centroCostos.service';
 	import ModalBase from './ModalBase.svelte';
 	import { ESPECIALIDADES_SUB, guardarSubcontratista, type ProveedorBase, type Subcontratista } from '$lib/modules/rrhh/services/subcontratistas.service';
 
@@ -34,6 +37,8 @@
 	let prov = $state(vacioProv());
 	let ficha = $state({ especialidad: '', representante: '', representante_dni: '', direccion: '', observacion: '' });
 	let guardando = $state(false);
+	/** Cambiar el "Producto y Servicio" de un proveedor que ya tenía otro (por defecto se respeta). */
+	let clasificar = $state(false);
 
 	const deProveedor = (p: ProveedorBase) => ({
 		razon_social: p.razon_social ?? '',
@@ -48,6 +53,7 @@
 
 	$effect(() => {
 		if (!open) return;
+		clasificar = false;
 		if (sub) {
 			modo = 'existente';
 			idProveedor = String(sub.id_proveedor);
@@ -66,9 +72,16 @@
 			.filter((p) => !ocupados.has(p.id_proveedor) || p.id_proveedor === sub?.id_proveedor)
 			.map((p) => ({ value: String(p.id_proveedor), label: p.razon_social, detalle: p.ruc ? `RUC ${p.ruc}` : 'Sin RUC' }))
 	);
+	/** "Producto y Servicio" actual del proveedor, si es otro distinto al de subcontratistas. */
+	const otroServicio = $derived.by(() => {
+		if (modo !== 'existente' || !idProveedor) return '';
+		const v = (proveedores.find((p) => String(p.id_proveedor) === idProveedor) ?? sub?.proveedor)?.vendedor?.trim() ?? '';
+		return v === VENDEDOR_SUBCONTRATISTA ? '' : v;
+	});
 	const opcionesEspecialidad = ESPECIALIDADES_SUB.map((e) => ({ value: e, label: e }));
 
 	function elegirProveedor(v: string) {
+		clasificar = false;
 		idProveedor = v;
 		const p = proveedores.find((x) => String(x.id_proveedor) === v);
 		prov = p ? deProveedor(p) : vacioProv();
@@ -78,7 +91,7 @@
 		if (modo === 'existente' && !idProveedor) return toast.error('Elige el proveedor.');
 		guardando = true;
 		try {
-			const id = await guardarSubcontratista(supabase, { id: sub?.id_subcontratista, idProveedor: modo === 'existente' ? Number(idProveedor) : null, proveedor: prov, ficha, usuario });
+			const id = await guardarSubcontratista(supabase, { id: sub?.id_subcontratista, idProveedor: modo === 'existente' ? Number(idProveedor) : null, proveedor: prov, ficha, clasificar, usuario });
 			toast.success(sub ? 'Subcontratista actualizado.' : 'Subcontratista registrado.');
 			onSaved(id);
 		} catch (err) {
@@ -116,10 +129,16 @@
 		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Correo<input class={IN} type="email" bind:value={prov.email} maxlength="100" /></label>
 		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Dirección<input class={IN} bind:value={ficha.direccion} maxlength="250" /></label>
 		<div class="text-xs font-bold text-slate-800 mt-2 col-span-full">Datos bancarios</div>
-		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Banco<input class={IN} bind:value={prov.banco} maxlength="100" /></label>
+		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Banco<InputConLista bind:value={prov.banco} opciones={BANCOS} maxlength={100} placeholder="Elige o escribe el banco" ariaLabel="Banco" disabled={modo === 'existente' && !idProveedor} class={IN} /></label>
 		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">N° de cuenta<input class={IN} bind:value={prov.cuenta_banco} maxlength="50" /></label>
 		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600 sm:col-span-2">CCI<input class={IN} bind:value={prov.cci} maxlength="30" /></label>
 		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600 sm:col-span-2">Observaciones<textarea class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" rows="2" bind:value={ficha.observacion}></textarea></label>
 	</fieldset>
+	{#if otroServicio}
+		<label class="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+			<input type="checkbox" bind:checked={clasificar} class="mt-0.5" />
+			<span>En Proveedores figura como <b>{otroServicio}</b>. Marca esta casilla para cambiarlo a <b>{VENDEDOR_SUBCONTRATISTA}</b> y que aparezca como Subcontratista en Transacciones.</span>
+		</label>
+	{/if}
 	{#if modo === 'existente'}<p class="text-[11px] text-slate-400">Los datos de empresa y banco se guardan también en Proveedores.</p>{/if}
 </ModalBase>

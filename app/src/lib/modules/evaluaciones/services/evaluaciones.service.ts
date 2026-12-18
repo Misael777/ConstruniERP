@@ -6,6 +6,9 @@
  * Tablas: rrhh_competencia, rrhh_kpi, rrhh_evaluacion (migración 20261217120000_rrhh_evaluaciones.sql).
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { calcularAsistencia, getMarcas, type DiaAsistencia } from '$lib/modules/asistencia/services/asistencia.service';
+import type { Horario } from '$lib/modules/personal/services/horarios.service';
+import type { Personal } from '$lib/modules/personal/services/personal.service';
 
 // ─────────────────────────── Tipos ───────────────────────────
 
@@ -224,6 +227,43 @@ export const ESTADOS_KPI: Record<EstadoKpi, { texto: string; color: string; barr
 	no_cumplido: { texto: 'No cumplidos', color: '#ef4444', barra: 'bg-rose-500' }
 };
 
+/** El indicador de asistencia se reconoce por su nombre (los KPIs son configurables). */
+export const esKpiAsistencia = (k: Pick<KpiEvaluado, 'nombre'>) => /asistencia/i.test(k.nombre);
+
+export interface AsistenciaPeriodo {
+	laborables: number;
+	asistidos: number;
+	tardanzas: number;
+	/** % de días laborables con asistencia. */
+	pct: number;
+}
+/** Corrección del residente en el Tareo para un día (o feriado registrado). */
+export type AjusteDia = 'asistio' | 'feriado' | 'sin_trabajo' | 'falta';
+/**
+ * Asistencia del periodo para sugerir el KPI, sobre los días del horario ya transcurridos. Manda la corrección del Tareo;
+ * si no hay, cuentan las marcas. Un feriado trabajado cuenta como asistido y uno sin marcas no cuenta.
+ * null = no se puede calcular (sin horario fijo o sin días laborables).
+ */
+export function asistenciaPeriodo(
+	dias: Pick<DiaAsistencia, 'fecha' | 'programado' | 'estado' | 'marcas' | 'tardanza'>[],
+	ajustes: ReadonlyMap<string, AjusteDia>
+): AsistenciaPeriodo | null {
+	let laborables = 0;
+	let asistidos = 0;
+	let tardanzas = 0;
+	for (const d of dias) {
+		if (!d.programado || d.estado === 'fuera_contrato') continue;
+		const ajuste = ajustes.get(d.fecha);
+		const asistio = ajuste === 'asistio' || (ajuste !== 'falta' && d.marcas.length > 0);
+		if (!asistio && (ajuste === 'feriado' || ajuste === 'sin_trabajo' || (!ajuste && d.estado === 'en_curso'))) continue;
+		laborables++;
+		if (!asistio) continue;
+		asistidos++;
+		if (d.tardanza > 0) tardanzas++;
+	}
+	return laborables ? { laborables, asistidos, tardanzas, pct: Math.round((asistidos / laborables) * 100) } : null;
+}
+
 /** Puntaje ponderado de un KPI (puntaje × peso ÷ 100). */
 export function ponderadoKpi(k: KpiEvaluado): number {
 	return k.puntaje == null ? 0 : r1((k.puntaje * k.peso) / 100);
@@ -392,6 +432,26 @@ const aLista = (r: any): EvaluacionLista => ({
 	evaluador: Array.isArray(r.evaluador) ? r.evaluador[0] : r.evaluador
 });
 
+/** Asistencia real del trabajador en el periodo (marcas, horario, feriados y correcciones del Tareo). */
+export async function getAsistenciaPeriodo(
+	client: SupabaseClient,
+	p: Pick<Personal, 'id_personal' | 'pin' | 'id_horario' | 'fecha_ingreso' | 'fecha_cese'>,
+	desde: string,
+	hasta: string,
+	hoy: string
+): Promise<AsistenciaPeriodo | null> {
+	if (!p.id_horario || !p.pin) return null;
+	const [marcas, horario, corregidos] = await Promise.all([
+		getMarcas(client, p.pin, desde, hasta),
+		client.from('horario').select('*, horario_dia(*)').eq('id_horario', p.id_horario).single(),
+		client.rpc('fn_rrhh_dias_corregidos', { p_id_personal: p.id_personal, p_desde: desde, p_hasta: hasta })
+	]);
+	const error = horario.error ?? corregidos.error;
+	if (error) throw error;
+	const ajustes = new Map<string, AjusteDia>(((corregidos.data ?? []) as { fecha: string; estado: AjusteDia }[]).map((x) => [x.fecha, x.estado]));
+	return asistenciaPeriodo(calcularAsistencia(marcas, horario.data as Horario, desde, hasta, hoy, { ingreso: p.fecha_ingreso, cese: p.fecha_cese }), ajustes);
+}
+
 export async function getCompetencias(client: SupabaseClient, soloActivas = false): Promise<Competencia[]> {
 	let q = client.from('rrhh_competencia').select('*').order('tipo', { ascending: false }).order('orden').order('nombre');
 	if (soloActivas) q = q.eq('activo', true);
@@ -496,12 +556,18 @@ function aFila(e: Evaluacion) {
 	};
 }
 
+/** RLS no da error cuando no deja tocar la fila: simplemente no cambia nada. Esto lo convierte en un aviso claro. */
+function exigirCambio(filas: unknown[] | null) {
+	if (!filas?.length) throw new Error('No se guardó el cambio: el registro ya cambió de estado o no tienes permiso. Recarga la página.');
+}
+
 /** Inserta o actualiza. Devuelve el id. Un trabajador tiene una sola evaluación por tipo y periodo. */
 export async function guardarEvaluacion(client: SupabaseClient, e: Evaluacion, usuario: string | null): Promise<number> {
 	const fila = aFila(e);
 	if (e.id_evaluacion) {
-		const { error } = await client.from('rrhh_evaluacion').update(fila).eq('id_evaluacion', e.id_evaluacion);
+		const { data, error } = await client.from('rrhh_evaluacion').update(fila).eq('id_evaluacion', e.id_evaluacion).select('id_evaluacion');
 		if (error) throw traducirError(error);
+		exigirCambio(data);
 		return e.id_evaluacion;
 	}
 	const { data, error } = await client.from('rrhh_evaluacion').insert({ ...fila, usuario }).select('id_evaluacion').single();
@@ -525,10 +591,10 @@ export async function enviarARevision(client: SupabaseClient, e: Evaluacion, usu
 	);
 }
 
-/** RR. HH. aprueba u observa (con comentario). */
+/** RR. HH. aprueba u observa (con comentario) una evaluación enviada a revisión. */
 export async function revisarEvaluacion(client: SupabaseClient, ev: Evaluacion, decision: 'aprobada' | 'observada', comentario: string, usuario: string | null): Promise<void> {
 	if (!ev.id_evaluacion) throw new Error('La evaluación no está guardada.');
-	const { error } = await client
+	const { data, error } = await client
 		.from('rrhh_evaluacion')
 		.update({
 			estado: decision,
@@ -537,13 +603,17 @@ export async function revisarEvaluacion(client: SupabaseClient, ev: Evaluacion, 
 			revisado_por: usuario,
 			historial: [...ev.historial, evento(decision === 'aprobada' ? 'Aprobada por RR. HH.' : `Observada por RR. HH.${comentario.trim() ? `: ${comentario.trim()}` : ''}`, usuario)]
 		})
-		.eq('id_evaluacion', ev.id_evaluacion);
+		.eq('id_evaluacion', ev.id_evaluacion)
+		.eq('estado', 'en_revision')
+		.select('id_evaluacion');
 	if (error) throw error;
+	exigirCambio(data);
 }
 
 export async function eliminarEvaluacion(client: SupabaseClient, id: number): Promise<void> {
-	const { error } = await client.from('rrhh_evaluacion').delete().eq('id_evaluacion', id);
+	const { data, error } = await client.from('rrhh_evaluacion').delete().eq('id_evaluacion', id).select('id_evaluacion');
 	if (error) throw error;
+	exigirCambio(data);
 }
 
 export interface CentroEvaluacion {

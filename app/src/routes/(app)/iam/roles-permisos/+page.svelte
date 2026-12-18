@@ -66,7 +66,8 @@
 				{ key: 'ver_rrhh_huelleros', label: 'Huelleros' },
 				{ key: 'ver_rrhh_horarios', label: 'Horarios' },
 				// 17/12/2026: submódulos nuevos de Recursos Humanos (migración 20261217100000_permisos_recursos_humanos.sql).
-				{ key: 'ver_rrhh_subcontratistas', label: 'Subcontratistas (fichas, contratos, valorizaciones y pagos)' },
+				{ key: 'ver_rrhh_subcontratistas', label: 'Subcontratistas (ver y registrar fichas, contratos, valorizaciones e incidencias)' },
+				{ key: 'aprobar_subcontratistas', label: 'Subcontratistas: aprobar u observar valorizaciones, registrar o anular pagos y eliminarlas' },
 				{ key: 'ver_rrhh_contratos', label: 'Contratos (en construcción)' },
 				{ key: 'ver_rrhh_evaluaciones', label: 'Evaluaciones (ver y registrar evaluaciones)' },
 				{ key: 'aprobar_evaluaciones', label: 'Evaluaciones: revisar y aprobar (RR. HH.) y editar competencias y KPIs' },

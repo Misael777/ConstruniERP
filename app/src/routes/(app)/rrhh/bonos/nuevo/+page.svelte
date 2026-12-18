@@ -11,7 +11,7 @@
 	import { supabase } from '$lib/supabaseClient';
 	import { toast } from '$lib/stores/toast';
 	import { describeError } from '$lib/shared/describeError';
-	import { permisosState } from '$lib/stores/permisos.svelte';
+	import { hasPermiso, permisosState } from '$lib/stores/permisos.svelte';
 	import { toDriveThumbnailUrl } from '$lib/shared/drivePreview';
 	import SelectConSaldo from '$lib/shared/components/SelectConSaldo.svelte';
 	import ConfirmModal from '$lib/shared/components/ConfirmModal.svelte';
@@ -27,10 +27,12 @@
 		getPersonalBonos,
 		getProgramas,
 		guardarBono,
+		idUsuarioActual,
 		nombrePeriodoMes,
 		nombrePersona,
 		periodoPrograma,
 		programaVigente,
+		puedeCorregirBono,
 		sumarMesesPeriodo,
 		tipoBono,
 		validarBono,
@@ -67,6 +69,11 @@
 				const b = await getBono(supabase, id);
 				if (b.estado !== 'pendiente' && b.estado !== 'rechazado') {
 					toast.error(`Este bono está ${ESTADOS_BONO[b.estado].texto.toLowerCase()}: ya no se puede modificar.`);
+					await goto('/rrhh/bonos/solicitudes', { replaceState: true });
+					return;
+				}
+				if (!puedeCorregirBono(b, await idUsuarioActual(supabase), hasPermiso('aprobar_bonos'))) {
+					toast.error('Esta solicitud la hizo otra persona: solo puede corregirla esa persona o quien aprueba los bonos.');
 					await goto('/rrhh/bonos/solicitudes', { replaceState: true });
 					return;
 				}

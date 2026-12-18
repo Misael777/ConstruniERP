@@ -9,7 +9,7 @@
 	import { supabase } from '$lib/supabaseClient';
 	import InputConLista from '$lib/shared/components/InputConLista.svelte';
 	import {
-		CARGOS_POR_AREA,
+		OPCIONES_CARGO,
 		NIVELES_APTITUD,
 		aptitudesPorCargo,
 		type CargoHistorial,
@@ -37,7 +37,6 @@
 		oncerrar: () => void;
 	} = $props();
 
-	const OPCIONES_CARGO = CARGOS_POR_AREA.flatMap((a) => a.grupos.flatMap((g) => g.cargos.map((c) => ({ value: c, grupo: `${a.area} · ${g.grupo}` }))));
 	const clave = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
 
 	let cargo = $state('');

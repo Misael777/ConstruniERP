@@ -567,7 +567,7 @@ export async function eliminarCentroCostoPermanente(client: SupabaseClient, id: 
 
 /** Valor exacto de `proveedor.vendedor` ("Producto y Servicio" en el formulario) que clasifica a ese
  * proveedor como Subcontratista — a pedido explícito del usuario. */
-const VENDEDOR_SUBCONTRATISTA = 'SUBCONTRATISTA - OBRA';
+export const VENDEDOR_SUBCONTRATISTA = 'SUBCONTRATISTA - OBRA';
 
 /**
  * Mantiene sincronizado `centro_costo.tipo` ('proveedor' | 'subcontratista') con el campo `vendedor`

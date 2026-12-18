@@ -14,7 +14,9 @@
 	import { permisosState } from '$lib/stores/permisos.svelte';
 	import ConfirmModal from '$lib/shared/components/ConfirmModal.svelte';
 	import SelectConSaldo from '$lib/shared/components/SelectConSaldo.svelte';
-	import { hoyLima } from '$lib/modules/personal/services/personal.service';
+	import InputConLista from '$lib/shared/components/InputConLista.svelte';
+	import { OPCIONES_CARGO, hoyLima } from '$lib/modules/personal/services/personal.service';
+	import { getUnidades } from '$lib/modules/catalogo/services/catalogo.service';
 	import { subirArchivoSub } from '$lib/modules/rrhh/services/subcontratistasArchivos';
 	import SubcontratistaModal from '$lib/modules/rrhh/components/subcontratistas/SubcontratistaModal.svelte';
 	import {
@@ -55,6 +57,8 @@
 		planillaVacia,
 		sincronizarDocumentosContrato,
 		totalesSubcontrato,
+		usaPartidas as contratoUsaPartidas,
+		usaPlanilla as contratoUsaPlanilla,
 		type CentroSub,
 		type DatosContrato,
 		type ProveedorBase,
@@ -81,6 +85,7 @@
 		retencion_pct: 5,
 		penalidad_diaria: 0,
 		supervisor: '',
+		id_supervisor: null,
 		alcance: '',
 		observacion: '',
 		archivo_url: null,
@@ -126,6 +131,8 @@
 	let inicial = $state('');
 	let supervisores = $state<{ value: string; label: string; detalle?: string }[]>([]);
 
+	let unidades = $state<{ value: string; label: string; detalle?: string }[]>([]);
+
 	onMount(async () => {
 		const params = new URLSearchParams(window.location.search);
 		const id = Number(params.get('id'));
@@ -134,6 +141,7 @@
 			void getProveedoresParaSub(supabase).then((p) => (proveedores = p)).catch(() => {});
 			void getPartidasCatalogo(supabase).then((c) => (catalogo = c));
 			void getSupervisoresSub(supabase).then((x) => (supervisores = x)).catch(() => {});
+			void getUnidades(supabase).then((u) => (unidades = u.map((x) => ({ value: x.codigo, label: x.codigo, detalle: x.descripcion })))).catch(() => {});
 			if (id) {
 				const c = await getContrato(supabase, id);
 				const { id_subcontrato: _i, created_at: _c, centro: _ce, ...resto } = c;
@@ -198,7 +206,17 @@
 	const lugarDeObra = (o: CentroSub) => `${o.codigo} ${o.nombre}`.trim();
 	const conActual = (lista: { value: string; label: string; detalle?: string }[], actual: string | null) =>
 		actual && !lista.some((x) => x.value === actual) ? [{ value: actual, label: actual }, ...lista] : lista;
-	const opcionesSupervisor = $derived(conActual(supervisores, d.supervisor));
+	/** Supervisor: persona de Personal (por id). Los contratos antiguos sin enlace conservan el nombre escrito. */
+	const TEXTO_SUPERVISOR = 'texto';
+	const valorSupervisor = $derived(d.id_supervisor ? String(d.id_supervisor) : d.supervisor ? TEXTO_SUPERVISOR : '');
+	const opcionesSupervisor = $derived(
+		valorSupervisor && !supervisores.some((x) => x.value === valorSupervisor) ? [{ value: valorSupervisor, label: d.supervisor ?? '' }, ...supervisores] : supervisores
+	);
+	function elegirSupervisor(v: string) {
+		if (v === TEXTO_SUPERVISOR) return;
+		d.id_supervisor = v ? Number(v) : null;
+		d.supervisor = supervisores.find((x) => x.value === v)?.label ?? '';
+	}
 	const opcionesLugar = $derived(conActual(obras.map((o) => ({ value: lugarDeObra(o), label: lugarDeObra(o) })), d.lugar_ejecucion));
 	const opcionesPeriodicidad = $derived(conActual(PERIODICIDADES_PAGO, d.periodicidad_pago));
 	const opcionesFormaPago = $derived(conActual(FORMAS_PAGO, d.forma_pago));
@@ -212,8 +230,8 @@
 			{ value: 'mixto' as const, label: 'Mixto' }
 		].filter((m) => m.value !== 'mixto' || d.modalidad_pago === 'mixto' || inicial.includes('"modalidad_pago":"mixto"'))
 	);
-	const usaPartidas = $derived(d.modalidad_pago !== 'planilla');
-	const usaPlanilla = $derived(d.modalidad_pago !== 'partidas');
+	const usaPartidas = $derived(contratoUsaPartidas(d));
+	const usaPlanilla = $derived(contratoUsaPlanilla(d));
 	const sucio = $derived(!cargando && JSON.stringify({ d, docs, experiencia, especialidad }) !== inicial);
 	const esBorrador = $derived(!idContrato || d.estado === 'borrador');
 
@@ -258,7 +276,7 @@
 	// ── Paso 3: alcance ──
 	/** Partidas que se pueden relacionar con una actividad: las del contrato (paso 4) y las del catálogo. */
 	const partidasRel = $derived([
-		...d.partidas.filter((p) => p.descripcion.trim()).map((p) => ({ value: `${p.codigo} ${p.descripcion}`.trim(), label: `${p.codigo} ${p.descripcion}`.trim(), unidad: p.unidad, detalle: 'Del contrato' })),
+		...(usaPartidas ? d.partidas : []).filter((p) => p.descripcion.trim()).map((p) => ({ value: `${p.codigo} ${p.descripcion}`.trim(), label: `${p.codigo} ${p.descripcion}`.trim(), unidad: p.unidad, detalle: 'Del contrato' })),
 		...catalogo.map((p) => ({ value: `${p.codigo} ${p.nombre}`.trim(), label: `${p.codigo} ${p.nombre}`.trim(), unidad: p.unidad, detalle: 'Catálogo' }))
 	].filter((x, i, a) => a.findIndex((y) => y.value === x.value) === i));
 	function elegirPartidaRel(i: number, v: string) {
@@ -298,6 +316,8 @@
 		const p = catalogo[Number(v)];
 		if (p) d.partidas = [...d.partidas, { codigo: p.codigo, descripcion: p.nombre, unidad: p.unidad, metrado: 0, precio_unitario: p.precio_referencia }];
 	}
+	/** Cargos de Personal, con los de obra primero (la planilla de un subcontrato es de obra). */
+	const cargosPlanilla = [...OPCIONES_CARGO.filter((c) => c.grupo.startsWith('Obra')), ...OPCIONES_CARGO.filter((c) => !c.grupo.startsWith('Obra'))];
 	const quitar = <T,>(lista: T[], i: number) => lista.filter((_, k) => k !== i);
 
 	// ── Documentos ──
@@ -324,8 +344,9 @@
 		const n = (x: unknown) => Number(x) || 0;
 		return {
 			...d,
-			partidas: d.partidas.map((p) => ({ codigo: p.codigo.trim(), descripcion: p.descripcion.trim(), unidad: p.unidad.trim(), metrado: n(p.metrado), precio_unitario: n(p.precio_unitario) })),
-			planilla: d.planilla.map((f) => ({ cargo: f.cargo.trim(), cantidad: n(f.cantidad), categoria: f.categoria, sueldo: n(f.sueldo), beneficios: n(f.beneficios) })),
+			// De la modalidad que no se usa se conservan las filas con datos, pero no las vacías.
+			partidas: d.partidas.filter((p) => usaPartidas || p.descripcion.trim()).map((p) => ({ codigo: p.codigo.trim(), descripcion: p.descripcion.trim(), unidad: p.unidad.trim(), metrado: n(p.metrado), precio_unitario: n(p.precio_unitario) })),
+			planilla: d.planilla.filter((f) => usaPlanilla || f.cargo.trim()).map((f) => ({ cargo: f.cargo.trim(), cantidad: n(f.cantidad), categoria: f.categoria, sueldo: n(f.sueldo), beneficios: n(f.beneficios) })),
 			adelanto_pct: n(d.adelanto_pct),
 			retencion_pct: n(d.retencion_pct),
 			garantia_pct: n(d.garantia_pct),
@@ -405,6 +426,9 @@
 
 {#snippet titulo(numero: string, texto: string, nota = '')}
 	<h3 class="text-sm font-bold text-slate-800 mb-3">{numero}. {texto}{#if nota}<span class="font-normal text-slate-400"> {nota}</span>{/if}</h3>
+{/snippet}
+{#snippet selUnidad(valor: string, onchange: (v: string) => void, disabled = false)}
+	<SelectConSaldo options={conActual(unidades, valor)} value={valor} {onchange} {disabled} placeholder="Unidad" encabezadoNombre="Unidad de medida" claseBoton="h-8 w-full min-w-[4.5rem] rounded-lg border border-slate-200 bg-white px-2 text-xs flex items-center gap-1 text-left" />
 {/snippet}
 {#snippet soloLectura(valor: string)}
 	<div class="h-10 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 flex items-center text-sm text-slate-700 truncate" title={valor}>{valor || '—'}</div>
@@ -495,7 +519,7 @@
 						<div class={LB}><span>Plazo de Ejecución</span>{@render calculado(plazoTexto)}</div>
 						<label class={LB}>Fecha Inicio *<input class={IN} type="date" bind:value={d.fecha_inicio} onchange={recalcularFin} /></label>
 						<label class={LB}>Fecha Fin *<input class={IN} type="date" bind:value={d.fecha_fin} min={d.fecha_inicio || undefined} onchange={finEditado} /></label>
-						<div class={`${LB} col-span-2`}><span>Supervisor Responsable</span><SelectConSaldo options={opcionesSupervisor} value={d.supervisor ?? ''} onchange={(v) => (d.supervisor = v)} placeholder="Seleccione supervisor" /></div>
+						<div class={`${LB} col-span-2`}><span>Supervisor Responsable</span><SelectConSaldo options={opcionesSupervisor} value={valorSupervisor} onchange={elegirSupervisor} placeholder="Seleccione supervisor" /></div>
 						<label class={LB}>Garantía Fiel Cumplimiento (%)<input class={IN} type="number" min="0" max="100" step="0.01" bind:value={d.garantia_pct} /></label>
 						<div class={LB}><span>Monto de Garantía</span>{@render calculado(fmt(t.garantia))}</div>
 						<label class={LB}>Penalidad ({d.penalidad_unidad === 'pct_diario' ? '% diario' : `${sim} por día`})<input class={IN} type="number" min="0" step="0.01" bind:value={d.penalidad_diaria} /></label>
@@ -577,16 +601,17 @@
 							<button type="button" disabled={!usaPartidas} onclick={() => (d.partidas = [...d.partidas, partidaVacia()])} class="h-8 px-3 rounded-lg border border-blue-200 text-xs font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-40 whitespace-nowrap"><i class="fas fa-plus mr-1"></i>Agregar Partida</button>
 						</div>
 					</div>
+					{#if !usaPartidas && d.partidas.length}<p class="mb-2 text-[11px] text-slate-500"><i class="fas fa-circle-info mr-1 text-blue-500"></i>Estas partidas no se usan ni se suman con la modalidad "Por Planilla". Se conservan por si vuelves a cambiarla.</p>{/if}
 					<fieldset disabled={!usaPartidas} class={`flex-1 flex flex-col min-w-0 ${usaPartidas ? '' : 'opacity-50'}`}>
 						<div class="overflow-x-auto">
 							<table class="w-full text-xs">
-								<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-1.5 [&_th]:whitespace-nowrap"><th class="w-7">N°</th><th>Partida / Descripción</th><th class="w-16">Unidad</th><th class="w-20 text-right">Metrado</th><th class="w-24 text-right">Precio Unit. ({sim})</th><th class="w-24 text-right">Parcial ({sim})</th><th class="w-9 text-center">Acc.</th></tr></thead>
+								<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-1.5 [&_th]:whitespace-nowrap"><th class="w-7">N°</th><th>Partida / Descripción</th><th class="w-20">Unidad</th><th class="w-20 text-right">Metrado</th><th class="w-24 text-right">Precio Unit. ({sim})</th><th class="w-24 text-right">Parcial ({sim})</th><th class="w-9 text-center">Acc.</th></tr></thead>
 								<tbody>
 									{#each d.partidas as p, i}
 										<tr class="border-t border-slate-100 [&_td]:px-1.5 [&_td]:py-1.5">
 											<td class="text-slate-500">{i + 1}</td>
 											<td><input class="h-8 w-full min-w-[10rem] rounded-lg border border-slate-200 px-2" bind:value={p.descripcion} placeholder="Descripción de la partida" /></td>
-											<td><input class="h-8 w-full rounded-lg border border-slate-200 px-2" bind:value={p.unidad} placeholder="m2" maxlength="10" /></td>
+											<td>{@render selUnidad(p.unidad, (v) => (p.unidad = v), !usaPartidas)}</td>
 											<td><input class="h-8 w-full rounded-lg border border-slate-200 px-2 text-right tabular-nums" type="number" min="0" step="0.01" bind:value={p.metrado} /></td>
 											<td><input class="h-8 w-full rounded-lg border border-slate-200 px-2 text-right tabular-nums" type="number" min="0" step="0.01" bind:value={p.precio_unitario} /></td>
 											<td class="text-right tabular-nums font-semibold text-slate-700 whitespace-nowrap">{parcialPartida(p).toLocaleString('es-PE', { minimumFractionDigits: 2 })}</td>
@@ -613,16 +638,17 @@
 						<h3 class="text-sm font-bold text-slate-800">6B. Costo por Planilla <span class="font-normal text-slate-400">(Solo si es Por Planilla)</span></h3>
 						<button type="button" disabled={!usaPlanilla} onclick={() => (d.planilla = [...d.planilla, planillaVacia()])} class="h-8 px-3 rounded-lg border border-blue-200 text-xs font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-40 whitespace-nowrap"><i class="fas fa-plus mr-1"></i>Agregar Personal</button>
 					</div>
+					{#if !usaPlanilla && d.planilla.length}<p class="mb-2 text-[11px] text-slate-500"><i class="fas fa-circle-info mr-1 text-blue-500"></i>Este personal no se usa ni se suma con la modalidad "Por Partidas". Se conserva por si vuelves a cambiarla.</p>{/if}
 					<fieldset disabled={!usaPlanilla} class={`flex-1 flex flex-col min-w-0 ${usaPlanilla ? '' : 'opacity-50'}`}>
 						<div class="overflow-x-auto">
 							<table class="w-full text-xs">
-								<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-1.5 [&_th]:whitespace-nowrap"><th class="w-7">N°</th><th>Cargo</th><th class="w-14 text-right">Cant.</th><th class="w-28">Categoría</th><th class="w-24 text-right">Sueldo Mensual</th><th class="w-20 text-right">Beneficios</th><th class="w-24 text-right">Costo Mensual</th><th class="w-9 text-center">Acc.</th></tr></thead>
+								<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-1.5 [&_th]:whitespace-nowrap"><th class="w-7">N°</th><th>Cargo</th><th class="w-16 text-right">Cant.</th><th class="w-28">Categoría</th><th class="w-24 text-right">Sueldo Mensual</th><th class="w-20 text-right">Beneficios</th><th class="w-24 text-right">Costo Mensual</th><th class="w-9 text-center">Acc.</th></tr></thead>
 								<tbody>
 									{#each d.planilla as f, i}
 										<tr class="border-t border-slate-100 [&_td]:px-1.5 [&_td]:py-1.5">
 											<td class="text-slate-500">{i + 1}</td>
-											<td><input class="h-8 w-full min-w-[8rem] rounded-lg border border-slate-200 px-2" bind:value={f.cargo} placeholder="Ej. Operario" /></td>
-											<td><input class="h-8 w-full rounded-lg border border-slate-200 px-2 text-right tabular-nums" type="number" min="1" step="1" bind:value={f.cantidad} /></td>
+											<td><InputConLista class="h-8 w-full min-w-[8rem] rounded-lg border border-slate-200 px-2" bind:value={f.cargo} opciones={cargosPlanilla} maxlength={80} disabled={!usaPlanilla} placeholder="Elige el cargo" ariaLabel="Cargo" /></td>
+											<td><input class="h-8 w-full min-w-[3.75rem] rounded-lg border border-slate-200 px-1 text-right tabular-nums" type="number" min="1" step="1" bind:value={f.cantidad} /></td>
 											<td><SelectConSaldo options={CATEGORIAS_PLANILLA} value={f.categoria} onchange={(v) => (f.categoria = v)} disabled={!usaPlanilla} claseBoton="h-8 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs flex items-center gap-1 text-left" /></td>
 											<td><input class="h-8 w-full rounded-lg border border-slate-200 px-2 text-right tabular-nums" type="number" min="0" step="0.01" bind:value={f.sueldo} /></td>
 											<td><input class="h-8 w-full rounded-lg border border-slate-200 px-2 text-right tabular-nums" type="number" min="0" step="0.01" bind:value={f.beneficios} /></td>
@@ -761,7 +787,7 @@
 										<span class="font-normal text-slate-500">A:</span><input class={IN} type="time" bind:value={d.horario_fin} aria-label="Hora de fin" />
 									</div>
 								</div>
-								<div class={LB}><span>Supervisor Responsable (por parte de la empresa)</span><SelectConSaldo options={opcionesSupervisor} value={d.supervisor ?? ''} onchange={(v) => (d.supervisor = v)} placeholder="Seleccione supervisor" /></div>
+								<div class={LB}><span>Supervisor Responsable (por parte de la empresa)</span><SelectConSaldo options={opcionesSupervisor} value={valorSupervisor} onchange={elegirSupervisor} placeholder="Seleccione supervisor" /></div>
 								<div class={LB}><span>Lugar de Ejecución</span><SelectConSaldo options={opcionesLugar} value={d.lugar_ejecucion ?? ''} onchange={(v) => (d.lugar_ejecucion = v)} placeholder="Seleccione obra / lugar" /></div>
 							</div>
 
@@ -947,14 +973,14 @@
 							</div>
 							<div class="overflow-x-auto">
 								<table class="w-full text-xs">
-									<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-1.5 [&_th]:whitespace-nowrap"><th class="w-7">N°</th><th>Descripción de la Actividad / Trabajo</th><th class="w-56">Partida Relacionada</th><th class="w-16">Unidad</th><th class="w-24 text-right">Cantidad Estimada</th><th class="w-44">Observaciones</th><th class="w-12 text-center">Acciones</th></tr></thead>
+									<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-1.5 [&_th]:whitespace-nowrap"><th class="w-7">N°</th><th>Descripción de la Actividad / Trabajo</th><th class="w-56">Partida Relacionada</th><th class="w-20">Unidad</th><th class="w-24 text-right">Cantidad Estimada</th><th class="w-44">Observaciones</th><th class="w-12 text-center">Acciones</th></tr></thead>
 									<tbody>
 										{#each d.actividades as a, i}
 											<tr class="border-t border-slate-100 [&_td]:px-1.5 [&_td]:py-1.5">
 												<td class="text-slate-500">{i + 1}</td>
 												<td><input class="h-8 w-full min-w-[12rem] rounded-lg border border-slate-200 px-2" bind:value={a.descripcion} maxlength="300" placeholder="Descripción de la actividad" /></td>
 												<td><SelectConSaldo options={conActual(partidasRel, a.partida)} value={a.partida} onchange={(v) => elegirPartidaRel(i, v)} placeholder="Seleccione partida" claseBoton="h-8 w-full min-w-[10rem] rounded-lg border border-slate-200 bg-white px-2 text-xs flex items-center gap-1 text-left" /></td>
-												<td><input class="h-8 w-full rounded-lg border border-slate-200 px-2" bind:value={a.unidad} maxlength="10" placeholder="m2" /></td>
+												<td>{@render selUnidad(a.unidad, (v) => (a.unidad = v))}</td>
 												<td><input class="h-8 w-full rounded-lg border border-slate-200 px-2 text-right tabular-nums" type="number" min="0" step="0.01" bind:value={a.cantidad} /></td>
 												<td><input class="h-8 w-full min-w-[8rem] rounded-lg border border-slate-200 px-2" bind:value={a.observacion} maxlength="300" /></td>
 												<td class="text-center">{@render btnQuitar(() => (d.actividades = quitar(d.actividades, i)), 'Quitar actividad')}</td>

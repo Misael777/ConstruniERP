@@ -51,6 +51,8 @@ export interface Bono {
 	monto: number;
 	motivo: string | null;
 	solicitado_por: string | null;
+	/** Usuario (auth) que hizo la solicitud; lo pone la base (migración 20261219110000). */
+	creado_por?: string | null;
 	fecha_solicitud: string;
 	estado: EstadoBono;
 	revisado_por: string | null;
@@ -120,6 +122,10 @@ export function sumarMesesPeriodo(p: string, n: number): string {
 }
 /** Bonos que cuentan como otorgados (aprobados o ya pagados). */
 export const otorgado = (b: Pick<Bono, 'estado'>) => b.estado === 'aprobado' || b.estado === 'pagado';
+
+/** Corregir o anular una solicitud pendiente o rechazada: quien aprueba, cualquiera; los demás, solo las suyas. */
+export const puedeCorregirBono = (b: Pick<Bono, 'estado' | 'creado_por'>, idUsuario: string | null, puedeAprobar: boolean) =>
+	(b.estado === 'pendiente' || b.estado === 'rechazado') && (puedeAprobar || (!!idUsuario && b.creado_por === idUsuario));
 
 export function nombrePersona(p: Pick<PersonalBono, 'nombre' | 'nombres' | 'apellidos'> | null | undefined): string {
 	if (!p) return '—';
@@ -273,6 +279,12 @@ async function todas<T>(consulta: (desde: number) => PromiseLike<{ data: unknown
 const aBono = (b: any): Bono => ({ ...b, monto: Number(b.monto) });
 const aPrograma = (p: any): ProgramaBono => ({ ...p, presupuesto: Number(p.presupuesto), monto_referencial: p.monto_referencial == null ? null : Number(p.monto_referencial) });
 
+/** Id de la sesión actual, para saber qué solicitudes son propias. */
+export async function idUsuarioActual(client: SupabaseClient): Promise<string | null> {
+	const { data } = await client.auth.getSession();
+	return data.session?.user.id ?? null;
+}
+
 /** Todos los bonos (incluidos los anulados: cada página decide qué mostrar). */
 export async function getBonos(client: SupabaseClient): Promise<Bono[]> {
 	const filas = await todas<any>((d) => client.from('rrhh_bono').select(SELECT_BONO).order('id_bono', { ascending: false }).range(d, d + 999));
@@ -302,6 +314,11 @@ export async function getCentrosBonos(client: SupabaseClient): Promise<CentroBon
 	return (data ?? []) as CentroBono[];
 }
 
+/** RLS no da error cuando no deja tocar la fila: simplemente no cambia nada. Esto lo convierte en un aviso claro. */
+function exigirCambio(filas: unknown[] | null) {
+	if (!filas?.length) throw new Error('No se guardó el cambio: el registro ya cambió de estado o no tienes permiso. Recarga la página.');
+}
+
 export async function guardarPrograma(client: SupabaseClient, datos: DatosPrograma, id: number | null, usuario: string | null): Promise<number> {
 	const e = validarPrograma(datos);
 	if (e) throw new Error(e);
@@ -324,13 +341,15 @@ export async function guardarPrograma(client: SupabaseClient, datos: DatosProgra
 	return data.id_programa as number;
 }
 export async function cambiarEstadoPrograma(client: SupabaseClient, id: number, estado: EstadoPrograma): Promise<void> {
-	const { error } = await client.from('rrhh_bono_programa').update({ estado }).eq('id_programa', id);
+	const { data, error } = await client.from('rrhh_bono_programa').update({ estado }).eq('id_programa', id).select('id_programa');
 	if (error) throw error;
+	exigirCambio(data);
 }
 /** Borrado real (solo admin con contraseña). Los bonos del programa se conservan, sin programa. */
 export async function eliminarProgramaPermanente(client: SupabaseClient, id: number): Promise<void> {
-	const { error } = await client.from('rrhh_bono_programa').delete().eq('id_programa', id);
+	const { data, error } = await client.from('rrhh_bono_programa').delete().eq('id_programa', id).select('id_programa');
 	if (error) throw error;
+	exigirCambio(data);
 }
 
 /** Registra (pendiente) o corrige una solicitud de bono. Corregir una rechazada la vuelve a pendiente. */
@@ -342,7 +361,7 @@ export async function guardarBono(client: SupabaseClient, datos: DatosBono, id: 
 		? await client.from('rrhh_bono').update({ ...fila, estado: 'pendiente', revisado_por: null, fecha_revision: null, comentario_revision: null }).eq('id_bono', id).in('estado', ['pendiente', 'rechazado']).select('id_bono').maybeSingle()
 		: await client.from('rrhh_bono').insert({ ...fila, estado: 'pendiente', solicitado_por: usuario, usuario }).select('id_bono').single();
 	if (error) throw error;
-	if (!data) throw new Error('El bono ya fue aprobado o pagado: no se puede modificar.');
+	if (!data) throw new Error('No se puede modificar: el bono ya fue aprobado o pagado, o lo solicitó otra persona.');
 	return data.id_bono as number;
 }
 
@@ -370,22 +389,25 @@ export async function registrarPagoBono(client: SupabaseClient, id: number, fech
 }
 /** Deshacer un pago registrado por error (vuelve a aprobado). */
 export async function anularPagoBono(client: SupabaseClient, id: number): Promise<void> {
-	const { error } = await client.from('rrhh_bono').update({ estado: 'aprobado', fecha_pago: null, referencia_pago: null }).eq('id_bono', id).eq('estado', 'pagado');
+	const { data, error } = await client.from('rrhh_bono').update({ estado: 'aprobado', fecha_pago: null, referencia_pago: null }).eq('id_bono', id).eq('estado', 'pagado').select('id_bono');
 	if (error) throw error;
+	exigirCambio(data);
 }
 
 /** Anular (dar de baja). Un bono pagado no se anula: primero se deshace el pago. */
 export async function anularBono(client: SupabaseClient, id: number): Promise<void> {
 	const { data, error } = await client.from('rrhh_bono').update({ estado: 'baja' }).eq('id_bono', id).neq('estado', 'pagado').select('id_bono').maybeSingle();
 	if (error) throw error;
-	if (!data) throw new Error('No se pudo anular: el bono está pagado o ya no existe.');
+	if (!data) throw new Error('No se pudo anular: el bono ya fue aprobado o pagado, o lo solicitó otra persona.');
 }
 /** Restaurar un anulado: vuelve como solicitud pendiente (se revisa de nuevo). */
 export async function restaurarBono(client: SupabaseClient, id: number): Promise<void> {
-	const { error } = await client.from('rrhh_bono').update({ estado: 'pendiente', revisado_por: null, fecha_revision: null, comentario_revision: null }).eq('id_bono', id).eq('estado', 'baja');
+	const { data, error } = await client.from('rrhh_bono').update({ estado: 'pendiente', revisado_por: null, fecha_revision: null, comentario_revision: null }).eq('id_bono', id).eq('estado', 'baja').select('id_bono');
 	if (error) throw error;
+	exigirCambio(data);
 }
 export async function eliminarBonoPermanente(client: SupabaseClient, id: number): Promise<void> {
-	const { error } = await client.from('rrhh_bono').delete().eq('id_bono', id);
+	const { data, error } = await client.from('rrhh_bono').delete().eq('id_bono', id).select('id_bono');
 	if (error) throw error;
+	exigirCambio(data);
 }

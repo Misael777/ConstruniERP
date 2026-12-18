@@ -5,7 +5,7 @@
 	import { describeError } from '$lib/shared/describeError';
 	import SelectConSaldo from '$lib/shared/components/SelectConSaldo.svelte';
 	import ModalBase from './ModalBase.svelte';
-	import { GRAVEDADES, TIPOS_INCIDENCIA, guardarIncidencia, type DatosIncidencia, type Incidencia, type Subcontrato } from '$lib/modules/rrhh/services/subcontratistas.service';
+	import { GRAVEDADES, TIPOS_INCIDENCIA, guardarIncidencia, simboloMoneda, type DatosIncidencia, type Incidencia, type Subcontrato } from '$lib/modules/rrhh/services/subcontratistas.service';
 
 	let {
 		open,
@@ -40,6 +40,8 @@
 	});
 	const opcionesContrato = $derived(contratos.filter((c) => c.estado !== 'baja' || c.id_subcontrato === d.id_subcontrato).map((c) => ({ value: String(c.id_subcontrato), ...etiquetaContrato(c) })));
 
+	const simbolo = $derived(simboloMoneda(contratos.find((c) => c.id_subcontrato === d.id_subcontrato)?.moneda ?? 'PEN'));
+
 	async function guardar() {
 		guardando = true;
 		try {
@@ -69,7 +71,7 @@
 	</div>
 	<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Descripción *<textarea class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" rows="3" bind:value={d.descripcion} required></textarea></label>
 	<div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Penalidad (S/)<input class={IN} type="number" min="0" step="0.01" bind:value={d.monto_penalidad} /></label>
+		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">{`Penalidad (${simbolo})`}<input class={IN} type="number" min="0" step="0.01" bind:value={d.monto_penalidad} /></label>
 		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Estado
 			<SelectConSaldo options={[{ value: 'abierta', label: 'Abierta' }, { value: 'cerrada', label: 'Cerrada' }]} value={d.estado} onchange={(v) => (d.estado = v as 'abierta' | 'cerrada')} />
 		</label>

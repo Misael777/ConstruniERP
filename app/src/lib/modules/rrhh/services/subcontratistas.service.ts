@@ -6,8 +6,11 @@
  *  - Valorizaciones, evaluaciones en obra, incidencias / penalidades y documentos.
  *  - Sus trabajadores son las fichas de Personal con vínculo subcontratista y el mismo RUC de empleador.
  * Dar de baja / restaurar / eliminar permanente (subcontratista y contrato): skill dar-de-baja-pattern.
+ * Valorización: pendiente → aprobada → pagada (u observada → corregida → pendiente). Aprobar, observar y pagar es de
+ * aprobar_subcontratistas; la base hace cumplir el orden (migración 20261219100000).
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { VENDEDOR_SUBCONTRATISTA, getOrCrearCentroCostoParaEntidad, sincronizarTipoCentroCostoProveedor } from '$lib/modules/centro-costos/services/centroCostos.service';
 
 // ─────────────────────────── Tipos ───────────────────────────
 
@@ -22,6 +25,8 @@ export interface ProveedorBase {
 	cci: string | null;
 	cuenta_banco: string | null;
 	logo_url?: string | null;
+	/** "Producto y Servicio" en Proveedores; VENDEDOR_SUBCONTRATISTA lo clasifica como subcontratista en Finanzas. */
+	vendedor?: string | null;
 }
 
 export interface Subcontratista {
@@ -64,11 +69,15 @@ export interface Subcontrato {
 	adelanto_pct: number;
 	retencion_pct: number;
 	penalidad_diaria: number;
+	/** Nombre del supervisor al guardar; el enlace a Personal es id_supervisor (migración 20261219110000). */
 	supervisor: string | null;
+	id_supervisor?: number | null;
 	alcance: string | null;
 	observacion: string | null;
 	archivo_url: string | null;
 	estado: EstadoSubcontrato;
+	/** Estado antes de dar de baja (lo guarda la base; migración 20261219100000). */
+	estado_previo?: EstadoSubcontrato | null;
 	created_at: string;
 	centro: CentroSub | null;
 	// ── Formulario completo "Nuevo Subcontrato" (migración 20261218110000) ──
@@ -159,6 +168,11 @@ export interface Valorizacion {
 	referencia_pago: string | null;
 	observacion: string | null;
 	archivo_url: string | null;
+	/** Última revisión (aprobar / observar) y quién registró el pago: los pone la base. */
+	revisado_por?: string | null;
+	fecha_revision?: string | null;
+	comentario_revision?: string | null;
+	pagado_por?: string | null;
 	created_at: string;
 }
 
@@ -424,6 +438,24 @@ export function totalesSubcontrato(c: Pick<Subcontrato, 'modalidad_pago' | 'part
 export const puntajeEvaluacion = (e: Pick<EvaluacionSub, 'calidad' | 'plazo' | 'seguridad' | 'orden'>) =>
 	Math.round(((Number(e.calidad) + Number(e.plazo) + Number(e.seguridad) + Number(e.orden)) / 4) * 10) / 10;
 
+// ── Montos por moneda: soles y dólares nunca se suman entre sí ──
+export type Moneda = 'PEN' | 'USD';
+export type MontosMoneda = Record<Moneda, number>;
+export const simboloMoneda = (m: Moneda) => (m === 'USD' ? 'US$' : 'S/');
+export const fmtMonto = (n: number, m: Moneda = 'PEN') => `${simboloMoneda(m)} ${n.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+/** Suma `monto` de cada elemento separando soles y dólares. */
+export function sumarPorMoneda<T>(lista: T[], moneda: (x: T) => Moneda, monto: (x: T) => number): MontosMoneda {
+	const s: MontosMoneda = { PEN: 0, USD: 0 };
+	for (const x of lista) s[moneda(x)] += Number(monto(x)) || 0;
+	return { PEN: r2(s.PEN), USD: r2(s.USD) };
+}
+/** "S/ 1,000.00", "US$ 50.00" o "S/ 1,000.00 + US$ 50.00" (solo las monedas con monto; sin montos, S/ 0.00). */
+export const textoMontos = (s: MontosMoneda) =>
+	(['PEN', 'USD'] as const)
+		.filter((m) => s[m] !== 0)
+		.map((m) => fmtMonto(s[m], m))
+		.join(' + ') || fmtMonto(0);
+
 /** Siguiente número de valorización del contrato. */
 export const siguienteNumeroValorizacion = (vals: Pick<Valorizacion, 'id_subcontrato' | 'numero'>[], idSubcontrato: number) =>
 	vals.filter((v) => v.id_subcontrato === idSubcontrato).reduce((m, v) => Math.max(m, v.numero), 0) + 1;
@@ -452,7 +484,7 @@ export const faltaMigracion = (e: unknown) => {
 	return c === '42P01' || c === 'PGRST205';
 };
 
-const SELECT_SUB = '*, proveedor:id_proveedor(id_proveedor, razon_social, ruc, contacto, telefono, email, banco, cci, cuenta_banco, logo_url)';
+const SELECT_SUB = '*, proveedor:id_proveedor(id_proveedor, razon_social, ruc, contacto, telefono, email, banco, cci, cuenta_banco, logo_url, vendedor)';
 const SELECT_CONTRATO = '*, centro:id_centro_costo(id_centro_costo, codigo, nombre, proyecto(nombre_proyecto))';
 
 async function todas<T>(consulta: (desde: number) => PromiseLike<{ data: unknown[] | null; error: unknown }>): Promise<T[]> {
@@ -529,7 +561,7 @@ export async function getDatosSubcontratistas(client: SupabaseClient): Promise<D
 export async function getProveedoresParaSub(client: SupabaseClient): Promise<ProveedorBase[]> {
 	const { data, error } = await client
 		.from('proveedor')
-		.select('id_proveedor, razon_social, ruc, contacto, telefono, email, banco, cci, cuenta_banco')
+		.select('id_proveedor, razon_social, ruc, contacto, telefono, email, banco, cci, cuenta_banco, vendedor')
 		.neq('estado', 'baja')
 		.order('razon_social');
 	if (error) throw error;
@@ -588,10 +620,13 @@ const vacioANull = (s: string | null | undefined) => (s ?? '').trim() || null;
 /**
  * Crea o actualiza un subcontratista. Con `idProveedor` usa un proveedor existente (y actualiza sus datos de
  * contacto); sin él crea el proveedor. El RUC no se puede repetir entre proveedores.
+ * Igual que al guardar desde Proveedores, queda con su centro de costo y clasificado como subcontratista
+ * ("Producto y Servicio" = VENDEDOR_SUBCONTRATISTA), para poder elegirlo en Finanzas. Si el proveedor ya tenía otro
+ * "Producto y Servicio" se respeta, salvo que `clasificar` lo pida.
  */
 export async function guardarSubcontratista(
 	client: SupabaseClient,
-	args: { id?: number; idProveedor?: number | null; proveedor: DatosProveedorNuevo; ficha: DatosFichaSub; usuario: string | null }
+	args: { id?: number; idProveedor?: number | null; proveedor: DatosProveedorNuevo; ficha: DatosFichaSub; clasificar?: boolean; usuario: string | null }
 ): Promise<number> {
 	const p = args.proveedor;
 	const ruc = p.ruc.trim();
@@ -615,14 +650,21 @@ export async function guardarSubcontratista(
 		cuenta_banco: vacioANull(p.cuenta_banco)
 	};
 	let idProveedor = args.idProveedor ?? null;
+	let vendedor: string = VENDEDOR_SUBCONTRATISTA;
 	if (idProveedor) {
-		const { error } = await client.from('proveedor').update({ ...datosProveedor, updated_at: new Date().toISOString() }).eq('id_proveedor', idProveedor);
+		const { data: actual, error: errActual } = await client.from('proveedor').select('vendedor').eq('id_proveedor', idProveedor).single();
+		if (errActual) throw errActual;
+		if (!args.clasificar && actual.vendedor?.trim()) vendedor = actual.vendedor;
+		const { error } = await client.from('proveedor').update({ ...datosProveedor, vendedor, updated_at: new Date().toISOString() }).eq('id_proveedor', idProveedor);
 		if (error) throw error;
 	} else {
-		const { data, error } = await client.from('proveedor').insert({ ...datosProveedor, usuario_registro: args.usuario }).select('id_proveedor').single();
+		const { data, error } = await client.from('proveedor').insert({ ...datosProveedor, vendedor, usuario_registro: args.usuario }).select('id_proveedor').single();
 		if (error) throw error;
 		idProveedor = data.id_proveedor as number;
 	}
+	// Secundario al guardado (como en ProveedorModal): si falla, se crea al registrar su primer movimiento.
+	const idCentro = await getOrCrearCentroCostoParaEntidad(client, 'proveedor', idProveedor, datosProveedor.razon_social);
+	if (idCentro) await sincronizarTipoCentroCostoProveedor(client, idProveedor, vendedor);
 	const ficha = {
 		id_proveedor: idProveedor,
 		especialidad: args.ficha.especialidad.trim(),
@@ -650,8 +692,9 @@ export async function cambiarEstadoSubcontratista(client: SupabaseClient, id: nu
 }
 /** Borrado real de la ficha RR. HH. (y en cascada sus contratos, valorizaciones, etc.). El proveedor se conserva. */
 export async function eliminarSubcontratistaPermanente(client: SupabaseClient, id: number): Promise<void> {
-	const { error } = await client.from('rrhh_subcontratista').delete().eq('id_subcontratista', id);
+	const { data, error } = await client.from('rrhh_subcontratista').delete().eq('id_subcontratista', id).select('id_subcontratista');
 	if (error) throw error;
+	if (!data?.length) throw new Error('No se eliminó: solo un administrador puede borrar permanentemente.');
 }
 
 export type DatosContrato = Omit<Subcontrato, 'id_subcontrato' | 'created_at' | 'centro' | 'estado'> & { estado?: EstadoSubcontrato };
@@ -678,6 +721,7 @@ export async function guardarContrato(client: SupabaseClient, datos: DatosContra
 		...datos,
 		numero: vacioANull(datos.numero),
 		supervisor: vacioANull(datos.supervisor),
+		id_supervisor: datos.id_supervisor ?? null,
 		alcance: vacioANull(datos.alcance),
 		observacion: vacioANull(datos.observacion),
 		lugar_ejecucion: vacioANull(datos.lugar_ejecucion),
@@ -702,28 +746,80 @@ export async function cambiarEstadoContrato(client: SupabaseClient, id: number, 
 	const { error } = await client.from('rrhh_subcontrato').update({ estado }).eq('id_subcontrato', id);
 	if (error) throw error;
 }
+/**
+ * Estado al restaurar un contrato dado de baja: el que tenía antes. Si se dio de baja antes de que la base lo guardara,
+ * vuelve como activo solo si está completo; si no, como borrador.
+ */
+export const estadoAlRestaurar = (c: DatosContrato & Pick<Subcontrato, 'estado_previo'>): EstadoSubcontrato =>
+	c.estado_previo && c.estado_previo !== 'baja' ? c.estado_previo : faltantesContrato(c, Number(c.monto)).length ? 'borrador' : 'activo';
 export async function eliminarContratoPermanente(client: SupabaseClient, id: number): Promise<void> {
-	const { error } = await client.from('rrhh_subcontrato').delete().eq('id_subcontrato', id);
+	const { data, error } = await client.from('rrhh_subcontrato').delete().eq('id_subcontrato', id).select('id_subcontrato');
 	if (error) throw error;
+	if (!data?.length) throw new Error('No se eliminó: solo un administrador puede borrar permanentemente.');
 }
 
-export type DatosValorizacion = Omit<Valorizacion, 'id_valorizacion' | 'created_at'>;
+/** Lo que llena quien registra la valorización. El estado, la revisión y el pago se cambian con sus propias acciones. */
+export type DatosValorizacion = Omit<
+	Valorizacion,
+	'id_valorizacion' | 'created_at' | 'estado' | 'fecha_pago' | 'referencia_pago' | 'revisado_por' | 'fecha_revision' | 'comentario_revision' | 'pagado_por'
+>;
+export const valorizacionEditable = (v: Pick<Valorizacion, 'estado'>) => v.estado === 'pendiente' || v.estado === 'observada';
+
+/** Cambia una valorización solo si sigue en uno de los estados esperados (evita pisar lo que hizo otra persona). */
+async function actualizarValorizacion(client: SupabaseClient, id: number, desde: EstadoValorizacion[], cambios: Record<string, unknown>): Promise<void> {
+	const { data, error } = await client.from('rrhh_valorizacion').update(cambios).eq('id_valorizacion', id).in('estado', desde).select('id_valorizacion');
+	if (error) {
+		if (error.code === '42501') throw new Error('No tienes permiso para aprobar ni pagar valorizaciones.');
+		throw error;
+	}
+	if (!data?.length) throw new Error('No se pudo actualizar: la valorización ya cambió de estado o no tienes permiso. Actualiza la página.');
+}
+
+/** Registra una valorización (pendiente) o corrige una pendiente / observada, que vuelve a quedar pendiente. */
 export async function guardarValorizacion(client: SupabaseClient, datos: DatosValorizacion, id: number | null, usuario: string | null): Promise<void> {
 	if (!datos.id_subcontrato) throw new Error('Elige el contrato.');
 	if (!(datos.monto_bruto > 0)) throw new Error('Ingresa el monto valorizado.');
-	if (datos.estado === 'pagada' && !datos.fecha_pago) throw new Error('Ingresa la fecha de pago.');
-	const fila = { ...datos, referencia_pago: vacioANull(datos.referencia_pago), observacion: vacioANull(datos.observacion) };
-	const { error } = id ? await client.from('rrhh_valorizacion').update(fila).eq('id_valorizacion', id) : await client.from('rrhh_valorizacion').insert({ ...fila, usuario });
-	if (error) {
-		if (error.code === '23505') throw new Error(`El contrato ya tiene la valorización N° ${datos.numero}.`);
-		throw error;
+	if (datos.periodo_inicio && datos.periodo_fin && datos.periodo_fin < datos.periodo_inicio) throw new Error('El periodo termina antes de empezar.');
+	if (datos.avance_pct != null && !(datos.avance_pct >= 0 && datos.avance_pct <= 100)) throw new Error('El avance va de 0 a 100 %.');
+	const fila = {
+		id_subcontrato: datos.id_subcontrato,
+		numero: datos.numero,
+		fecha: datos.fecha,
+		periodo_inicio: datos.periodo_inicio,
+		periodo_fin: datos.periodo_fin,
+		avance_pct: datos.avance_pct,
+		monto_bruto: datos.monto_bruto,
+		amortizacion: datos.amortizacion,
+		retencion: datos.retencion,
+		penalidad: datos.penalidad,
+		monto_neto: datos.monto_neto,
+		observacion: vacioANull(datos.observacion),
+		archivo_url: datos.archivo_url,
+		estado: 'pendiente' as const
+	};
+	try {
+		if (id) await actualizarValorizacion(client, id, ['pendiente', 'observada'], fila);
+		else {
+			const { error } = await client.from('rrhh_valorizacion').insert({ ...fila, usuario });
+			if (error) throw error;
+		}
+	} catch (err) {
+		if ((err as { code?: string }).code === '23505') throw new Error(`El contrato ya tiene la valorización N° ${datos.numero}.`);
+		throw err;
 	}
+}
+export const aprobarValorizacion = (client: SupabaseClient, id: number) => actualizarValorizacion(client, id, ['pendiente'], { estado: 'aprobada' });
+/** Devuelve la valorización a quien la registró, con el motivo, para que la corrija. */
+export async function observarValorizacion(client: SupabaseClient, id: number, motivo: string): Promise<void> {
+	if (!motivo.trim()) throw new Error('Indica el motivo de la observación.');
+	await actualizarValorizacion(client, id, ['pendiente', 'aprobada'], { estado: 'observada', comentario_revision: motivo.trim() });
 }
 export async function registrarPago(client: SupabaseClient, id: number, fecha: string, referencia: string): Promise<void> {
 	if (!fecha) throw new Error('Ingresa la fecha de pago.');
-	const { error } = await client.from('rrhh_valorizacion').update({ estado: 'pagada', fecha_pago: fecha, referencia_pago: vacioANull(referencia) }).eq('id_valorizacion', id);
-	if (error) throw error;
+	await actualizarValorizacion(client, id, ['aprobada'], { estado: 'pagada', fecha_pago: fecha, referencia_pago: vacioANull(referencia) });
 }
+/** Deshace un pago registrado por error: vuelve a "aprobada" y se borran la fecha y la referencia. */
+export const anularPago = (client: SupabaseClient, id: number) => actualizarValorizacion(client, id, ['pagada'], { estado: 'aprobada' });
 
 export type DatosEvaluacionSub = Omit<EvaluacionSub, 'id_evaluacion' | 'created_at' | 'puntaje'>;
 export async function guardarEvaluacionSub(client: SupabaseClient, datos: DatosEvaluacionSub, id: number | null): Promise<void> {
@@ -758,22 +854,29 @@ export async function eliminarDetalle(
 	id: number
 ): Promise<void> {
 	const pk = { rrhh_valorizacion: 'id_valorizacion', rrhh_subcontratista_evaluacion: 'id_evaluacion', rrhh_subcontrato_incidencia: 'id_incidencia', rrhh_subcontratista_documento: 'id_documento' }[tabla];
-	const { error } = await client.from(tabla).delete().eq(pk, id);
+	const { data, error } = await client.from(tabla).delete().eq(pk, id).select(pk);
 	if (error) throw error;
+	if (!data?.length) throw new Error('No se eliminó: el registro ya no existe o no tienes permiso.');
 }
 
 // ─────────────────────────── Formulario "Nuevo Subcontrato" ───────────────────────────
 
-/** Validación completa para registrar el contrato (no aplica a un borrador). Devuelve la lista de faltantes. */
+export const usaPartidas = (c: Pick<DatosContrato, 'modalidad_pago'>) => c.modalidad_pago !== 'planilla';
+export const usaPlanilla = (c: Pick<DatosContrato, 'modalidad_pago'>) => c.modalidad_pago !== 'partidas';
+
+/**
+ * Validación completa para registrar el contrato (no aplica a un borrador). Devuelve la lista de faltantes. Solo revisa
+ * el detalle que usa la modalidad elegida: al cambiar de modalidad, las filas de la otra quedan guardadas pero ocultas.
+ */
 export function faltantesContrato(c: DatosContrato, totalContrato: number): string[] {
 	const f: string[] = [];
 	if (!c.id_subcontratista) f.push('Subcontratista');
 	if (!c.id_centro_costo) f.push('Obra / Proyecto');
 	if (!c.fecha_inicio || !c.fecha_fin) f.push('Fechas de inicio y fin');
 	if (!(totalContrato > 0)) f.push('Valor del contrato (partidas, planilla o valor referencial)');
-	if (c.modalidad_pago !== 'partidas' && c.planilla.length && !(Number(c.duracion_meses) > 0)) f.push('Duración estimada (meses)');
-	if (c.partidas.some((p) => !p.descripcion.trim())) f.push('Descripción de todas las partidas');
-	if (c.planilla.some((p) => !p.cargo.trim())) f.push('Cargo de todo el personal');
+	if (usaPlanilla(c) && c.planilla.length && !(Number(c.duracion_meses) > 0)) f.push('Duración estimada (meses)');
+	if (usaPartidas(c) && c.partidas.some((p) => !p.descripcion.trim())) f.push('Descripción de todas las partidas');
+	if (usaPlanilla(c) && c.planilla.some((p) => !p.cargo.trim())) f.push('Cargo de todo el personal');
 	if ((c.actividades ?? []).some((a) => !a.descripcion.trim())) f.push('Descripción de todas las actividades');
 	if ((c.entregables ?? []).some((e) => !e.nombre.trim())) f.push('Nombre de todos los entregables');
 	if ((c.exclusiones ?? []).some((e) => !e.descripcion.trim())) f.push('Descripción de todas las exclusiones');
@@ -809,14 +912,11 @@ export async function getContrato(client: SupabaseClient, id: number): Promise<S
 	};
 }
 
-/** Personal activo, para elegir el supervisor responsable (por parte de la empresa). */
+/** Personal activo (por id), para elegir el supervisor responsable (por parte de la empresa). */
 export async function getSupervisoresSub(client: SupabaseClient): Promise<{ value: string; label: string; detalle?: string }[]> {
-	const { data, error } = await client.from('personal').select('nombre, cargo').neq('estado', 'baja').order('nombre');
+	const { data, error } = await client.from('personal').select('id_personal, nombre, cargo').neq('estado', 'baja').order('nombre');
 	if (error) throw error;
-	const vistos = new Set<string>();
-	return (data ?? [])
-		.filter((p) => p.nombre?.trim() && !vistos.has(p.nombre.trim()) && vistos.add(p.nombre.trim()))
-		.map((p) => ({ value: p.nombre.trim(), label: p.nombre.trim(), detalle: p.cargo ?? undefined }));
+	return (data ?? []).filter((p) => p.nombre?.trim()).map((p) => ({ value: String(p.id_personal), label: p.nombre.trim(), detalle: p.cargo ?? undefined }));
 }
 
 export async function getSubcontratistasActivos(client: SupabaseClient): Promise<Subcontratista[]> {

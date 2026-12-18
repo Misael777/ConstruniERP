@@ -7,6 +7,7 @@ import {
 	nombrePeriodoMes,
 	periodoPrograma,
 	programaVigente,
+	puedeCorregirBono,
 	sumarMesesPeriodo,
 	sumarPor,
 	validarBono,
@@ -25,6 +26,16 @@ const programa = (o: Partial<ProgramaBono>): ProgramaBono =>
 	({ id_programa: 1, nombre: 'P', tipo: 'desempeno', descripcion: null, criterio: null, periodicidad: 'mensual', fecha_inicio: '2026-05-01', fecha_fin: '2026-05-31', presupuesto: 1000, monto_referencial: null, id_centro_costo: null, estado: 'activo', created_at: '', centro: null, ...o }) as ProgramaBono;
 
 describe('bonos', () => {
+	it('corregir o anular: cada persona solo lo suyo; quien aprueba, todo', () => {
+		const mio = bono({ estado: 'pendiente', creado_por: 'yo' });
+		expect(puedeCorregirBono(mio, 'yo', false)).toBe(true);
+		expect(puedeCorregirBono({ ...mio, estado: 'rechazado' }, 'yo', false)).toBe(true);
+		expect(puedeCorregirBono(mio, 'otro', false)).toBe(false);
+		expect(puedeCorregirBono(mio, 'otro', true)).toBe(true);
+		// Solicitud antigua sin autor: solo quien aprueba.
+		expect(puedeCorregirBono({ ...mio, creado_por: null }, null, false)).toBe(false);
+		expect(puedeCorregirBono({ ...mio, estado: 'aprobado' }, 'yo', true)).toBe(false);
+	});
 	it('periodos y programas', () => {
 		expect(nombrePeriodoMes('2026-05')).toBe('Mayo 2026');
 		expect(sumarMesesPeriodo('2026-01', -1)).toBe('2025-12');
