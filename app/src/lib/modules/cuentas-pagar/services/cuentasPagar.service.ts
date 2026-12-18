@@ -786,6 +786,256 @@ export async function createCuentasPagarRecurrentes(
 	return { success: true, message: `Se generaron ${generadas.length} cuentas por pagar`, data: generadas };
 }
 
+/* ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+ * Ticket #164 (Romina, rechazo 14/12/2026): "histórico" de una cuenta por pagar periódica, para poder cambiar lo
+ * acordado — ej. 100 semanales hasta una fecha y luego 300 semanales hasta otra. Una frecuencia de pago ya genera
+ * una SERIE de cuentas (una por periodo, encadenadas por id_cuenta_pagar_padre, ver createCuentasPagarRecurrentes):
+ * el histórico es esa misma serie agrupada en tramos, y el cambio se aplica sobre ella (a pedido de Misael: no se
+ * genera otro cronograma aparte). Las cuentas que ya tienen pagos no se tocan.
+ * ────────────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+export const FRECUENCIAS_PERIODICAS = ['mensual', 'quincenal', 'semanal'] as const;
+export const esCuentaPeriodica = (c: Pick<CuentaPagar, 'frecuencia_pago' | 'id_cuenta_pagar_padre'>) =>
+	(FRECUENCIAS_PERIODICAS as readonly string[]).includes(c.frecuencia_pago) || c.id_cuenta_pagar_padre != null;
+
+export type CuentaSerie = CuentaPagar & { activo?: boolean | null };
+
+/** Monto "de la serie" de una cuenta: en dólares si la cuenta es en USD (lo que se acordó), si no en soles. */
+export const montoAcordado = (c: Pick<CuentaPagar, 'moneda' | 'monto_dolares' | 'monto_comprometido'>) =>
+	c.moneda === 'USD' && Number(c.monto_dolares) > 0 ? Number(c.monto_dolares) : Number(c.monto_comprometido);
+
+/**
+ * Todas las cuentas de la serie de `cuenta` (incluidas las dadas de baja), ordenadas por fecha de emisión. Busca
+ * entre las del mismo proveedor y une las que están encadenadas por id_cuenta_pagar_padre con la cuenta dada.
+ */
+export async function getSerieCuentaPagar(client: SupabaseClient, cuenta: Pick<CuentaPagar, 'id_cuenta_pagar' | 'id_proveedor'>): Promise<CuentaSerie[]> {
+	const filas: CuentaSerie[] = [];
+	for (let desde = 0; ; desde += 1000) {
+		const { data, error } = await client
+			.from(TABLE_NAME)
+			.select('*')
+			.eq('id_proveedor', cuenta.id_proveedor)
+			.order('id_cuenta_pagar')
+			.range(desde, desde + 999);
+		if (error) throw new Error(`No se pudo leer la serie: ${error.message}`);
+		filas.push(...((data ?? []) as CuentaSerie[]));
+		if (!data || data.length < 1000) break;
+	}
+	return serieConectada(filas, cuenta.id_cuenta_pagar);
+}
+
+/** Pura: el grupo conectado (por id_cuenta_pagar_padre, en ambos sentidos) que contiene a `id`, ordenado por fecha. */
+export function serieConectada<T extends Pick<CuentaPagar, 'id_cuenta_pagar' | 'id_cuenta_pagar_padre' | 'fecha_emision'>>(filas: T[], id: number): T[] {
+	const vecinos = new Map<number, number[]>();
+	const unir = (a: number, b: number) => {
+		vecinos.set(a, [...(vecinos.get(a) ?? []), b]);
+		vecinos.set(b, [...(vecinos.get(b) ?? []), a]);
+	};
+	const ids = new Set(filas.map((f) => f.id_cuenta_pagar));
+	for (const f of filas) if (f.id_cuenta_pagar_padre != null && ids.has(f.id_cuenta_pagar_padre)) unir(f.id_cuenta_pagar, f.id_cuenta_pagar_padre);
+	const visto = new Set<number>([id]);
+	const pila = [id];
+	while (pila.length) for (const v of vecinos.get(pila.pop()!) ?? []) if (!visto.has(v)) (visto.add(v), pila.push(v));
+	return filas
+		.filter((f) => visto.has(f.id_cuenta_pagar))
+		.sort((a, b) => a.fecha_emision.localeCompare(b.fecha_emision) || a.id_cuenta_pagar - b.id_cuenta_pagar);
+}
+
+export interface TramoSerie {
+	monto: number;
+	desde: string;
+	hasta: string;
+	cantidad: number;
+}
+
+/** Pura: agrupa las cuentas activas de una serie en tramos consecutivos con el mismo monto acordado. */
+export function tramosSerie(serie: CuentaSerie[]): TramoSerie[] {
+	const tramos: TramoSerie[] = [];
+	for (const c of serie) {
+		if (c.activo === false) continue;
+		const monto = montoAcordado(c);
+		const ultimo = tramos[tramos.length - 1];
+		if (ultimo && Math.abs(ultimo.monto - monto) < 0.005) {
+			ultimo.hasta = c.fecha_emision;
+			ultimo.cantidad++;
+		} else tramos.push({ monto, desde: c.fecha_emision, hasta: c.fecha_emision, cantidad: 1 });
+	}
+	return tramos;
+}
+
+export interface PlanCambioSerie {
+	/** Cuentas existentes (activas, sin pagos, desde la fecha) cuyo monto cambia. */
+	cambiarMonto: CuentaSerie[];
+	/** Cuentas después del nuevo fin, sin pagos: se dan de baja (reversible desde "Ver eliminados"). */
+	darDeBaja: CuentaSerie[];
+	/** Fechas nuevas al final de la MISMA serie si el nuevo fin es posterior a la última cuenta. */
+	agregar: FechaCuentaRecurrente[];
+	/** Cuentas que entrarían en el cambio pero ya tienen pagos: no se tocan. */
+	conPagos: CuentaSerie[];
+	/** Monto que tendrán las nuevas (el nuevo, o el de la última si la fecha "desde" es posterior). */
+	montoAgregadas: number;
+}
+
+/**
+ * Pura: qué hace "Desde <desde> pagar <monto> hasta <hasta>" sobre la serie. Se usa para la vista previa del
+ * modal y para aplicarlo, así ambos hacen exactamente lo mismo.
+ */
+export function planCambioSerie(serie: CuentaSerie[], desde: string, monto: number, hasta: string): PlanCambioSerie {
+	const activas = serie.filter((c) => c.activo !== false);
+	const tienePagos = (c: CuentaSerie) => Number(c.monto_pagado) > 0.004;
+	const plan: PlanCambioSerie = { cambiarMonto: [], darDeBaja: [], agregar: [], conPagos: [], montoAgregadas: monto };
+	for (const c of activas) {
+		if (c.fecha_emision > hasta) {
+			if (tienePagos(c)) plan.conPagos.push(c);
+			else plan.darDeBaja.push(c);
+		} else if (c.fecha_emision >= desde && Math.abs(montoAcordado(c) - monto) >= 0.005) {
+			if (tienePagos(c)) plan.conPagos.push(c);
+			else plan.cambiarMonto.push(c);
+		}
+	}
+	const ultima = activas[activas.length - 1];
+	if (ultima && hasta > ultima.fecha_emision) {
+		const frecuencia = (FRECUENCIAS_PERIODICAS as readonly string[]).includes(ultima.frecuencia_pago) ? ultima.frecuencia_pago : 'semanal';
+		plan.agregar = calcularFechasRecurrentes(frecuencia, ultima.fecha_emision, ultima.fecha_vencimiento, ultima.fecha_pago_programada, hasta).slice(1);
+		if (desde > ultima.fecha_emision) {
+			// Las nuevas anteriores a "desde" siguen con el monto de la última; desde ahí, el nuevo. Para no mezclar,
+			// se exige que "desde" no caiga en medio de las nuevas (validarCambioSerie).
+			plan.montoAgregadas = plan.agregar.length && plan.agregar[0].fecha_emision >= desde ? monto : montoAcordado(ultima);
+		}
+	}
+	return plan;
+}
+
+/** Pura: null si el cambio es válido; si no, el motivo. */
+export function validarCambioSerie(serie: CuentaSerie[], desde: string, monto: number, hasta: string): string | null {
+	if (!desde || !hasta) return 'Completa las fechas "Desde" y "Hasta".';
+	if (!(Number(monto) > 0)) return 'El monto debe ser mayor a 0.';
+	if (hasta < desde) return '"Hasta" no puede ser antes de "Desde".';
+	const activas = serie.filter((c) => c.activo !== false);
+	if (!activas.length) return 'La serie no tiene cuentas activas.';
+	const plan = planCambioSerie(serie, desde, monto, hasta);
+	const ultima = activas[activas.length - 1];
+	if (plan.agregar.length && desde > ultima.fecha_emision && plan.agregar[0].fecha_emision < desde)
+		return `"Desde" debe ser una fecha de la serie (la siguiente sería el ${ddmmaaaa(plan.agregar[0].fecha_emision)}).`;
+	if (!plan.cambiarMonto.length && !plan.darDeBaja.length && !plan.agregar.length)
+		return plan.conPagos.length ? 'Las cuentas de ese periodo ya tienen pagos: no se pueden cambiar.' : 'No hay nada que cambiar con esos datos.';
+	return null;
+}
+
+/** Montos derivados de una cuenta para un monto acordado nuevo (en la moneda de la cuenta). */
+function montosDeCuenta(c: CuentaSerie, montoAcordadoNuevo: number) {
+	const enDolares = c.moneda === 'USD' && Number(c.tipo_cambio) > 0;
+	const comprometido = enDolares ? Number((montoAcordadoNuevo * Number(c.tipo_cambio)).toFixed(2)) : Number(montoAcordadoNuevo.toFixed(2));
+	const imponible = Number((comprometido / 1.18).toFixed(2));
+	const pct = Number(c.detraccion);
+	return {
+		monto_comprometido: comprometido,
+		...(enDolares ? { monto_dolares: montoAcordadoNuevo } : {}),
+		monto_imponible: imponible,
+		monto_igv: Number((comprometido - imponible).toFixed(2)),
+		monto_retencion: c.detraccion != null && Number.isFinite(pct) ? Number(((comprometido * pct) / 100).toFixed(2)) : c.monto_retencion
+	};
+}
+
+/** Reparte el nuevo monto entre las cuotas programadas que ya tenía la cuenta (proporcional; la última cuadra). */
+async function reescalarCuotasProgramadas(client: SupabaseClient, idCuenta: number, nuevoTotal: number) {
+	const { data } = await client.from(PAGO_TABLE).select('id_pago, monto').eq(PARENT_FK_COLUMN, idCuenta).eq('estado_pago', 'programado').order('fecha_pago');
+	const cuotas = (data ?? []) as { id_pago: number; monto: number }[];
+	if (!cuotas.length) return;
+	const anterior = cuotas.reduce((s, q) => s + Number(q.monto), 0);
+	let asignado = 0;
+	for (let i = 0; i < cuotas.length; i++) {
+		const monto = i === cuotas.length - 1 ? Number((nuevoTotal - asignado).toFixed(2)) : Number(((Number(cuotas[i].monto) / (anterior || cuotas.length)) * nuevoTotal).toFixed(2));
+		asignado += monto;
+		await client.from(PAGO_TABLE).update({ monto }).eq(PAGO_PK, cuotas[i].id_pago);
+	}
+}
+
+/**
+ * Aplica "Desde <desde> pagar <monto> hasta <hasta>" sobre la serie (ver planCambioSerie): cambia el monto de las
+ * cuentas sin pagos desde esa fecha, da de baja las que quedan después del nuevo fin y, si el fin es posterior,
+ * agrega las que faltan al final de la misma serie. Actualiza Fin de Periodo de Pago en toda la serie.
+ */
+export async function aplicarCambioSerie(
+	client: SupabaseClient,
+	serie: CuentaSerie[],
+	desde: string,
+	monto: number,
+	hasta: string,
+	usuarioRegistro: string | null
+): Promise<ServiceResult> {
+	const error = validarCambioSerie(serie, desde, monto, hasta);
+	if (error) return { success: false, message: error };
+	const plan = planCambioSerie(serie, desde, monto, hasta);
+
+	for (const c of plan.cambiarMonto) {
+		const montos = montosDeCuenta(c, monto);
+		const saldo = montos.monto_comprometido; // sin pagos
+		const { error: e } = await client
+			.from(TABLE_NAME)
+			.update({ ...montos, saldo_pendiente: saldo, estado: computeEstadoCuentaPagar(saldo, c.fecha_vencimiento, c.fecha_pago_programada) })
+			.eq(PK_COLUMN, c.id_cuenta_pagar);
+		if (e) return { success: false, message: `No se pudo cambiar el monto de la cuenta del ${ddmmaaaa(c.fecha_emision)}: ${e.message}` };
+		await reescalarCuotasProgramadas(client, c.id_cuenta_pagar, montos.monto_comprometido);
+	}
+
+	if (plan.darDeBaja.length) {
+		const { error: e } = await client.from(TABLE_NAME).update({ activo: false }).in(PK_COLUMN, plan.darDeBaja.map((c) => c.id_cuenta_pagar));
+		if (e) return { success: false, message: `No se pudieron dar de baja las cuentas después del ${ddmmaaaa(hasta)}: ${e.message}` };
+	}
+
+	if (plan.agregar.length) {
+		const activas = serie.filter((c) => c.activo !== false);
+		const ultima = activas[activas.length - 1];
+		const montos = montosDeCuenta(ultima, plan.montoAgregadas);
+		const copia = {
+			id_proveedor: ultima.id_proveedor,
+			id_centro_costo: ultima.id_centro_costo,
+			id_presupuesto: ultima.id_presupuesto,
+			id_partida: ultima.id_partida,
+			tipo_documento: ultima.tipo_documento,
+			num_documento: ultima.num_documento,
+			moneda: ultima.moneda || 'PEN',
+			tipo_cambio: ultima.tipo_cambio,
+			fotma_pago: ultima.fotma_pago,
+			frecuencia_pago: ultima.frecuencia_pago,
+			categoria_gasto: ultima.categoria_gasto,
+			condicion_pago: ultima.condicion_pago,
+			responsable: ultima.responsable,
+			detraccion: ultima.detraccion,
+			observacion: ultima.observacion,
+			prioridad: ultima.prioridad,
+			...montos,
+			monto_pagado: 0,
+			saldo_pendiente: montos.monto_comprometido,
+			usuario_registro: usuarioRegistro
+		};
+		const filas = plan.agregar.map((f) => ({
+			...copia,
+			fin_periodo_pago: hasta,
+			fecha_emision: f.fecha_emision,
+			fecha_vencimiento: f.fecha_vencimiento,
+			fecha_pago_programada: f.fecha_pago_programada,
+			estado: computeEstadoCuentaPagar(montos.monto_comprometido, f.fecha_vencimiento, f.fecha_pago_programada)
+		}));
+		const { data, error: e } = await client.from(TABLE_NAME).insert(filas).select('id_cuenta_pagar');
+		if (e) return { success: false, message: `No se pudieron agregar las cuentas hasta el ${ddmmaaaa(hasta)}: ${translateSupabaseError(e, FIELDS_CONFIG)}` };
+		const nuevas = ((data ?? []) as { id_cuenta_pagar: number }[]).map((r) => r.id_cuenta_pagar).sort((a, b) => a - b);
+		const cadena = [ultima.id_cuenta_pagar, ...nuevas];
+		await Promise.all(nuevas.map((id, i) => client.from(TABLE_NAME).update({ id_cuenta_pagar_padre: cadena[i] }).eq(PK_COLUMN, id)));
+	}
+
+	const idsActivos = serie.filter((c) => c.activo !== false && !plan.darDeBaja.includes(c)).map((c) => c.id_cuenta_pagar);
+	if (idsActivos.length) await client.from(TABLE_NAME).update({ fin_periodo_pago: hasta }).in(PK_COLUMN, idsActivos);
+
+	const partes = [
+		plan.cambiarMonto.length && `${plan.cambiarMonto.length} con monto nuevo`,
+		plan.agregar.length && `${plan.agregar.length} agregada${plan.agregar.length === 1 ? '' : 's'}`,
+		plan.darDeBaja.length && `${plan.darDeBaja.length} dada${plan.darDeBaja.length === 1 ? '' : 's'} de baja`
+	].filter(Boolean);
+	return { success: true, message: `Serie actualizada: ${partes.join(', ')}.` };
+}
+
 /**
  * Sustituye el calendario de cuotas 'programado' de la cuenta por EXACTAMENTE las fracciones que el
  * usuario configuró en la ventana "Fraccionar este pago" (fecha + monto libres, ver

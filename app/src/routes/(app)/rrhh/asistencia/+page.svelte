@@ -15,6 +15,8 @@
 	import { supabase } from '$lib/supabaseClient';
 	import { toast } from '$lib/stores/toast';
 	import { hasPermiso, permisosState } from '$lib/stores/permisos.svelte';
+	import { puedeVerTareo } from '$lib/modules/asistencia/permisosTareo';
+	import { misObras, cargarMisObras, tieneObrasAsignadas } from '$lib/modules/asistencia/misObras.svelte';
 	import { describeError } from '$lib/shared/describeError';
 	import ResponsiveDataView from '$lib/shared/components/ResponsiveDataView.svelte';
 	import SelectConSaldo from '$lib/shared/components/SelectConSaldo.svelte';
@@ -64,6 +66,22 @@
 	type TareoTipo = 'obra' | 'consultoria' | 'corporativo';
 	const tareoInicial = page.url.searchParams.get('tareo');
 	let tareoTipo = $state<TareoTipo>(tareoInicial === 'consultoria' || tareoInicial === 'corporativo' ? tareoInicial : 'obra');
+	// 12/12/2026: solo las pestañas de tareo que el rol puede ver (Roles y Permisos → Tareo: ver / editar).
+	const TIPOS_TAREO: { t: TareoTipo; label: string }[] = [
+		{ t: 'obra', label: 'Obra' },
+		{ t: 'consultoria', label: 'Consultoría' },
+		{ t: 'corporativo', label: 'Corporativo' }
+	];
+	// Ticket #170: Obra también aparece para quien está asignado como responsable de alguna obra.
+	$effect(() => {
+		if (permisosState.loaded) void cargarMisObras();
+	});
+	const tiposVisibles = $derived(
+		permisosState.loaded && misObras.cargado ? TIPOS_TAREO.filter((x) => puedeVerTareo(x.t) || (x.t === 'obra' && tieneObrasAsignadas())) : []
+	);
+	$effect(() => {
+		if (tiposVisibles.length && !tiposVisibles.some((x) => x.t === tareoTipo)) tareoTipo = tiposVisibles[0].t;
+	});
 	function elegirTareoTipo(t: TareoTipo) {
 		tareoTipo = t;
 		const q = new URLSearchParams(page.url.searchParams);
@@ -535,11 +553,15 @@
 		{#if tab === 'tareo'}
 		<div class="max-w-[1400px] mx-auto flex flex-col gap-4">
 			<div class="flex gap-6 border-b border-slate-200" role="tablist" aria-label="Tipo de tareo">
-				<button role="tab" aria-selected={tareoTipo === 'obra'} onclick={() => elegirTareoTipo('obra')} class={`px-2 pb-2 text-lg font-bold border-b-[3px] -mb-px ${tareoTipo === 'obra' ? 'border-orange-500 text-orange-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}>Obra</button>
-				<button role="tab" aria-selected={tareoTipo === 'consultoria'} onclick={() => elegirTareoTipo('consultoria')} class={`px-2 pb-2 text-lg font-bold border-b-[3px] -mb-px ${tareoTipo === 'consultoria' ? 'border-orange-500 text-orange-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}>Consultoría</button>
-				<button role="tab" aria-selected={tareoTipo === 'corporativo'} onclick={() => elegirTareoTipo('corporativo')} class={`px-2 pb-2 text-lg font-bold border-b-[3px] -mb-px ${tareoTipo === 'corporativo' ? 'border-orange-500 text-orange-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}>Corporativo</button>
+				{#each tiposVisibles as x (x.t)}
+					<button role="tab" aria-selected={tareoTipo === x.t} onclick={() => elegirTareoTipo(x.t)} class={`px-2 pb-2 text-lg font-bold border-b-[3px] -mb-px ${tareoTipo === x.t ? 'border-orange-500 text-orange-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}>{x.label}</button>
+				{/each}
 			</div>
-			{#if tareoTipo === 'obra'}<TareoSemanal />{:else}{#key tareoTipo}<TareoConsultoria ambito={tareoTipo} />{/key}{/if}
+			{#if !permisosState.loaded || !misObras.cargado}
+				<p class="py-8 text-center text-sm text-slate-400">Cargando…</p>
+			{:else if !tiposVisibles.length}
+				<p class="py-8 text-center text-sm text-slate-500">Tu rol no tiene acceso al tareo. Pide a un administrador que te marque «Tareo: ver» en Roles y Permisos.</p>
+			{:else if tareoTipo === 'obra'}<TareoSemanal />{:else}{#key tareoTipo}<TareoConsultoria ambito={tareoTipo} />{/key}{/if}
 		</div>
 		{:else if tab === 'config'}
 		<div class="max-w-[1000px] mx-auto flex flex-col gap-4">

@@ -6,7 +6,7 @@
 	import { page } from '$app/state';
 	import { supabase } from '$lib/supabaseClient';
 	import { isAdmin, permisosState, puedeVerEliminados, hasPermiso } from '$lib/stores/permisos.svelte';
-	import { Plus, Pencil, Trash2, Trash, RotateCcw, Search, ChevronUp, ChevronDown, ChevronLeft, X, Wallet, Receipt, FileText, LayoutGrid, Lock, ShieldCheck, CreditCard, AlertTriangle, Filter, Briefcase, HardHat, Ellipsis, Eye } from '@lucide/svelte';
+	import { Plus, Pencil, Trash2, Trash, RotateCcw, Search, ChevronUp, ChevronDown, ChevronLeft, X, Wallet, Receipt, FileText, LayoutGrid, Lock, ShieldCheck, CreditCard, AlertTriangle, Filter, Briefcase, HardHat, Ellipsis, Eye, History } from '@lucide/svelte';
 	import ResumenCuentaModal, { type CampoResumen, type CuotaResumen } from '$lib/shared/components/ResumenCuentaModal.svelte';
 	import { toast } from '$lib/stores/toast';
 	import { confirmar } from '$lib/stores/confirmDialog.svelte';
@@ -56,6 +56,8 @@
 	import { proyectarPlanillas } from '$lib/modules/asistencia/services/tareo.service';
 	import CuentaPagarModal from '$lib/modules/cuentas-pagar/components/CuentaPagarModal.svelte';
 	import PagoModal from '$lib/modules/cuentas-pagar/components/PagoModal.svelte';
+	import HistoricoSerieModal from '$lib/modules/cuentas-pagar/components/HistoricoSerieModal.svelte';
+	import { esCuentaPeriodica } from '$lib/modules/cuentas-pagar/services/cuentasPagar.service';
 	import TransaccionModal from '$lib/modules/transacciones/components/TransaccionModal.svelte';
 	import ColumnFilterBar from '$lib/shared/components/ColumnFilterBar.svelte';
 	import ResponsiveDataView from '$lib/shared/components/ResponsiveDataView.svelte';
@@ -167,6 +169,8 @@
 		camposBloqueadosPrestamo = [];
 	}
 	let pagoModalOpen = $state(false);
+	/** Ticket #164: cuenta periódica cuyo histórico (su serie) está abierto. */
+	let historicoCuenta = $state<CuentaPagar | null>(null);
 	let editingPago = $state<Pago | null>(null);
 	/** Prellenar Monto/Fecha de Pago al abrir "Registrar Pago" desde la cuota sintética de una cuenta
 	 * al Contado (ver cuotasAMostrar) — ver PagoModal.svelte. */
@@ -1165,7 +1169,7 @@
 		<!-- Desktop: filas tipo tabla -->
 		<div class="hidden md:block overflow-x-auto">
 			<div class="min-w-[1360px]">
-				<div class="grid grid-cols-[2.2fr_1.6fr_0.9fr_0.9fr_0.9fr_0.9fr_5.5rem_6.5rem_0.8fr_7rem] gap-3 items-center px-4 py-2 border-b border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-600 uppercase tracking-wide">
+				<div class="grid grid-cols-[2.2fr_1.6fr_0.9fr_0.9fr_0.9fr_0.9fr_5.5rem_6.5rem_0.8fr_8.75rem] gap-3 items-center px-4 py-2 border-b border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-600 uppercase tracking-wide">
 					<span>Proveedor / Cliente / Prestamista</span>
 					<span>Centro de Costo</span>
 					<span>N° Documento</span>
@@ -1183,7 +1187,7 @@
 				{#each items as item (item.id_cuenta_pagar)}
 					{@const retraso = diasDeRetraso(item.estado, item.fecha_vencimiento, item.fecha_pago_programada)}
 					<div
-						class={`grid grid-cols-[2.2fr_1.6fr_0.9fr_0.9fr_0.9fr_0.9fr_5.5rem_6.5rem_0.8fr_7rem] gap-3 items-center px-4 py-4 border-b border-slate-100 last:border-b-0 hover:bg-slate-50 cursor-pointer transition-colors ${
+						class={`grid grid-cols-[2.2fr_1.6fr_0.9fr_0.9fr_0.9fr_0.9fr_5.5rem_6.5rem_0.8fr_8.75rem] gap-3 items-center px-4 py-4 border-b border-slate-100 last:border-b-0 hover:bg-slate-50 cursor-pointer transition-colors ${
 							selectedId === item.id_cuenta_pagar ? 'bg-blue-100 hover:bg-blue-100' : (estadoCardClass[item.estado] ?? '')
 						}`}
 						onclick={() => selectRow(item)}
@@ -1233,6 +1237,11 @@
 								<button type="button" onclick={(e) => { e.stopPropagation(); openResumen(item); }} class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-[#0f3b5e]" title="Ver resumen" aria-label="Ver resumen">
 									<Eye size={16} />
 								</button>
+								{#if esCuentaPeriodica(item)}
+									<button type="button" onclick={(e) => { e.stopPropagation(); historicoCuenta = item; }} class="p-1.5 rounded-lg text-slate-500 hover:bg-indigo-50 hover:text-indigo-600" title="Histórico: ver y cambiar lo acordado en el tiempo" aria-label="Histórico">
+										<History size={16} />
+									</button>
+								{/if}
 								<button type="button" onclick={(e) => { e.stopPropagation(); openEdit(item); }} class="p-1.5 rounded-lg text-slate-500 hover:bg-blue-50 hover:text-blue-600" title="Editar" aria-label="Editar">
 									<Pencil size={16} />
 								</button>
@@ -1307,6 +1316,11 @@
 						<button type="button" onclick={(e) => { e.stopPropagation(); openResumen(item); }} class="flex-1 h-10 rounded-lg border border-slate-200 text-slate-600 flex items-center justify-center gap-2 text-xs font-medium active:bg-slate-50" aria-label="Ver resumen">
 							<Eye size={14} /> Resumen
 						</button>
+						{#if esCuentaPeriodica(item)}
+							<button type="button" onclick={(e) => { e.stopPropagation(); historicoCuenta = item; }} class="flex-1 h-10 rounded-lg border border-slate-200 text-indigo-600 flex items-center justify-center gap-2 text-xs font-medium active:bg-indigo-50" aria-label="Histórico">
+								<History size={14} /> Histórico
+							</button>
+						{/if}
 						<button type="button" onclick={(e) => { e.stopPropagation(); openEdit(item); }} class="flex-1 h-10 rounded-lg border border-slate-200 text-slate-600 flex items-center justify-center gap-2 text-xs font-medium active:bg-slate-50" aria-label="Editar">
 							<Pencil size={14} /> Editar
 						</button>
@@ -1361,6 +1375,13 @@
 	pagoGlobal={!!planillaResumen}
 	onPagarSeleccionados={pagarSeleccionados}
 	cuadrePlanilla={cuadrePlanilla}
+/>
+<HistoricoSerieModal
+	open={!!historicoCuenta}
+	cuenta={historicoCuenta}
+	titulo={historicoCuenta ? nombreContraparte(historicoCuenta) : ''}
+	onClose={() => (historicoCuenta = null)}
+	onSaved={fetchList}
 />
 <PagoModal
 	open={pagoModalOpen}

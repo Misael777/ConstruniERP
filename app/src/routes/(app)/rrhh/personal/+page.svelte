@@ -567,8 +567,9 @@
 {/snippet}
 
 {#snippet acciones(p: Personal)}
-	<!-- Ticket #162: en pantallas medianas las 4 acciones van en 2×2 para que la tabla no se salga por la derecha. -->
-	<div class="flex md:grid md:grid-cols-2 min-[1800px]:flex items-center justify-items-center justify-end gap-1.5">
+	<!-- Ticket #162: las 4 acciones siempre en una sola fila (rechazado 14/12: en 2×2 quedaban una encima de otra). Botones
+	     más chicos y celda con menos margen para que la fila entera quepa sin cortarse por la derecha. -->
+	<div class="flex flex-nowrap items-center justify-end gap-1">
 		<button onclick={() => (enResumen = p)} title="Ficha" aria-label={`Ver ficha de ${nombreCompleto(p)}`} class="accion text-blue-600 hover:bg-blue-50">
 			<i class="fas fa-circle-info"></i>
 		</button>
@@ -809,7 +810,7 @@
 											<td class="px-3 py-3 min-w-[8rem]">{@render salario(p)}</td>
 											<td class="px-3 py-3 min-w-[9rem] max-w-[13rem]">{@render listaHuelleros(p)}</td>
 											<td class="px-3 py-3 min-w-[9rem]">{@render avisos(p)}</td>
-											<td class="px-3 py-3 whitespace-nowrap w-px">{@render acciones(p)}</td>
+											<td class="pl-1 pr-2 py-3 whitespace-nowrap w-px">{@render acciones(p)}</td>
 										</tr>
 									{/each}
 								{/if}
@@ -917,8 +918,9 @@
 		font-weight: 600;
 	}
 	.accion {
-		width: 2rem;
-		height: 2rem;
+		width: 1.75rem;
+		height: 1.75rem;
+		flex-shrink: 0;
 		border-radius: 9999px;
 		border: 1px solid rgb(226 232 240);
 		display: inline-flex;

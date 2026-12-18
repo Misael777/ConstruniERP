@@ -62,7 +62,8 @@
 	import { toDriveThumbnailUrl } from '$lib/shared/drivePreview';
 	import { esTelefono } from '$lib/shared/accesoRapido';
 	import { EMPRESA_NOMBRE } from '$lib/shared/empresaConstantes';
-	import { permisosState } from '$lib/stores/permisos.svelte';
+	import { permisosState, hasPermiso, isAdmin } from '$lib/stores/permisos.svelte';
+	import { getJefes, guardarJefes } from '$lib/modules/asistencia/services/responsables.service';
 	import EvaluarCargoModal from './EvaluarCargoModal.svelte';
 	import {
 		getDocumentosPersonal,
@@ -187,6 +188,15 @@
 		obrasElegidas = personal ? obrasDe(personal) : [];
 		cargarCargos(personal?.id_personal ?? null);
 		cargarDocumentos(personal);
+		jefesSel = personal?.id_jefe_inmediato ? [personal.id_jefe_inmediato] : [];
+		if (personal) {
+			const id = personal.id_personal;
+			void getJefes(supabase, personal)
+				.then((ids) => {
+					if (personal?.id_personal === id) jefesSel = ids;
+				})
+				.catch(() => {});
+		}
 	}
 
 	// ── Ticket #110: contratos, cuentas bancarias y seguros (historiales; se guardan con la ficha) ──
@@ -371,7 +381,10 @@
 		.eq('estado', 'activo')
 		.order('nombre')
 		.then(({ data }) => (responsablesErp = (data ?? []).filter((e) => e.nombre).map((e) => ({ value: e.nombre as string, label: e.nombre as string }))));
-	// Tickets #119/#118: usuarios del ERP (por id) para "Jefe inmediato": solo él (o un administrador) aprueba su tareo.
+	// Ticket #170: jefes inmediatos (varios). Editan la ficha del trabajador (desde el Tareo); ya no aprueban el tareo.
+	// Los asigna quien tiene el módulo Personal o el administrador (un jefe que edita la ficha no cambia sus jefes).
+	let jefesSel = $state<number[]>([]);
+	const puedeCambiarJefes = isAdmin() || hasPermiso('ver_rrhh_personal');
 	let jefesErp = $state<{ value: string; label: string }[]>([]);
 	void supabase
 		.from('empleados')
@@ -611,7 +624,16 @@
 			const obrasFinal = datos.id_centro_costo && !obrasElegidas.includes(datos.id_centro_costo) ? [datos.id_centro_costo, ...obrasElegidas] : obrasElegidas;
 			const cambioDeObra = !!personal && [...obrasDe(personal)].sort().join(',') !== [...obrasFinal].sort().join(',');
 			const fotoAnterior = personal?.foto_url ?? null;
+			if (puedeCambiarJefes) datos.id_jefe_inmediato = jefesSel[0] ?? null;
+			else delete (datos as Partial<DatosPersonal>).id_jefe_inmediato;
 			const idGuardado = await guardarPersonal(supabase, personal?.id_personal ?? null, datos, !personal || cambioDeObra ? huellerosElegidos : null, obrasFinal);
+			if (puedeCambiarJefes) {
+				try {
+					await guardarJefes(supabase, idGuardado, jefesSel);
+				} catch (err) {
+					toast.error(`La ficha se guardó, pero no se pudieron guardar los jefes inmediatos. ${describeError(err)}`);
+				}
+			}
 			// Ticket #123: la foto reemplazada o quitada se borra también de Drive.
 			if (fotoAnterior && datos.foto_url !== fotoAnterior) void borrarArchivosDriveHuerfanos(supabase, [fotoAnterior]);
 			for (const campo of ['dni_url', 'certiadulto_url'] as const) {
@@ -978,9 +1000,25 @@
 							{/snippet}
 							{@render campo('referente_cargo', 'Cargo del referente', false, ctlRefCargo)}
 							{#snippet ctlJefe()}
-								<SelectConSaldo id="id_jefe_inmediato" value={form.id_jefe_inmediato ? String(form.id_jefe_inmediato) : ''} options={[{ value: '', label: 'Sin jefe inmediato' }, ...jefesErp]} placeholder="Sin jefe inmediato" encabezadoNombre="Usuario" onchange={(v) => (form.id_jefe_inmediato = v ? Number(v) : null)} />
+								<div class="flex flex-col gap-1.5">
+									{#if jefesSel.length}
+										<div class="flex flex-wrap gap-1.5">
+											{#each jefesSel as idJefe (idJefe)}
+												<span class="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-800">
+													{jefesErp.find((j) => j.value === String(idJefe))?.label ?? `Usuario ${idJefe}`}
+													{#if puedeCambiarJefes}<button type="button" onclick={() => (jefesSel = jefesSel.filter((x) => x !== idJefe))} class="text-blue-500 hover:text-rose-600" aria-label="Quitar jefe"><i class="fas fa-times text-[10px]"></i></button>{/if}
+												</span>
+											{/each}
+										</div>
+									{/if}
+									{#if puedeCambiarJefes}
+										<SelectConSaldo id="id_jefe_inmediato" value="" options={jefesErp.filter((j) => !jefesSel.includes(Number(j.value)))} placeholder={jefesSel.length ? 'Agregar otro jefe…' : 'Sin jefe inmediato'} encabezadoNombre="Usuario" onchange={(v) => { if (v) jefesSel = [...jefesSel, Number(v)]; }} />
+									{:else if !jefesSel.length}
+										<span class="text-sm text-slate-400">Sin jefe inmediato</span>
+									{/if}
+								</div>
 							{/snippet}
-							{@render campo('id_jefe_inmediato', 'Jefe inmediato', false, ctlJefe, 'Usuario del ERP que aprueba su tareo (además del administrador).')}
+							{@render campo('id_jefe_inmediato', 'Jefes inmediatos', false, ctlJefe, 'Usuarios del ERP que pueden editar esta ficha (desde el Tareo). Pueden ser varios.')}
 							{#snippet ctlModalidad()}
 								<SelectConSaldo id="modalidad" value={form.modalidad ?? ''} options={[{ value: '', label: 'Sin indicar' }, ...MODALIDADES]} placeholder="Sin indicar" encabezadoNombre="Modalidad" onchange={(v) => (form.modalidad = (v || null) as DatosPersonal['modalidad'])} />
 							{/snippet}

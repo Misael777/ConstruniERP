@@ -11,11 +11,12 @@
 	import { toast } from '$lib/stores/toast';
 	import { confirmar } from '$lib/stores/confirmDialog.svelte';
 	import { hasPermiso, isAdmin, permisosState } from '$lib/stores/permisos.svelte';
+	import { puedeEditarTareo } from '$lib/modules/asistencia/permisosTareo';
 	import { describeError } from '$lib/shared/describeError';
 	import { formatCurrency } from '$lib/shared/fieldConfig';
 	import { DIAS_SEMANA } from '$lib/modules/personal/services/horarios.service';
 	import { nombreCompleto, hoyLima } from '$lib/modules/personal/services/personal.service';
-	import { sumarDias } from '../services/asistencia.service';
+	import { reloj, sumarDias } from '../services/asistencia.service';
 	import EditarDiaTareo from './EditarDiaTareo.svelte';
 	import BotonEvaluarCargo from '$lib/modules/personal/components/BotonEvaluarCargo.svelte';
 	import { getSaldosVigentesCentroCosto } from '$lib/modules/centro-costos/services/centroCostos.service';
@@ -44,6 +45,8 @@
 		type AmbitoTareo
 	} from '../services/tareo.service';
 	import BotonSoloAsistieron from './BotonSoloAsistieron.svelte';
+	import FichaTrabajador from './FichaTrabajador.svelte';
+	import { getJefesTodos, esJefeDe as esJefeEnLista } from '../services/responsables.service';
 
 	// Pedido de la clienta (26/11/2026): la misma pestaña sirve para Consultoría y para Corporativo (su propio personal).
 	let { ambito = 'consultoria' }: { ambito?: AmbitoTareo } = $props();
@@ -52,6 +55,8 @@
 	const hoy = hoyLima();
 	const puedeEnviar = hasPermiso('aprobar_tareo');
 	const esAdmin = isAdmin();
+	/** 12/12/2026: corregir días, horas extra, bonos y aprobar (casilla "Consultoría: editar" o "Corporativo: editar"). */
+	const puedeEditar = $derived(puedeEditarTareo(ambito));
 	const usuario = () => permisosState.userName || null;
 	const MODALIDAD: Record<string, string> = { presencial: 'Presencial', remoto: 'Remoto', hibrido: 'Híbrido' };
 	const MESES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
@@ -73,12 +78,19 @@
 		`${grupo === 'quincenal' ? (inicio.slice(8) === '01' ? '1.ª quincena · ' : '2.ª quincena · ') : ''}${MESES[Number(inicio.slice(5, 7)) - 1]} ${inicio.slice(0, 4)}`
 	);
 
-	const esJefeDe = (f: FilaTareo) => permisosState.empleadoId != null && f.personal.id_jefe_inmediato === permisosState.empleadoId;
-	const puedeAprobarFila = (c: FilaConsultoria) => !!c.idCentroCosto && (esAdmin || esJefeDe(c.fila));
-	// Ticket #148 (27/11/2026): sin permiso de aprobar tareo ni ser administrador (Residente) se ve SOLO a quienes
-	// tiene a cargo como jefe inmediato; antes, si no era jefe de nadie en ese ámbito, veía a todos (y sus sueldos).
-	const soloMios = $derived(!puedeEnviar && !esAdmin);
-	const listaVisible = $derived(soloMios ? lista.filter((c) => esJefeDe(c.fila)) : lista);
+	// Ticket #170: jefes inmediatos (varios por trabajador); editan la ficha, que se abre tocando el nombre.
+	let jefes = $state<Record<number, number[]>>({});
+	void getJefesTodos(supabase)
+		.then((m) => (jefes = m))
+		.catch(() => {});
+	const esJefeDe = (f: FilaTareo) => esJefeEnLista(jefes, f.personal, permisosState.empleadoId);
+	let fichaId = $state<number | null>(null);
+	const puedeEditarFicha = (idPersonal: number) =>
+		esAdmin || hasPermiso('ver_rrhh_personal') || lista.some((c) => c.fila.personal.id_personal === idPersonal && esJefeDe(c.fila));
+	// 12/12/2026 (pedido de la clienta): aprobar y editar ya no depende de ser jefe inmediato, sino de la casilla
+	// Editar de este tipo en Roles y Permisos. Quien solo tiene Ver ve el tareo completo sin poder cambiarlo.
+	const puedeAprobarFila = (c: FilaConsultoria) => !!c.idCentroCosto && puedeEditar;
+	const listaVisible = $derived(lista);
 	const mostrarPago = $derived(puedeEnviar || verPago);
 	const filasModalidad = $derived(listaVisible.filter((c) => (!modalidad || (c.fila.personal.modalidad ?? '') === (modalidad === 'sin' ? '' : modalidad))));
 	// Ticket #159: arriba los que marcaron asistencia en el periodo, al final los que no; o solo los que marcaron.
@@ -213,7 +225,7 @@
 	}
 
 	async function guardarFila(c: FilaConsultoria) {
-		if (!puedeEnviar || !c.idCentroCosto) return;
+		if (!(puedeEnviar || puedeEditar) || !c.idCentroCosto) return;
 		const f = c.fila;
 		const id = f.personal.id_personal;
 		if (num(bonos[id]) === f.bonos && (fechaCxp[id] || null) === f.fechaCxp) return;
@@ -389,7 +401,7 @@
 			{/if}
 			{#if vista === 'real'}
 				{#if pendientesAprobacion}<span class="rounded-lg bg-orange-50 border border-orange-200 px-3 py-1 font-semibold text-orange-700 text-sm">Pendientes de aprobación: {pendientesAprobacion}</span>{/if}
-				<span class="text-xs text-blue-700"><i class="fas fa-circle-info"></i> Aprobación a cargo del jefe inmediato.</span>
+				<span class="text-xs text-blue-700"><i class="fas fa-circle-info"></i> Aprueba quien tiene {nombreAmbito}: editar.</span>
 			{:else}
 				<span class="text-xs text-slate-500"><i class="fas fa-circle-info"></i> Proyección: sueldo completo del periodo; los días por venir cuentan como trabajados.</span>
 			{/if}
@@ -399,7 +411,7 @@
 
 	{#if !filas.length && !cargando}
 		<div class="bg-white border border-slate-100 rounded-2xl shadow-sm py-12 text-center text-sm text-slate-400">
-			{#if soloAsistieron && filasModalidad.length}Nadie marcó asistencia en el periodo. Quita «Solo los que marcaron» para ver a todos.{:else}{soloMios ? 'No tienes trabajadores a cargo' : 'No hay personal'} de {nombreAmbito} que cobre {grupo === 'quincenal' ? 'por quincena' : 'por mes'}{modalidad ? ' con esa modalidad' : ''}.{/if}
+			{#if soloAsistieron && filasModalidad.length}Nadie marcó asistencia en el periodo. Quita «Solo los que marcaron» para ver a todos.{:else}No hay personal de {nombreAmbito} que cobre {grupo === 'quincenal' ? 'por quincena' : 'por mes'}{modalidad ? ' con esa modalidad' : ''}.{/if}
 		</div>
 	{:else if filas.length && vista === 'proyeccion'}
 	{@render vistaProyeccion()}
@@ -433,7 +445,7 @@
 						<tr class="align-middle">
 							<td class="px-2 py-2 text-center"><input type="checkbox" bind:checked={seleccion[id]} disabled={!seleccionable(c)} aria-label={`Seleccionar ${nombreCompleto(c.fila.personal)}`} /></td>
 							<td class="px-2 py-2">
-								<div class="font-semibold text-slate-800">{nombreCompleto(c.fila.personal)}</div>
+								<button type="button" onclick={() => (fichaId = c.fila.personal.id_personal)} class="font-semibold text-slate-800 hover:text-blue-700 hover:underline text-left" title="Ver ficha del trabajador">{nombreCompleto(c.fila.personal)}</button>
 								<div class="text-[11px] text-blue-600">{c.fila.personal.tipo_documento} {c.fila.personal.numero_documento ?? ''}</div>
 								<button type="button" onclick={() => (abiertos[id] = !abiertos[id])} class="text-[11px] text-blue-600 hover:underline"><i class="fas fa-cloud"></i> {abiertos[id] ? 'Ocultar' : 'Ver'} asistencia</button>
 								<!-- Ticket #152: el jefe inmediato (o el administrador) evalúa el cargo del trabajador. -->
@@ -450,7 +462,7 @@
 								{#if c.fila.extrasMonto}<div class="text-[11px] text-violet-700" title="Horas extra registradas por el jefe">+ extra {formatCurrency(c.fila.extrasMonto)}</div>{/if}
 							</td>
 							<td class="px-2 py-2 text-right">
-								{#if puedeEnviar && c.idCentroCosto}
+								{#if (puedeEnviar || puedeEditar) && c.idCentroCosto}
 									<input type="text" inputmode="decimal" bind:value={bonos[id]} onblur={() => guardarFila(c)} placeholder="0.00" class="w-20 px-1.5 py-1 border border-slate-200 rounded-lg text-right text-xs" aria-label="Bonos" />
 								{:else}{formatCurrency(c.fila.bonos)}{/if}
 							</td>
@@ -480,7 +492,7 @@
 									<div class="flex flex-wrap gap-1">
 										{#each c.fila.dias as d (d.fecha)}
 											{@const est = ESTADOS_CELDA[d.estado]}
-											{@const editable = (puedeEnviar || puedeAprobarFila(c)) && !!c.idCentroCosto && d.estado !== 'por_venir' && d.estado !== 'fuera_contrato'}
+											{@const editable = puedeEditar && !!c.idCentroCosto && d.estado !== 'por_venir' && d.estado !== 'fuera_contrato'}
 											<button
 												type="button"
 												disabled={!editable}
@@ -489,12 +501,12 @@
 												class={`w-12 h-14 rounded-lg border flex flex-col items-center justify-center text-center ${est.clase} ${editable ? 'hover:ring-1 hover:ring-blue-300' : ''}`}
 											>
 												<span class="text-[9px] text-slate-500">{DIAS_SEMANA[d.dia - 1].slice(0, 2)} {d.fecha.slice(8)}</span>
-												<span class="text-sm font-extrabold leading-none">{d.fraccion ? (d.fraccion === 1 ? '1' : '½') : d.estado === 'falta' ? 'F' : d.estado === 'por_venir' ? '' : '—'}</span>
+												<span class={`${d.estado === 'en_jornada' ? 'text-[11px]' : 'text-sm'} font-extrabold leading-none`}>{d.fraccion ? (d.fraccion === 1 ? '1' : '½') : d.estado === 'falta' ? 'F' : d.estado === 'por_venir' ? '' : d.estado === 'en_jornada' ? reloj(d.asistencia?.entrada ?? null) : '—'}</span>
 												{#if d.extra}<span class="text-[9px] font-bold text-violet-700">+{Math.floor(d.extra.minutos / 60)}:{String(d.extra.minutos % 60).padStart(2, '0')}</span>{:else if d.origen}<i class={`fas ${ORIGENES[d.origen].icono} ${ORIGENES[d.origen].color} text-[9px]`}></i>{/if}
 											</button>
 										{/each}
 									</div>
-									<p class="mt-2 text-[11px] text-slate-500">Se descuentan las faltas del horario{c.fila.personal.modalidad === 'remoto' ? ' (trabajo remoto: solo los días editados como falta)' : ''}, los medios días y los días fuera de contrato. {puedeEnviar ? 'Toca un día para corregirlo.' : ''}</p>
+									<p class="mt-2 text-[11px] text-slate-500">Se descuentan las faltas del horario{c.fila.personal.modalidad === 'remoto' ? ' (trabajo remoto: solo los días editados como falta)' : ''}, los medios días y los días fuera de contrato. {puedeEditar ? 'Toca un día para corregirlo.' : ''}</p>
 								</td>
 							</tr>
 						{/if}
@@ -510,11 +522,11 @@
 				{#if seleccionados.length}<span class="text-slate-500">Seleccionados ({seleccionados.length}) <b class="text-blue-700">{formatCurrency(totalSeleccionado)}</b></span>{/if}
 			</div>
 			<div class="flex flex-wrap gap-2">
-				{#if esAdmin || lista.some((c) => esJefeDe(c.fila))}
+				{#if puedeEditar}
 					<button type="button" onclick={() => aprobar(seleccionados)} disabled={aprobando || !porAprobarSel.length} class="px-3 py-2 rounded-xl border-2 border-orange-500 text-orange-600 text-sm font-bold hover:bg-orange-50 disabled:opacity-40"><i class="fas fa-check"></i> {aprobando ? 'Aprobando…' : `Aprobar seleccionados${porAprobarSel.length ? ` (${porAprobarSel.length})` : ''}`}</button>
 				{/if}
 				{#if puedeEnviar}
-					<button type="button" onclick={() => enviar(seleccionados)} disabled={enviando || !porEnviarSel.length} class="px-3 py-2 rounded-xl bg-blue-600 text-white text-sm font-semibold disabled:opacity-40" title="Requiere aprobación del jefe inmediato">{enviando ? 'Enviando…' : `Enviar seleccionados a cuentas por pagar${porEnviarSel.length ? ` (${porEnviarSel.length})` : ''}`}</button>
+					<button type="button" onclick={() => enviar(seleccionados)} disabled={enviando || !porEnviarSel.length} class="px-3 py-2 rounded-xl bg-blue-600 text-white text-sm font-semibold disabled:opacity-40" title="Requiere que la fila esté aprobada">{enviando ? 'Enviando…' : `Enviar seleccionados a cuentas por pagar${porEnviarSel.length ? ` (${porEnviarSel.length})` : ''}`}</button>
 				{/if}
 			</div>
 		</div>
@@ -547,7 +559,7 @@
 					{@const pr = proyDe(c)}
 					<tr>
 						<td class="px-2 py-2">
-							<div class="font-semibold text-slate-800">{nombreCompleto(c.fila.personal)}</div>
+							<button type="button" onclick={() => (fichaId = c.fila.personal.id_personal)} class="font-semibold text-slate-800 hover:text-blue-700 hover:underline text-left" title="Ver ficha del trabajador">{nombreCompleto(c.fila.personal)}</button>
 							{#if c.centro}<div class="text-[10px] text-slate-400 truncate max-w-[200px]">{c.centro}</div>{/if}
 						</td>
 						<td class="px-2 py-2 text-xs text-slate-600">{c.fila.personal.cargo ?? ''}</td>
@@ -613,11 +625,13 @@
 <EditarDiaTareo
 	edicion={edicion ? { fila: edicion.fila, dia: edicion.dia } : null}
 	idCentroCosto={edicion?.idCentro ?? null}
-	puedeEditarDia={puedeEnviar}
-	puedeExtra={!!edicion && (esAdmin || esJefeDe(edicion.fila))}
+	puedeEditarDia={puedeEditar}
+	puedeExtra={!!edicion && puedeEditar}
 	onClose={() => (edicion = null)}
 	onSaved={async () => {
 		edicion = null;
 		await cargar();
 	}}
 />
+
+<FichaTrabajador idPersonal={fichaId} puedeEditar={fichaId != null && puedeEditarFicha(fichaId)} onClose={() => (fichaId = null)} onSaved={cargar} />

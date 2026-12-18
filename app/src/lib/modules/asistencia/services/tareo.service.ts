@@ -33,7 +33,7 @@ export const DIAS_PERIODO: Record<string, number> = { diaria: 1, semanal: 7, qui
 
 export type EstadoAjuste = 'asistio' | 'feriado' | 'sin_trabajo' | 'falta';
 /** Estado que se muestra en la celda. pendiente = marcó entrada y no salida: el residente debe revisarlo. */
-export type EstadoCelda = EstadoAjuste | 'pendiente' | 'sin_marcas' | 'descanso' | 'por_venir' | 'fuera_contrato';
+export type EstadoCelda = EstadoAjuste | 'en_jornada' | 'pendiente' | 'sin_marcas' | 'descanso' | 'por_venir' | 'fuera_contrato';
 /** De dónde salen las horas: huella o rostro (huellero), manual (marca sin huellero), modificado (residente). */
 export type OrigenDia = 'huella' | 'rostro' | 'manual' | 'modificado' | 'feriado' | null;
 
@@ -49,6 +49,7 @@ export const ESTADOS_CELDA: Record<EstadoCelda, { texto: string; clase: string }
 	feriado: { texto: 'Feriado', clase: 'bg-sky-50 text-sky-800 border-sky-200' },
 	sin_trabajo: { texto: 'Sin trabajo', clase: 'bg-slate-100 text-slate-600 border-slate-200' },
 	falta: { texto: 'Falta', clase: 'bg-rose-50 text-rose-700 border-rose-200' },
+	en_jornada: { texto: 'En jornada', clase: 'bg-blue-50 text-blue-700 border-blue-200' },
 	pendiente: { texto: 'Sin salida', clase: 'bg-orange-50 text-orange-700 border-orange-200' },
 	sin_marcas: { texto: 'Sin marcas', clase: 'bg-white text-slate-400 border-slate-200' },
 	descanso: { texto: 'Descanso', clase: 'bg-slate-50 text-slate-400 border-slate-100' },
@@ -180,6 +181,12 @@ export function ordenarPorAsistencia<T>(lista: T[], filaDe: (x: T) => Pick<FilaT
 	return soloAsistieron ? con : [...con, ...sin];
 }
 
+/** Ticket #169: ¿cuenta en el total de personas del día? Un día pasado, si se le reconocieron horas; HOY, desde que marca
+ * su entrada (todavía no tiene salida ni horas). Un día editado a mano vale por lo que dice la edición. */
+export function cuentaEnElDia(d: Pick<DiaTareo, 'fecha' | 'fraccion' | 'ajuste' | 'asistencia'>, hoy: string): boolean {
+	return d.fraccion > 0 || (d.fecha === hoy && !d.ajuste && (d.asistencia?.marcas.length ?? 0) > 0);
+}
+
 export function jornadaMinutos(horario: Pick<Horario, 'horario_dia' | 'tipo'> | null): number {
 	if (!horario || esLibre(horario) || !horario.horario_dia.length) return JORNADA_POR_DEFECTO_MIN;
 	const total = horario.horario_dia.reduce((t, d) => t + minutosDelDia(d), 0);
@@ -277,10 +284,13 @@ export function calcularFila(
 		} else if (minutosJornada > 0) {
 			estado = 'asistio';
 			minutos = minutosJornada;
+		} else if (fecha === hoy && a.marcas.length) {
+			// Ticket #169: hoy ya marcó entrada y aún no sale (tenga o no horario asignado).
+			estado = 'en_jornada';
 		} else if (a.estado === 'incompleto') {
 			estado = 'pendiente';
 		} else if (a.estado === 'en_curso') {
-			estado = a.marcas.length ? 'pendiente' : 'por_venir';
+			estado = 'por_venir';
 		} else if (a.estado === 'falta') {
 			estado = 'falta';
 		} else if (a.estado === 'descanso') {
@@ -295,7 +305,10 @@ export function calcularFila(
 	const extrasMonto = r2((extrasMin / 60) * tarifaHora);
 
 	const minutos = dias.reduce((t, d) => t + d.minutos, 0);
-	const subtotal = r2(dias.reduce((t, d) => t + d.pago, 0));
+	// Ticket #165: días pagados × tarifa exacta, redondeado una sola vez al final. Sumar los días ya redondeados daba
+	// 949.98 en vez de 950 (950 ÷ 6 = 158.33 por día).
+	const diasPagados = dias.reduce((t, d) => t + d.fraccion, 0);
+	const subtotal = r2(diasPagados * tarifaDia);
 	const bonos = Number(guardado?.bonos ?? 0);
 	const total = r2(subtotal + extrasMonto + bonos);
 	const enviado = Number(guardado?.enviado ?? 0);
@@ -308,7 +321,7 @@ export function calcularFila(
 		tarifaHora,
 		minutos,
 		diasTrabajados: dias.filter((d) => d.minutos > 0).length,
-		diasPagados: dias.reduce((t, d) => t + d.fraccion, 0),
+		diasPagados,
 		subtotal,
 		bonos,
 		total,
@@ -385,7 +398,7 @@ export function proyectarFila(f: FilaTareo, hoy: string): ProyeccionFila {
 		const fraccion = registrado || d.estado !== 'por_venir' ? d.fraccion : fraccionPrevista(f.personal, f.horario, f.jornadaMin, d.fecha);
 		return { fecha: d.fecha, dia: d.dia, registrado, fraccion };
 	});
-	const acumulado = r2(f.dias.filter((d) => d.fecha <= hoy).reduce((t, d) => t + d.pago, 0));
+	const acumulado = r2(f.dias.filter((d) => d.fecha <= hoy).reduce((t, d) => t + d.fraccion, 0) * f.tarifaDia);
 	const diasPrevistos = dias.filter((d) => !d.registrado).reduce((t, d) => t + d.fraccion, 0);
 	return { dias, acumulado, porCompletar: r2(diasPrevistos * f.tarifaDia), diasPrevistos };
 }
@@ -495,6 +508,19 @@ export async function registrarHorasExtra(client: SupabaseClient, idPersonal: nu
 
 const CAMPOS_GUARDADO = 'id_personal, bonos, total, enviado, fecha_cxp, aprobado_monto, aprobado_por, aprobado_en, reserva_monto, reserva_fecha, tareo_envio(monto, id_pago)';
 
+/** Lee todas las filas de una consulta en páginas de 1000 (tope de PostgREST). Sin esto, con muchas marcas en el periodo
+ * se perdían las últimas, que son justo las de hoy (ticket #169). */
+async function leerTodo<T>(pagina: (desde: number, hasta: number) => PromiseLike<{ data: T[] | null; error: any }>): Promise<{ data: T[]; error: any }> {
+	const PAGINA = 1000;
+	const todo: T[] = [];
+	for (let desde = 0; ; desde += PAGINA) {
+		const { data, error } = await pagina(desde, desde + PAGINA - 1);
+		if (error) return { data: todo, error };
+		todo.push(...(data ?? []));
+		if ((data?.length ?? 0) < PAGINA) return { data: todo, error: null };
+	}
+}
+
 /** Carga la semana de la obra: trabajadores asignados, los que marcaron en sus huelleros y los ya enviados. */
 export async function cargarTareo(client: SupabaseClient, idCentroCosto: number, lunes: string, hoy: string): Promise<DatosTareo> {
 	const domingo = sumarDias(lunes, 6);
@@ -514,19 +540,21 @@ export async function cargarTareo(client: SupabaseClient, idCentroCosto: number,
 	// con varias obras las sumaría en cada una.
 	const pinsPrincipal = new Set((asignados ?? []).filter((p) => p.id_centro_costo === idCentroCosto).map((p) => p.pin as string));
 
-	let consultaMarcas = client
-		.from('asistencia_marcacion')
-		.select('pin, marcado_en, evento, modo_verificacion, id_dispositivo, id_centro_costo, asistencia_dispositivo(nombre)')
-		.gte('marcado_en', `${lunes}T00:00:00-05:00`)
-		.lt('marcado_en', `${sumarDias(domingo, 1)}T00:00:00-05:00`)
-		.order('marcado_en');
 	const pinsLista = pinsAsignados.map((x) => `"${x.replace(/"/g, '')}"`).join(',');
-	consultaMarcas = pinsLista
-		? consultaMarcas.or(`id_centro_costo.eq.${idCentroCosto},pin.in.(${pinsLista})`)
-		: consultaMarcas.eq('id_centro_costo', idCentroCosto);
+	const consultaMarcas = (desde: number, hasta: number) => {
+		const q = client
+			.from('asistencia_marcacion')
+			.select('pin, marcado_en, evento, modo_verificacion, id_dispositivo, id_centro_costo, asistencia_dispositivo(nombre)')
+			.gte('marcado_en', `${lunes}T00:00:00-05:00`)
+			.lt('marcado_en', `${sumarDias(domingo, 1)}T00:00:00-05:00`);
+		return (pinsLista ? q.or(`id_centro_costo.eq.${idCentroCosto},pin.in.(${pinsLista})`) : q.eq('id_centro_costo', idCentroCosto))
+			.order('marcado_en')
+			.order('pin')
+			.range(desde, hasta);
+	};
 
 	const [{ data: marcasCrudas, error: eM }, { data: semana, error: eS }, { data: feriados, error: eF }] = await Promise.all([
-		consultaMarcas,
+		leerTodo(consultaMarcas),
 		client
 			.from('tareo_semana')
 			.select(`id_tareo, estado, aprobado_por, aprobado_en, fondo_separado, tareo_trabajador(${CAMPOS_GUARDADO})`)
@@ -1067,13 +1095,17 @@ export async function cargarTareoConsultoria(
 	const pins = [...new Set(trabajadores.map((p) => String(p.pin)))];
 
 	const [{ data: marcas, error: eM }, { data: ajustes, error: eA }, { data: feriados, error: eF }, extrasPeriodo] = await Promise.all([
-		client
-			.from('asistencia_marcacion')
-			.select('pin, marcado_en, evento, modo_verificacion, id_dispositivo, asistencia_dispositivo(nombre)')
-			.gte('marcado_en', `${inicio}T00:00:00-05:00`)
-			.lt('marcado_en', `${sumarDias(fin, 1)}T00:00:00-05:00`)
-			.in('pin', pins)
-			.order('marcado_en'),
+		leerTodo((desde, hasta) =>
+			client
+				.from('asistencia_marcacion')
+				.select('pin, marcado_en, evento, modo_verificacion, id_dispositivo, asistencia_dispositivo(nombre)')
+				.gte('marcado_en', `${inicio}T00:00:00-05:00`)
+				.lt('marcado_en', `${sumarDias(fin, 1)}T00:00:00-05:00`)
+				.in('pin', pins)
+				.order('marcado_en')
+				.order('pin')
+				.range(desde, hasta)
+		),
 		client.from('tareo_ajuste').select('id_personal, id_centro_costo, fecha, estado, minutos_reconocidos, observacion, usuario').in('id_personal', ids).gte('fecha', inicio).lte('fecha', fin),
 		client.from('tareo_feriado').select('id_feriado, fecha, id_centro_costo, descripcion').gte('fecha', inicio).lte('fecha', fin),
 		cargarExtras(client, ids, inicio, fin)
@@ -1132,18 +1164,28 @@ export function sueldoSemanal(f: Pick<FilaTareo, 'personal' | 'tarifaDia'>): num
 	return r2(f.tarifaDia * (diasLaborables(p.periodicidad_pago, p.dias_laborables) ?? 6));
 }
 
-/** Celda de un día en el Excel: horas reconocidas, "—" si no vino un día que tocaba trabajar, vacío si no aplica. */
-export function celdaDiaExcel(d: Pick<DiaTareo, 'minutos' | 'estado'>): { valor: number | string; inasistencia: boolean } {
+/** Ticket #163: bono y descuento de la semana para el Excel, con sueldo semanal + bono − descuento = monto a pagar.
+ * Descuento = lo que no se paga del sueldo semanal por faltas o medios días. Bono = bonos, horas extra y días de más. */
+export function bonoDescuentoExcel(f: Pick<FilaTareo, 'personal' | 'tarifaDia' | 'subtotal' | 'total'>): { bono: number; descuento: number } {
+	const sueldo = sueldoSemanal(f);
+	const descuento = Math.max(0, r2(sueldo - f.subtotal));
+	return { bono: Math.max(0, r2(f.total - sueldo + descuento)), descuento };
+}
+
+/** Celda de un día en el Excel: horas reconocidas; 0 (se ve "—", en rosado) si no vino un día que tocaba trabajar;
+ * vacío si no aplica. Número y no texto para que la fórmula de HORAS TOTAL lo sume. */
+export function celdaDiaExcel(d: Pick<DiaTareo, 'minutos' | 'estado'>): { valor: number | ''; inasistencia: boolean } {
 	if (d.minutos > 0) return { valor: r2(d.minutos / 60), inasistencia: false };
-	if (d.estado === 'falta' || d.estado === 'pendiente' || d.estado === 'sin_marcas') return { valor: '—', inasistencia: true };
+	if (d.estado === 'falta' || d.estado === 'pendiente' || d.estado === 'sin_marcas') return { valor: 0, inasistencia: true };
 	return { valor: '', inasistencia: false };
 }
 
-/** Logo (isotipo) de static/, para el encabezado. Si no se puede leer (p. ej. en pruebas), el Excel sale sin él. */
+/** Logo horizontal "construni" (static/), para la banda del encabezado. Si no se puede leer (p. ej. en pruebas), el
+ * Excel sale con el nombre en texto. */
 async function logoBase64(): Promise<string | null> {
 	try {
 		if (typeof fetch === 'undefined' || typeof window === 'undefined') return null;
-		const r = await fetch('/logo-isotipo.png');
+		const r = await fetch('/logo-construni-horizontal.jpg');
 		if (!r.ok) return null;
 		const { arrayBufferToBase64 } = await import('$lib/shared/base64');
 		return arrayBufferToBase64(await r.arrayBuffer());
@@ -1152,10 +1194,14 @@ async function logoBase64(): Promise<string | null> {
 	}
 }
 
-/** Tareo de la semana en Excel. Hoja "Tareo" con el formato aprobado por el usuario (10/12/2026, imagen "TAREO
- * SEMANAL"): encabezado azul con logo, obra y periodo, indicadores (personal, horas, monto a pagar), horas por día de
- * lunes a sábado (verde = asistencia, amarillo = sábado, rosado "—" = inasistencia; domingo solo si alguien trabajó),
- * horas totales, sueldo semanal y monto a pagar, total semanal y leyenda. Hoja "Detalle": cada día con sus marcas.
+/** Letra de columna de Excel (1 → A). */
+const colLetra = (n: number) => String.fromCharCode(64 + n);
+
+/** Tareo de la semana en Excel. Hoja "Tareo" con el formato de la clienta (Tareo_Semanal_CONSTRUNI.xlsx, 12/12/2026):
+ * banda azul con el logo y "TAREO SEMANAL", obra y periodo, indicadores (personal, horas, monto a pagar), horas por día
+ * de lunes a sábado (verde = asistencia, amarillo = sábado, rosado "—" = inasistencia; domingo solo si alguien trabajó),
+ * horas totales, sueldo semanal y monto a pagar, total semanal y leyenda. Totales e indicadores son FÓRMULAS: el monto
+ * a pagar se puede editar en el Excel y todo se recalcula ("pago editable"). Hoja "Detalle": cada día con sus marcas.
  * ExcelJS + guardarArchivoBinario: igual en navegador, Tauri Windows y Tauri Android. */
 export async function generarTareoXLSX(obra: ObraTareo, lunes: string, filas: FilaTareo[]): Promise<ArrayBuffer> {
 	const ExcelJS = (await import('exceljs')).default;
@@ -1163,22 +1209,28 @@ export async function generarTareoXLSX(obra: ObraTareo, lunes: string, filas: Fi
 	wb.creator = 'Construni ERP';
 	const fechas = Array.from({ length: 7 }, (_, i) => sumarDias(lunes, i));
 
-	// Colores del formato.
-	const AZUL = 'FF0F2A44';
-	const AZUL_TXT = 'FF0F3B5E';
-	const TEAL = 'FF0F766E';
-	const GRIS = 'FFE2E8F0';
-	const FILA_ALT = 'FFF8FAFC';
-	const VERDE_BG = 'FFECFDF5';
-	const VERDE_TX = 'FF047857';
-	const AMAR_BG = 'FFFEF3C7';
-	const AMAR_TX = 'FF92400E';
-	const ROSA_BG = 'FFFDE2E4';
-	const ROSA_TX = 'FFBE123C';
+	// Colores del formato de la clienta.
+	const BANDA = 'FF1E2340'; // mismo fondo que el logo
+	const AZUL = 'FF103A5C';
+	const TEAL = 'FF007B86';
+	const CELESTE = 'FFEAF4FA';
+	const TEAL_BG = 'FFE6F4F3';
+	const CABECERA = 'FFDDE8EF';
+	const FILA_ALT = 'FFF5F8FA';
+	const TEXTO = 'FF243B53';
+	const VERDE_BG = 'FFE7F4EF';
+	const VERDE_TX = 'FF116C51';
+	const AMAR_BG = 'FFFFF3D8';
+	const AMAR_TX = 'FF826316';
+	const ROSA_BG = 'FFFCE4E5';
+	const ROSA_TX = 'FFA8424B';
 	const BLANCO = 'FFFFFFFF';
-	const SOLES = '"S/"#,##0.00';
+	const SOLES = '"S/ "#,##0.00';
+	const HORAS = '0.00;[Red]-0.00;"—"';
+	const SOLES_O_RAYA = '"S/ "#,##0.00;-"S/ "#,##0.00;"—"';
 	const fill = (argb: string) => ({ type: 'pattern' as const, pattern: 'solid' as const, fgColor: { argb } });
-	const borde = { top: { style: 'thin' as const, color: { argb: 'FFE2E8F0' } }, bottom: { style: 'thin' as const, color: { argb: 'FFE2E8F0' } }, left: { style: 'thin' as const, color: { argb: 'FFE2E8F0' } }, right: { style: 'thin' as const, color: { argb: 'FFE2E8F0' } } };
+	const linea = { style: 'thin' as const, color: { argb: 'FFE2E8F0' } };
+	const borde = { top: linea, bottom: linea };
 
 	// Lunes a sábado; domingo solo si alguien trabajó ese día (para no perder horas).
 	const conDomingo = filas.some((f) => (f.dias[6]?.minutos ?? 0) > 0);
@@ -1188,143 +1240,172 @@ export async function generarTareoXLSX(obra: ObraTareo, lunes: string, filas: Fi
 	const C_DIA = 5;
 	const C_HORAS = C_DIA + nDias;
 	const C_SUELDO = C_HORAS + 1;
-	const C_MONTO = C_HORAS + 2;
+	// Ticket #163: columnas Bono y Descuento solo si a alguien se le aplica alguna.
+	const bd = filas.map(bonoDescuentoExcel);
+	const conBonoDesc = bd.some((x) => x.bono > 0 || x.descuento > 0);
+	const C_BONO = conBonoDesc ? C_SUELDO + 1 : 0;
+	const C_DESC = conBonoDesc ? C_SUELDO + 2 : 0;
+	const C_MONTO = C_SUELDO + (conBonoDesc ? 3 : 1);
 	const ULT = C_MONTO;
+	const L = (c: number) => colLetra(c);
 
-	const hoja = wb.addWorksheet('Tareo', {
+	const hoja = wb.addWorksheet('Tareo semanal', {
 		// A4 horizontal, todo el ancho en una hoja. DPI explícito: el valor por defecto de ExcelJS (4294967295) hacía que
 		// Excel imprimiera la hoja diminuta y partida en varias páginas.
 		pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9, horizontalDpi: 300, verticalDpi: 300, margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.3, footer: 0.3 } },
-		views: [{ state: 'frozen', ySplit: 10, showGridLines: false }]
+		views: [{ state: 'frozen', ySplit: 10, showGridLines: false, zoomScale: 70 }]
 	});
-	hoja.getColumn(1).width = 2;
-	hoja.getColumn(2).width = 5;
-	hoja.getColumn(3).width = 36;
-	hoja.getColumn(4).width = 24;
-	for (let c = C_DIA; c < C_HORAS; c++) hoja.getColumn(c).width = 8;
-	hoja.getColumn(C_HORAS).width = 10;
-	hoja.getColumn(C_SUELDO).width = 14;
-	hoja.getColumn(C_MONTO).width = 16;
+	hoja.getColumn(1).width = 3;
+	hoja.getColumn(2).width = 6;
+	hoja.getColumn(3).width = 44;
+	hoja.getColumn(4).width = 29;
+	for (let c = C_DIA; c < C_HORAS; c++) hoja.getColumn(c).width = 10;
+	hoja.getColumn(C_HORAS).width = 12;
+	hoja.getColumn(C_SUELDO).width = 18;
+	if (conBonoDesc) {
+		hoja.getColumn(C_BONO).width = 14;
+		hoja.getColumn(C_DESC).width = 14;
+	}
+	hoja.getColumn(C_MONTO).width = 20;
 
 	const celda = (fila: number, col: number) => hoja.getRow(fila).getCell(col);
-	/** Une un rango de una fila, le pone texto y estilo. */
+	/** Une un rango de una fila, le pone valor y estilo. */
 	const bloque = (fila: number, c1: number, c2: number, valor: unknown, estilo: { bg?: string; color?: string; bold?: boolean; size?: number; h?: 'left' | 'center' | 'right'; italic?: boolean; numFmt?: string } = {}) => {
 		if (c2 > c1) hoja.mergeCells(fila, c1, fila, c2);
 		const c = celda(fila, c1);
 		c.value = valor as any;
-		c.font = { bold: estilo.bold ?? false, size: estilo.size ?? 10, color: { argb: estilo.color ?? 'FF334155' }, italic: estilo.italic ?? false, name: 'Calibri' };
+		c.font = { bold: estilo.bold ?? false, size: estilo.size ?? 10, color: { argb: estilo.color ?? TEXTO }, italic: estilo.italic ?? false, name: 'Calibri' };
 		c.alignment = { vertical: 'middle', horizontal: estilo.h ?? 'left', wrapText: false, indent: estilo.h === 'left' || !estilo.h ? 1 : 0 };
 		if (estilo.numFmt) c.numFmt = estilo.numFmt;
 		if (estilo.bg) for (let k = c1; k <= c2; k++) celda(fila, k).fill = fill(estilo.bg);
 	};
 
-	// 1–2: banda azul con logo y título.
+	// 1–2: banda azul con el logo y el título.
 	for (const f of [1, 2]) {
 		hoja.getRow(f).height = 18;
-		for (let k = 1; k <= ULT; k++) celda(f, k).fill = fill(AZUL);
+		for (let k = 1; k <= ULT; k++) celda(f, k).fill = fill(BANDA);
 	}
-	hoja.mergeCells(1, 3, 2, 3);
-	const marca = celda(1, 3);
-	marca.value = 'construni';
-	marca.font = { bold: true, size: 20, color: { argb: BLANCO }, name: 'Calibri' };
-	marca.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
-	hoja.mergeCells(1, C_HORAS, 2, ULT);
-	const titulo = celda(1, C_HORAS);
-	titulo.value = 'TAREO SEMANAL';
-	titulo.font = { bold: true, size: 18, color: { argb: BLANCO }, name: 'Calibri' };
-	titulo.alignment = { vertical: 'middle', horizontal: 'right', indent: 1 };
 	const logo = await logoBase64();
 	if (logo) {
-		const id = wb.addImage({ base64: `data:image/png;base64,${logo}`, extension: 'png' });
-		hoja.addImage(id, { tl: { col: 1.15, row: 0.2 }, ext: { width: 26, height: 30 } });
+		const id = wb.addImage({ base64: `data:image/jpeg;base64,${logo}`, extension: 'jpeg' });
+		hoja.addImage(id, { tl: { col: 1.2, row: 0.08 }, ext: { width: 160, height: 45 } });
+	} else {
+		hoja.mergeCells(1, 3, 2, 3);
+		const marca = celda(1, 3);
+		marca.value = 'construni';
+		marca.font = { bold: true, size: 20, color: { argb: BLANCO }, name: 'Calibri' };
+		marca.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
 	}
+	hoja.mergeCells(1, 4, 2, ULT);
+	const titulo = celda(1, 4);
+	titulo.value = 'TAREO SEMANAL';
+	titulo.font = { bold: true, size: 20, color: { argb: BLANCO }, name: 'Calibri' };
+	titulo.alignment = { vertical: 'middle', horizontal: 'right', indent: 1 };
 
 	// 4: obra y periodo.
-	hoja.getRow(4).height = 20;
-	bloque(4, 2, 3, 'OBRA', { bold: true, color: AZUL_TXT, bg: 'FFF1F5F9' });
-	bloque(4, 4, C_HORAS - 3, `${obra.codigo ? `${obra.codigo} · ` : ''}${obra.nombre}`.toUpperCase(), { bold: true, color: AZUL_TXT, bg: 'FFF1F5F9' });
-	bloque(4, C_HORAS - 2, C_HORAS - 1, 'SEMANA / PERIODO', { bold: true, size: 9, color: AZUL_TXT, bg: 'FFF1F5F9' });
-	bloque(4, C_HORAS, ULT, `${ddmm(lunes)} – ${ddmm(fechas[6])}/${fechas[6].slice(0, 4)}`, { bold: true, color: AZUL_TXT, bg: 'FFF1F5F9', h: 'center' });
+	hoja.getRow(4).height = 23;
+	bloque(4, 2, 3, 'OBRA', { bold: true, color: AZUL });
+	bloque(4, 4, C_HORAS - 3, `${obra.codigo ? `${obra.codigo} · ` : ''}${obra.nombre}`.toUpperCase(), { bold: true, color: AZUL, bg: CELESTE });
+	bloque(4, C_HORAS - 2, C_HORAS - 1, 'SEMANA / PERIODO', { bold: true, color: AZUL, h: 'right' });
+	bloque(4, C_HORAS, ULT, `${ddmm(lunes)} – ${ddmm(fechas[6])}/${fechas[6].slice(0, 4)}`, { bold: true, color: AZUL, bg: CELESTE, h: 'center' });
 
-	// 6–7: indicadores.
+	// Filas de trabajadores y total (para las fórmulas).
+	const PRIMERA = 11;
+	const ULTIMA = PRIMERA + Math.max(filas.length, 1) - 1;
+	const R_TOTAL = PRIMERA + filas.length;
+	const rango = (c: number) => `${L(c)}${PRIMERA}:${L(c)}${ULTIMA}`;
 	const horasTotal = r2(filas.reduce((t, f) => t + f.minutos, 0) / 60);
 	const montoTotal = r2(filas.reduce((t, f) => t + f.total, 0));
 	const sueldoTotal = r2(filas.reduce((t, f) => t + sueldoSemanal(f), 0));
-	bloque(6, 2, 4, 'PERSONAL REGISTRADO', { bold: true, size: 9, color: AZUL_TXT, bg: 'FFE8EEF5' });
-	bloque(7, 2, 4, filas.length, { bold: true, size: 14, color: AZUL_TXT, bg: 'FFE8EEF5', h: 'right' });
-	bloque(6, C_DIA, C_HORAS - 3, 'HORAS REGISTRADAS', { bold: true, size: 9, color: TEAL, bg: 'FFE6F4F1' });
-	bloque(7, C_DIA, C_HORAS - 3, horasTotal, { bold: true, size: 14, color: TEAL, bg: 'FFE6F4F1', h: 'right', numFmt: '#,##0.00' });
-	bloque(6, C_HORAS - 2, ULT, 'MONTO A PAGAR ESTIMADO', { bold: true, size: 9, color: BLANCO, bg: AZUL });
-	bloque(7, C_HORAS - 2, ULT, montoTotal, { bold: true, size: 14, color: BLANCO, bg: AZUL, h: 'right', numFmt: SOLES });
+
+	// 6–7: indicadores.
+	bloque(6, 2, 4, 'PERSONAL REGISTRADO', { bold: true, color: AZUL, bg: CELESTE });
+	bloque(7, 2, 4, { formula: `COUNTA(${rango(3)})`, result: filas.length }, { bold: true, size: 14, color: AZUL, bg: CELESTE });
+	bloque(6, C_DIA, C_HORAS - 3, 'HORAS REGISTRADAS', { bold: true, color: TEAL, bg: TEAL_BG });
+	bloque(7, C_DIA, C_HORAS - 3, { formula: `SUM(${rango(C_HORAS)})`, result: horasTotal }, { bold: true, size: 14, color: TEAL, bg: TEAL_BG, numFmt: '0.00' });
+	bloque(6, C_HORAS - 2, ULT, 'MONTO A PAGAR ESTIMADO', { bold: true, color: BLANCO, bg: AZUL });
+	bloque(7, C_HORAS - 2, ULT, { formula: `${L(C_MONTO)}${R_TOTAL}`, result: montoTotal }, { bold: true, size: 14, color: BLANCO, bg: AZUL, numFmt: SOLES });
 	hoja.getRow(7).height = 22;
 
 	// 9: grupos de columnas; 10: títulos.
-	bloque(9, 2, 4, 'PERSONAL DE OBRA', { bold: true, size: 9, color: BLANCO, bg: AZUL, h: 'center' });
-	bloque(9, C_DIA, C_HORAS - 1, 'REGISTRO DIARIO DE HORAS', { bold: true, size: 9, color: BLANCO, bg: TEAL, h: 'center' });
-	bloque(9, C_HORAS, ULT, 'RESUMEN DE PAGO', { bold: true, size: 9, color: BLANCO, bg: AZUL, h: 'center' });
-	const titulos = ['N°', 'APELLIDOS Y NOMBRES', 'CARGO', ...DIAS_TIT.slice(0, nDias), 'HORAS TOTAL', 'SUELDO SEMANAL', 'MONTO A PAGAR'];
-	hoja.getRow(10).height = 26;
+	bloque(9, 2, 4, 'PERSONAL DE OBRA', { bold: true, color: BLANCO, bg: AZUL, h: 'center' });
+	bloque(9, C_DIA, C_HORAS - 1, 'REGISTRO DIARIO DE HORAS', { bold: true, color: BLANCO, bg: TEAL, h: 'center' });
+	bloque(9, C_HORAS, ULT, 'RESUMEN DE PAGO', { bold: true, color: BLANCO, bg: AZUL, h: 'center' });
+	const titulos = ['N°', 'APELLIDOS Y NOMBRES', 'CARGO', ...DIAS_TIT.slice(0, nDias), 'HORAS TOTAL', 'SUELDO SEMANAL', ...(conBonoDesc ? ['BONO', 'DESCUENTO'] : []), 'MONTO A PAGAR'];
+	hoja.getRow(10).height = 24.6;
 	titulos.forEach((t, i) => {
 		const c = celda(10, 2 + i);
 		c.value = t;
-		c.font = { bold: true, size: 9, color: { argb: AZUL_TXT }, name: 'Calibri' };
-		c.alignment = { vertical: 'middle', horizontal: i === 1 || i === 2 ? 'left' : 'center', wrapText: true, indent: i === 1 || i === 2 ? 1 : 0 };
-		c.fill = fill(i >= 3 && i < 3 + nDias ? 'FFE6F4F1' : GRIS);
-		c.border = borde;
+		c.font = { bold: true, size: 10, color: { argb: AZUL }, name: 'Calibri' };
+		c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+		c.fill = fill(CABECERA);
 	});
 
 	// Trabajadores.
-	let r = 11;
+	let r = PRIMERA;
 	filas.forEach((f, idx) => {
 		const fondo = idx % 2 ? FILA_ALT : BLANCO;
 		const fila = hoja.getRow(r);
-		fila.height = 16;
-		const datos: [number, unknown, Partial<{ h: 'left' | 'center' | 'right'; bold: boolean; color: string; numFmt: string }>][] = [
+		fila.height = 18;
+		const horas = r2(f.minutos / 60);
+		const datos: [number, unknown, Partial<{ h: 'left' | 'center' | 'right'; bold: boolean; color: string; numFmt: string; bg: string }>][] = [
 			[2, idx + 1, { h: 'center' }],
 			[3, nombreCompleto(f.personal).toUpperCase(), { h: 'left' }],
 			[4, (f.personal.cargo ?? '').toUpperCase(), { h: 'left' }],
-			[C_HORAS, r2(f.minutos / 60), { h: 'center', numFmt: '0.00' }],
+			[C_HORAS, { formula: `SUM(${L(C_DIA)}${r}:${L(C_HORAS - 1)}${r})`, result: horas }, { h: 'center', numFmt: HORAS }],
 			[C_SUELDO, sueldoSemanal(f), { h: 'right', numFmt: SOLES }],
-			[C_MONTO, f.total, { h: 'right', bold: true, color: AZUL_TXT, numFmt: SOLES }]
+			...(conBonoDesc
+				? ([
+						[C_BONO, bd[idx].bono, { h: 'right', numFmt: SOLES_O_RAYA, color: VERDE_TX }],
+						[C_DESC, bd[idx].descuento, { h: 'right', numFmt: SOLES_O_RAYA, color: ROSA_TX }]
+					] as [number, unknown, Partial<{ h: 'left' | 'center' | 'right'; bold: boolean; color: string; numFmt: string; bg: string }>][])
+				: []),
+			// Monto a pagar: valor (no fórmula), editable según los acuerdos de obra.
+			[C_MONTO, f.total, { h: 'right', bold: true, color: AZUL, numFmt: SOLES, bg: CELESTE }]
 		];
 		for (const [col, valor, e] of datos) {
 			const c = fila.getCell(col);
 			c.value = valor as any;
-			c.font = { size: 9, bold: e.bold ?? false, color: { argb: e.color ?? 'FF1E293B' }, name: 'Calibri' };
+			c.font = { size: 10, bold: e.bold ?? false, color: { argb: e.color ?? TEXTO }, name: 'Calibri' };
 			c.alignment = { vertical: 'middle', horizontal: e.h ?? 'left', indent: e.h === 'left' ? 1 : 0 };
 			if (e.numFmt) c.numFmt = e.numFmt;
-			c.fill = fill(fondo);
+			c.fill = fill(e.bg ?? fondo);
 			c.border = borde;
 		}
 		for (let i = 0; i < nDias; i++) {
 			const d = f.dias[i];
-			const { valor, inasistencia } = d ? celdaDiaExcel(d) : { valor: '', inasistencia: false };
+			const { valor, inasistencia } = d ? celdaDiaExcel(d) : { valor: '' as const, inasistencia: false };
 			const sabado = i === 5;
 			const c = fila.getCell(C_DIA + i);
-			c.value = valor;
-			c.numFmt = '0.00';
+			c.value = valor === '' ? null : valor;
+			c.numFmt = HORAS;
 			c.alignment = { vertical: 'middle', horizontal: 'center' };
-			c.font = { size: 9, bold: typeof valor === 'number', color: { argb: inasistencia ? ROSA_TX : sabado ? AMAR_TX : VERDE_TX }, name: 'Calibri' };
-			c.fill = fill(inasistencia ? ROSA_BG : sabado ? AMAR_BG : typeof valor === 'number' ? VERDE_BG : fondo);
+			c.font = { size: 10, color: { argb: inasistencia ? ROSA_TX : TEXTO }, name: 'Calibri' };
+			c.fill = fill(inasistencia ? ROSA_BG : valor === '' ? fondo : sabado ? AMAR_BG : VERDE_BG);
 			c.border = borde;
 		}
 		r++;
 	});
 
 	// Total semanal.
-	hoja.getRow(r).height = 20;
-	bloque(r, 2, C_HORAS - 1, 'TOTAL SEMANAL', { bold: true, size: 10, color: BLANCO, bg: AZUL, h: 'right' });
-	bloque(r, C_HORAS, C_HORAS, horasTotal, { bold: true, color: BLANCO, bg: AZUL, h: 'center', numFmt: '0.00' });
-	bloque(r, C_SUELDO, C_SUELDO, sueldoTotal, { bold: true, color: BLANCO, bg: AZUL, h: 'right', numFmt: SOLES });
-	bloque(r, C_MONTO, C_MONTO, montoTotal, { bold: true, color: BLANCO, bg: AZUL, h: 'right', numFmt: SOLES });
+	hoja.getRow(r).height = 25;
+	bloque(r, 2, C_HORAS - 1, 'TOTAL SEMANAL', { bold: true, color: BLANCO, bg: AZUL, h: 'right' });
+	const vacio = filas.length === 0;
+	bloque(r, C_HORAS, C_HORAS, vacio ? 0 : { formula: `SUM(${rango(C_HORAS)})`, result: horasTotal }, { bold: true, color: BLANCO, bg: AZUL, h: 'right', numFmt: '0.00' });
+	bloque(r, C_SUELDO, C_SUELDO, vacio ? 0 : { formula: `SUM(${rango(C_SUELDO)})`, result: sueldoTotal }, { bold: true, color: BLANCO, bg: AZUL, h: 'right', numFmt: SOLES });
+	if (conBonoDesc) {
+		bloque(r, C_BONO, C_BONO, { formula: `SUM(${rango(C_BONO)})`, result: r2(bd.reduce((t, x) => t + x.bono, 0)) }, { bold: true, color: BLANCO, bg: AZUL, h: 'right', numFmt: SOLES_O_RAYA });
+		bloque(r, C_DESC, C_DESC, { formula: `SUM(${rango(C_DESC)})`, result: r2(bd.reduce((t, x) => t + x.descuento, 0)) }, { bold: true, color: BLANCO, bg: AZUL, h: 'right', numFmt: SOLES_O_RAYA });
+	}
+	bloque(r, C_MONTO, C_MONTO, vacio ? 0 : { formula: `SUM(${rango(C_MONTO)})`, result: montoTotal }, { bold: true, color: BLANCO, bg: AZUL, h: 'right', numFmt: SOLES });
 
 	// Leyenda y nota.
 	const ley = r + 2;
-	bloque(ley, 2, C_HORAS - 4, 'ASISTENCIA', { bold: true, size: 9, color: VERDE_TX, bg: VERDE_BG });
-	bloque(ley, C_HORAS - 3, C_HORAS - 3, 'SÁBADO', { bold: true, size: 9, color: AMAR_TX, bg: AMAR_BG, h: 'center' });
-	bloque(ley, C_HORAS - 2, C_HORAS - 1, 'INASISTENCIA', { bold: true, size: 9, color: ROSA_TX, bg: ROSA_BG });
-	bloque(ley, C_HORAS, ULT, 'PAGO EDITABLE', { bold: true, size: 9, color: AZUL_TXT, bg: 'FFEFF6FF' });
-	bloque(ley + 2, 2, ULT, 'Los montos a pagar se calculan del tareo del ERP (días completos o medio día, más horas extra y bonos) y pueden editarse según los acuerdos de obra.', { italic: true, size: 9, color: 'FF64748B' });
+	bloque(ley, 2, 4, 'ASISTENCIA', { bold: true, size: 11, color: VERDE_TX, bg: VERDE_BG });
+	bloque(ley, C_DIA, C_DIA + 2, 'SÁBADO', { bold: true, size: 11, color: AMAR_TX, bg: AMAR_BG });
+	bloque(ley, C_DIA + 3, C_HORAS - 1, 'INASISTENCIA', { bold: true, size: 11, color: ROSA_TX, bg: ROSA_BG });
+	bloque(ley, C_HORAS, ULT, 'PAGO EDITABLE', { bold: true, size: 11, color: AZUL, bg: CELESTE });
+	bloque(ley + 2, 2, ULT, 'Los montos a pagar se conservan del tareo original y pueden editarse según los acuerdos de obra.', { color: 'FF64748B' });
 
 	const det = wb.addWorksheet('Detalle');
 	const cabDet = det.addRow(['Trabajador', 'Fecha', 'Día', 'Estado', 'Entrada', 'Salida', 'Horas huellero', 'Horas reconocidas', 'Pago S/', 'Origen', 'Marcas', 'Observación']);

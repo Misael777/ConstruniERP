@@ -22,6 +22,8 @@ import {
 	generarTareoXLSX,
 	sueldoSemanal,
 	celdaDiaExcel,
+	bonoDescuentoExcel,
+	cuentaEnElDia,
 	type MarcaTareo,
 	type AjusteTareo,
 	type FeriadoTareo
@@ -285,14 +287,55 @@ describe('horas extra (ticket #117)', () => {
 	});
 });
 
-// Formato "TAREO SEMANAL" del Excel (a pedido del usuario, 10/12/2026).
+// Ticket #165: 950 semanales en 6 días suman 950, no 949.98.
+describe('Redondeo del pago semanal', () => {
+	it('6 días completos de un sueldo de 950 suman exactamente 950', () => {
+		const dias = ['2026-11-02', '2026-11-03', '2026-11-04', '2026-11-05', '2026-11-06'].flatMap((d) => [m(d, '07:30'), m(d, '17:00')]).concat([m('2026-11-07', '07:30'), m('2026-11-07', '13:00')]);
+		const f = calcularFila(persona({ monto_pago: 950, dias_laborables: 6 } as Partial<Personal>), civil, dias, [], [], null, LUNES, '2026-11-09');
+		expect(f.diasPagados).toBe(6);
+		expect(f.dias[0].pago).toBe(158.33);
+		expect(f.subtotal).toBe(950);
+		expect(f.total).toBe(950);
+		expect(proyectarFila(f, '2026-11-09').acumulado).toBe(950);
+	});
+});
+
+// Ticket #169: el mismo día se ve a quienes ya marcaron entrada.
+describe('Jornada iniciada hoy', () => {
+	const fila = (hoy: string, marcas: MarcaTareo[], horario: Horario | null = civil, ajustes: AjusteTareo[] = []) => calcularFila(persona(), horario, marcas, ajustes, [], null, LUNES, hoy);
+	const soloEntrada = [m('2026-11-02', '07:28')];
+	it('con solo la entrada de hoy cuenta en el día, sin pago ni aviso por revisar', () => {
+		const f = fila(LUNES, soloEntrada);
+		expect(f.dias[0].estado).toBe('en_jornada');
+		expect(f.dias[0].pago).toBe(0);
+		expect(f.porRevisar).toBe(0);
+		expect(cuentaEnElDia(f.dias[0], LUNES)).toBe(true);
+		expect(celdaDiaExcel(f.dias[0])).toEqual({ valor: '', inasistencia: false });
+	});
+	it('también sin horario asignado o en su día de descanso', () => {
+		expect(fila(LUNES, soloEntrada, null).dias[0].estado).toBe('en_jornada');
+		expect(fila('2026-11-08', [m('2026-11-08', '08:00')]).dias[6].estado).toBe('en_jornada');
+	});
+	it('al día siguiente, sin salida, pasa a "Sin salida" y deja de contar', () => {
+		const f = fila('2026-11-03', soloEntrada);
+		expect(f.dias[0].estado).toBe('pendiente');
+		expect(cuentaEnElDia(f.dias[0], '2026-11-03')).toBe(false);
+	});
+	it('no cuenta quien no ha marcado, ni quien fue editado como falta', () => {
+		expect(cuentaEnElDia(fila(LUNES, []).dias[0], LUNES)).toBe(false);
+		const falta = { id_personal: 7, fecha: LUNES, estado: 'falta', minutos_reconocidos: 0, observacion: null, usuario: null } as AjusteTareo;
+		expect(cuentaEnElDia(fila(LUNES, soloEntrada, civil, [falta]).dias[0], LUNES)).toBe(false);
+	});
+});
+
+// Formato "TAREO SEMANAL" del Excel (formato de la clienta, Tareo_Semanal_CONSTRUNI.xlsx, 12/12/2026).
 describe('Excel del tareo semanal', () => {
 	const marcasX = [m('2026-11-02', '07:30'), m('2026-11-02', '17:00'), m('2026-11-07', '07:30'), m('2026-11-07', '13:00')];
 	const filaX = calcularFila(persona({ cargo: 'Peón', dias_laborables: 6, monto_pago: 650 } as Partial<Personal>), civil, marcasX, [], [], null, LUNES, '2026-11-09');
 
-	it('celda del día: horas, "—" si faltó, vacío si no aplica', () => {
+	it('celda del día: horas, 0 (se ve "—") si faltó, vacío si no aplica', () => {
 		expect(celdaDiaExcel({ minutos: 510, estado: 'asistio' })).toEqual({ valor: 8.5, inasistencia: false });
-		expect(celdaDiaExcel({ minutos: 0, estado: 'falta' })).toEqual({ valor: '—', inasistencia: true });
+		expect(celdaDiaExcel({ minutos: 0, estado: 'falta' })).toEqual({ valor: 0, inasistencia: true });
 		expect(celdaDiaExcel({ minutos: 0, estado: 'descanso' })).toEqual({ valor: '', inasistencia: false });
 	});
 	it('sueldo semanal: el semanal tal cual; mensual = S/ por día × días laborables', () => {
@@ -300,28 +343,56 @@ describe('Excel del tareo semanal', () => {
 		const mensual = calcularFila(persona({ periodicidad_pago: 'mensual', dias_laborables: 7, monto_pago: 3000 }), civil, [], [], [], null, LUNES, '2026-11-09');
 		expect(sueldoSemanal(mensual)).toBe(700);
 	});
-	it('arma la hoja con encabezado, títulos, horas por día y total semanal', async () => {
+	it('arma la hoja con encabezado, títulos, horas por día, fórmulas y total semanal', async () => {
 		const ExcelJS = (await import('exceljs')).default;
 		const buf = await generarTareoXLSX({ id_centro_costo: 1, codigo: 'PROY-1', nombre: 'Vivienda Quispe' }, LUNES, [filaX]);
 		const wb = new ExcelJS.Workbook();
 		await wb.xlsx.load(buf);
-		const h = wb.getWorksheet('Tareo')!;
+		const h = wb.getWorksheet('Tareo semanal')!;
 		expect(h.getCell('C1').value).toBe('construni');
-		expect(h.getCell('K1').value).toBe('TAREO SEMANAL');
+		expect(h.getCell('D1').value).toBe('TAREO SEMANAL');
 		expect(String(h.getCell('D4').value)).toContain('VIVIENDA QUISPE');
 		expect(h.getCell('K4').value).toBe('02/11 – 08/11/2026');
-		expect(h.getCell('B7').value).toBe(1);
-		expect([...'BCDEFGHIJKLM'].map((c) => h.getCell(`${c}10`).value)).toEqual(['N°', 'APELLIDOS Y NOMBRES', 'CARGO', 'LUN', 'MAR', 'MIÉ', 'JUE', 'VIE', 'SÁB', 'HORAS TOTAL', 'SUELDO SEMANAL', 'MONTO A PAGAR']);
+		expect(h.getCell('B7').value).toMatchObject({ formula: 'COUNTA(C11:C11)', result: 1 });
+		expect(h.getCell('E7').value).toMatchObject({ formula: 'SUM(K11:K11)', result: 14 });
+		expect(h.getCell('I7').value).toMatchObject({ formula: 'O12', result: filaX.total });
+		expect([...'BCDEFGHIJKLMNO'].map((c) => h.getCell(`${c}10`).value)).toEqual(['N°', 'APELLIDOS Y NOMBRES', 'CARGO', 'LUN', 'MAR', 'MIÉ', 'JUE', 'VIE', 'SÁB', 'HORAS TOTAL', 'SUELDO SEMANAL', 'BONO', 'DESCUENTO', 'MONTO A PAGAR']);
 		expect(h.getCell('C11').value).toBe('PÉREZ, JUAN');
 		expect(h.getCell('D11').value).toBe('PEÓN');
 		expect(h.getCell('E11').value).toBe(8.5);
-		expect(h.getCell('F11').value).toBe('—');
+		expect(h.getCell('F11').value).toBe(0);
+		expect(h.getCell('F11').numFmt).toBe('0.00;[Red]-0.00;"—"');
 		expect(h.getCell('J11').value).toBe(5.5);
-		expect(h.getCell('K11').value).toBe(14);
+		expect(h.getCell('K11').value).toMatchObject({ formula: 'SUM(E11:J11)', result: 14 });
 		expect(h.getCell('L11').value).toBe(650);
-		expect(h.getCell('M11').value).toBe(filaX.total);
+		expect(h.getCell('O11').value).toBe(filaX.total);
 		expect(h.getCell('B12').value).toBe('TOTAL SEMANAL');
-		expect(h.getCell('M12').value).toBe(filaX.total);
+		expect(h.getCell('O12').value).toMatchObject({ formula: 'SUM(O11:O11)', result: filaX.total });
+		expect(h.getCell('B14').value).toBe('ASISTENCIA');
+		expect(h.getCell('E14').value).toBe('SÁBADO');
+		expect(h.getCell('H14').value).toBe('INASISTENCIA');
+		expect(h.getCell('K14').value).toBe('PAGO EDITABLE');
 		expect(wb.getWorksheet('Detalle')).toBeTruthy();
+	}, 30_000);
+	it('agrega Bono y Descuento solo si a alguien se le aplica (ticket #163)', async () => {
+		const ExcelJS = (await import('exceljs')).default;
+		const leer = async (filas: (typeof filaX)[]) => {
+			const wb = new ExcelJS.Workbook();
+			await wb.xlsx.load(await generarTareoXLSX({ id_centro_costo: 1, codigo: 'P', nombre: 'Obra' }, LUNES, filas));
+			return wb.getWorksheet('Tareo semanal')!;
+		};
+		// filaX: 650 semanales y vino día y medio → descuento.
+		const h = await leer([filaX]);
+		expect([...'KLMNO'].map((c) => h.getCell(`${c}10`).value)).toEqual(['HORAS TOTAL', 'SUELDO SEMANAL', 'BONO', 'DESCUENTO', 'MONTO A PAGAR']);
+		const { bono, descuento } = bonoDescuentoExcel(filaX);
+		expect(descuento).toBeGreaterThan(0);
+		expect(h.getCell('N11').value).toBe(descuento);
+		expect(Math.round((650 + bono - descuento) * 100) / 100).toBe(filaX.total);
+		// Semana completa sin bonos: no aparecen las columnas.
+		const dias = ['2026-11-02', '2026-11-03', '2026-11-04', '2026-11-05', '2026-11-06'].flatMap((d) => [m(d, '07:30'), m(d, '17:00')]).concat([m('2026-11-07', '07:30'), m('2026-11-07', '13:00')]);
+		const completa = calcularFila(persona({ monto_pago: 950, dias_laborables: 6 } as Partial<Personal>), civil, dias, [], [], null, LUNES, '2026-11-09');
+		expect(bonoDescuentoExcel(completa)).toEqual({ bono: 0, descuento: 0 });
+		const h2 = await leer([completa]);
+		expect(h2.getCell('M10').value).toBe('MONTO A PAGAR');
 	}, 30_000);
 });

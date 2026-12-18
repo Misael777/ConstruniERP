@@ -62,8 +62,7 @@
 				{ key: 'ver_rrhh', label: 'General Recursos Humanos' },
 				{ key: 'ver_rrhh_dashboard', label: 'Dashboard (en construcción)' },
 				{ key: 'ver_rrhh_personal', label: 'Personal (fichas de trabajadores)' },
-				{ key: 'ver_rrhh_asistencia', label: 'Asistencia y tareo' },
-				{ key: 'aprobar_tareo', label: 'Corregir y enviar el tareo a Cuentas por Pagar' },
+				{ key: 'ver_rrhh_asistencia', label: 'Asistencia (entrar al módulo)' },
 				{ key: 'ver_rrhh_huelleros', label: 'Huelleros' },
 				{ key: 'ver_rrhh_horarios', label: 'Horarios' },
 				// 17/12/2026: submódulos nuevos de Recursos Humanos (migración 20261217100000_permisos_recursos_humanos.sql).
@@ -77,6 +76,20 @@
 				{ key: 'ver_rrhh_anuncios', label: 'Anuncios (en construcción)' },
 				{ key: 'ver_rrhh_reportes', label: 'Reportes (en construcción)' },
 				{ key: 'ver_rrhh_configuracion', label: 'Configuración (en construcción)' }
+			]
+		},
+		{
+			// Pedido de la clienta (12/12/2026): el tareo separado en Ver y Editar por tipo. Solo Ver = lo ve sin cambiar
+			// nada; Ver + Editar = edita. Marcar Editar marca Ver solo, y quitar Ver quita Editar (ver togglePermiso).
+			id: 'tareo', name: 'Tareo', icon: 'fas fa-calendar-check', colorClass: 'text-orange-600 bg-orange-50 border-orange-100',
+			submodules: [
+				{ key: 'ver_tareo_obra', label: 'Obra: ver' },
+				{ key: 'editar_tareo_obra', label: 'Obra: editar' },
+				{ key: 'ver_tareo_consultoria', label: 'Consultoría: ver' },
+				{ key: 'editar_tareo_consultoria', label: 'Consultoría: editar' },
+				{ key: 'ver_tareo_corporativo', label: 'Corporativo: ver' },
+				{ key: 'editar_tareo_corporativo', label: 'Corporativo: editar' },
+				{ key: 'aprobar_tareo', label: 'Enviar a Cuentas por Pagar' }
 			]
 		},
 		{
@@ -257,7 +270,21 @@
 		return rolesPermisos.some(rp => rp.rol_id === rolId && rp.permiso_id === permisoId);
 	}
 
+	// Tareo: Editar necesita Ver. Marcar "X: editar" marca también "X: ver"; quitar "X: ver" quita también "X: editar".
 	async function togglePermiso(rolId: number, permisoId: number, currentStatus: boolean) {
+		await togglePermisoSolo(rolId, permisoId, currentStatus);
+		const nombre = permisos.find((p) => p.id === permisoId)?.nombre ?? '';
+		const m = /^(ver|editar)_tareo_(obra|consultoria|corporativo)$/.exec(nombre);
+		if (!m) return;
+		const pareja = permisos.find((p) => p.nombre === `${m[1] === 'ver' ? 'editar' : 'ver'}_tareo_${m[2]}`);
+		if (!pareja) return;
+		const tienePareja = hasPermiso(rolId, pareja.id);
+		const agregando = !currentStatus;
+		if (m[1] === 'editar' && agregando && !tienePareja) await togglePermisoSolo(rolId, pareja.id, false);
+		if (m[1] === 'ver' && !agregando && tienePareja) await togglePermisoSolo(rolId, pareja.id, true);
+	}
+
+	async function togglePermisoSolo(rolId: number, permisoId: number, currentStatus: boolean) {
 		const isAdding = !currentStatus;
 		try {
 			if (isAdding) {

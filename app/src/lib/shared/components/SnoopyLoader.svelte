@@ -21,6 +21,10 @@
 	 * proporciones, así los recortes en % siguen valiendo) con colores planos (blanco, negro y naranja), sin el halo
 	 * blanco por fuera del contorno, y el logo del casco es el isotipo real en vez de la mancha naranja.
 	 *
+	 * Ticket #85 (rechazo 10/12/2026: "la patita tiene un trozo blanco entre sus piernas"): al limpiar las imágenes
+	 * el hueco entre las piernas (cerrado por el contorno negro, ~x 207–236, y 501–527 sobre 463×577) quedó relleno
+	 * de blanco. En snoopy-salto.webp y snoopy-sin-cuerda.webp ahora es transparente: entre las piernas se ve el fondo.
+	 *
 	 * `size`: 'lg' para pantallas completas (arranque de la app, login); 'sm' para la tarjeta flotante de
 	 * LoadingOverlay.svelte — 20% más grande que antes, a pedido del cliente para la app de escritorio.
 	 */

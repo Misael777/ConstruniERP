@@ -23,16 +23,21 @@
 	import { toast } from '$lib/stores/toast';
 	import { confirmar } from '$lib/stores/confirmDialog.svelte';
 	import { hasPermiso, isAdmin, permisosState } from '$lib/stores/permisos.svelte';
+	import { puedeEditarTareo, puedeVerTareo } from '$lib/modules/asistencia/permisosTareo';
+	import { misObras, cargarMisObras, rolEnObra } from '$lib/modules/asistencia/misObras.svelte';
+	import { getJefesTodos, esJefeDe as esJefeEnLista, esPersonalObrero } from '$lib/modules/asistencia/services/responsables.service';
+	import FichaTrabajador from './FichaTrabajador.svelte';
+	import ResponsablesObraModal from './ResponsablesObraModal.svelte';
 	import { describeError } from '$lib/shared/describeError';
 	import { formatCurrency } from '$lib/shared/fieldConfig';
 	import { DIAS_SEMANA } from '$lib/modules/personal/services/horarios.service';
 	import { nombreCompleto, hoyLima, etiquetaMonto } from '$lib/modules/personal/services/personal.service';
-	import { sumarDias, duracion, diaSemana } from '../services/asistencia.service';
+	import { reloj, sumarDias, duracion, diaSemana } from '../services/asistencia.service';
 	import SelectConSaldo from '$lib/shared/components/SelectConSaldo.svelte';
 	import EditarDiaTareo from './EditarDiaTareo.svelte';
 	import BotonEvaluarCargo from '$lib/modules/personal/components/BotonEvaluarCargo.svelte';
 	import SelectorColor from '$lib/shared/components/SelectorColor.svelte';
-	import { getCargosAbiertosTodos, type CargoHistorial } from '$lib/modules/personal/services/personal.service';
+	import { getCargosAbiertosTodos, NIVELES_APTITUD, type CargoHistorial, type AptitudCargo } from '$lib/modules/personal/services/personal.service';
 	import {
 		abreviaturaCargo,
 		claveCargo,
@@ -89,14 +94,18 @@
 		type EstadoAprobacion,
 		textoDias,
 		marcoAsistencia,
+		cuentaEnElDia,
 		ordenarPorAsistencia
 	} from '../services/tareo.service';
 	import BotonSoloAsistieron from './BotonSoloAsistieron.svelte';
 
 	const hoy = hoyLima();
 	const CLAVE_OBRA = 'construni_tareo_obra';
-	/** Envía a CxP, edita días, bonos, Fecha CxP y feriados (permiso aprobar_tareo; el administrador también). */
+	/** Envía a CxP, Fecha CxP, presupuesto y fondo (permiso aprobar_tareo; el administrador también). */
 	const puedeEnviar = hasPermiso('aprobar_tareo');
+	/** Casillas del rol (Obra: ver / Obra: editar): dan acceso a TODAS las obras. */
+	const rolVeTodas = puedeVerTareo('obra');
+	const rolEditaTodas = puedeEditarTareo('obra');
 	const esAdmin = isAdmin();
 	const usuario = () => permisosState.userName || null;
 
@@ -109,15 +118,25 @@
 	let vista = $state<'real' | 'proyeccion'>('real');
 
 	const obra = $derived(obras.find((o) => String(o.id_centro_costo) === idObra) ?? null);
+	/** 12/12/2026: corregir días, feriados, horas extra, cargo del día, bonos y aprobar: casilla "Obra: editar" del rol,
+	 * o (ticket #170) estar asignado como "Revisan y aprueban" en esta obra. */
+	const puedeEditar = $derived(rolEditaTodas || rolEnObra(obra?.id_centro_costo) === 'aprobar');
+	/** Ticket #170: quien solo está asignado a la obra (sin la casilla del rol) ve únicamente al personal obrero. */
+	const soloObreros = $derived(!rolVeTodas && !rolEditaTodas);
+	// Ticket #170: jefes inmediatos (varios por trabajador) y ficha del trabajador desde el tareo.
+	let jefes = $state<Record<number, number[]>>({});
+	let fichaId = $state<number | null>(null);
+	let responsablesAbierto = $state(false);
+	const puedeEditarFicha = (idPersonal: number) =>
+		esAdmin || hasPermiso('ver_rrhh_personal') || (!!datos && datos.filas.some((f) => f.personal.id_personal === idPersonal && esJefeDe(f)));
 	const fechas = $derived(Array.from({ length: 7 }, (_, i) => sumarDias(lunes, i)));
 
 	// ── Jefe inmediato (#119) ──
-	const esJefeDe = (f: FilaTareo) => permisosState.empleadoId != null && f.personal.id_jefe_inmediato === permisosState.empleadoId;
-	const puedeAprobarFila = (f: FilaTareo) => esAdmin || esJefeDe(f);
-	/** Sin permiso de aprobar tareo ni ser administrador (Residente): ve solo a sus trabajadores a cargo. Ticket #148:
-	 * antes, si no era jefe de nadie en esa obra, veía a todos. */
-	const soloMios = $derived(!puedeEnviar && !esAdmin);
-	const todasFilas = $derived((datos?.filas ?? []).filter((f) => !soloMios || esJefeDe(f)));
+	const esJefeDe = (f: FilaTareo) => esJefeEnLista(jefes, f.personal, permisosState.empleadoId);
+	// 12/12/2026 (pedido de la clienta): aprobar y editar ya no depende de ser jefe inmediato, sino de la casilla
+	// "Obra: editar" en Roles y Permisos. Quien solo tiene "Obra: ver" ve el tareo completo sin poder cambiarlo.
+	const puedeAprobarFila = (_f: FilaTareo) => puedeEditar;
+	const todasFilas = $derived((datos?.filas ?? []).filter((f) => !soloObreros || esPersonalObrero(f.personal, principalDe(f))));
 	/** El jefe (sin permiso de envío) no ve Fecha CxP ni lo enviado, salvo que lo muestre con el ojo. */
 	let verPago = $state(false);
 	const mostrarPago = $derived(puedeEnviar || verPago);
@@ -244,8 +263,13 @@
 
 	onMount(async () => {
 		void cargarCargos();
+		void getJefesTodos(supabase)
+			.then((m) => (jefes = m))
+			.catch(() => {});
 		try {
-			obras = await getObrasTareo(supabase);
+			const [todas] = await Promise.all([getObrasTareo(supabase), cargarMisObras()]);
+			// Ticket #170: sin la casilla del rol, solo las obras donde está asignado como responsable.
+			obras = rolVeTodas || rolEditaTodas ? todas : todas.filter((o) => !!misObras.mapa[o.id_centro_costo]);
 		} catch (err) {
 			toast.error(`No se pudieron cargar las obras. ${describeError(err)}`);
 			return;
@@ -267,7 +291,7 @@
 
 	// ── Bonos y Fecha CxP: se guardan al salir del campo ──
 	async function guardarFila(f: FilaTareo) {
-		if (!puedeEnviar || !obra) return;
+		if (!(puedeEnviar || puedeEditar) || !obra) return;
 		const id = f.personal.id_personal;
 		if (num(bonos[id]) === f.bonos && (fechaCxp[id] || null) === f.fechaCxp) return;
 		try {
@@ -306,7 +330,7 @@
 			toast.error('No hay trabajadores por aprobar en la selección.');
 			return;
 		}
-		const sinRevisar = items.filter((f) => f.porRevisar).length;
+		const sinRevisar = items.filter((f) => f.porRevisar || f.dias.some((d) => d.estado === 'en_jornada')).length;
 		const suma = items.reduce((t, f) => t + totalDe(f), 0);
 		const ok = await confirmar({
 			title: 'Aprobar tareo',
@@ -663,9 +687,20 @@
 			if (c.clasificacion === 'secundario' && !lista.some((x) => claveCargo(x.cargo) === claveCargo(c.cargo))) lista.push({ cargo: c.cargo, principal: false });
 		return lista;
 	}
+	/** Ticket #160 (rechazo 14/12/2026): "encima de esos cargos, ver qué es lo que sabe hacer y qué nivel" — las aptitudes
+	 * técnicas de ese cargo del trabajador (ficha → historial de cargos), con su nivel. */
+	const aptitudesDeCargo = (f: FilaTareo, cargo: string): AptitudCargo[] =>
+		(cargosAbiertos.get(f.personal.id_personal)?.find((c) => claveCargo(c.cargo) === claveCargo(cargo))?.aptitudes ?? []).filter((a) => a.actividad?.trim());
+	const NIVEL_CLASE = { basico: 'bg-rose-50 text-rose-700', intermedio: 'bg-amber-50 text-amber-700', avanzado: 'bg-emerald-50 text-emerald-700' } as const;
+	const nivelTexto = (n: AptitudCargo['nivel']) => NIVELES_APTITUD.find((x) => x.value === n)?.label ?? '';
+	let aptitudesHover = $state<{ f: FilaTareo; cargo: string; principal: boolean; x: number; y: number } | null>(null);
+	function mostrarAptitudes(e: MouseEvent | FocusEvent, f: FilaTareo, cargo: string, principal: boolean) {
+		const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+		aptitudesHover = { f, cargo, principal, x: Math.min(r.right + 8, window.innerWidth - 272), y: Math.max(8, Math.min(r.top, window.innerHeight - 220)) };
+	}
 	const cargoDelDia = (f: FilaTareo, fecha: string) => cargosDia.get(claveCargoDia(f.personal.id_personal, fecha)) ?? principalDe(f);
 	const colorCargo = (c: string | null | undefined) => colorDeCargo(coloresCargo, c);
-	const puedeCambiarCargo = (f: FilaTareo) => (puedeEnviar || puedeAprobarFila(f)) && opcionesCargoDe(f).length > 1;
+	const puedeCambiarCargo = (f: FilaTareo) => puedeEditar && opcionesCargoDe(f).length > 1;
 	const puedeColorear = puedeEnviar || esAdmin;
 
 	async function cargarCargos() {
@@ -713,14 +748,14 @@
 	let cargosCerrados = $state<string[]>([]);
 	const alternarCargo = (k: string) => (cargosCerrados = cargosCerrados.includes(k) ? cargosCerrados.filter((x) => x !== k) : [...cargosCerrados, k]);
 
-	/** Por día: cuántos asistieron (1 o ½) y cuántos de cada cargo. */
+	/** Por día: cuántos asistieron (1 o ½) y cuántos de cada cargo. Hoy cuentan desde que marcan su entrada (ticket #169). */
 	const asistenciaDia = $derived(
 		fechas.map((fecha) => {
 			const porCargo = new Map<string, { cargo: string | null; n: number; color: string }>();
 			let total = 0;
 			for (const f of filas) {
 				const d = f.dias.find((x) => x.fecha === fecha);
-				if (!d || !(d.fraccion > 0)) continue;
+				if (!d || !cuentaEnElDia(d, hoy)) continue;
 				total++;
 				const c = cargoDelDia(f, fecha);
 				const k = c ? claveCargo(c) : '';
@@ -741,7 +776,9 @@
 	let guardandoCargoDia = $state(false);
 	function abrirCargoDia(e: MouseEvent, f: FilaTareo, fecha: string, dia: number) {
 		const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-		cargoDiaEdit = { f, fecha, dia, x: Math.max(8, Math.min(r.left - 110, window.innerWidth - 288)), y: Math.min(r.bottom + 6, window.innerHeight - 230), elegido: cargoDelDia(f, fecha) ?? '' };
+		// Alto aproximado (cabecera + cada cargo con sus aptitudes, ticket #160) para que no se salga por abajo; máx. 70vh.
+		const alto = Math.min(130 + opcionesCargoDe(f).reduce((t, o) => t + 30 + 20 * Math.max(1, aptitudesDeCargo(f, o.cargo).length), 0), window.innerHeight * 0.7);
+		cargoDiaEdit = { f, fecha, dia, x: Math.max(8, Math.min(r.left - 130, window.innerWidth - 328)), y: Math.max(8, Math.min(r.bottom + 6, window.innerHeight - alto - 8)), elegido: cargoDelDia(f, fecha) ?? '' };
 	}
 	async function guardarCargoDiaSel() {
 		if (!cargoDiaEdit || !obra) return;
@@ -829,9 +866,28 @@
 	{/if}
 {/snippet}
 
+{#snippet listaAptitudes(lista: AptitudCargo[], clase: string)}
+	<div class={`flex flex-col gap-0.5 ${clase}`}>
+		{#each lista as a (a.actividad)}
+			<div class="flex items-center gap-2 text-xs text-slate-700">
+				<i class="fas fa-check text-emerald-500 text-[10px]"></i>
+				<span class="flex-1 min-w-0 [overflow-wrap:anywhere]">{a.actividad}</span>
+				{#if a.nivel}<span class={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${NIVEL_CLASE[a.nivel]}`}>{nivelTexto(a.nivel)}</span>{/if}
+			</div>
+		{:else}
+			<p class="text-[11px] text-slate-400">Sin aptitudes registradas para este cargo.</p>
+		{/each}
+	</div>
+{/snippet}
+
 {#snippet cargosTrabajador(f: FilaTareo)}
 	{#each opcionesCargoDe(f) as o (o.cargo)}
-		<div class="text-[11px] leading-tight">
+		<div
+			class="text-[11px] leading-tight w-fit cursor-help rounded hover:bg-slate-100"
+			role="note"
+			onmouseenter={(e) => mostrarAptitudes(e, f, o.cargo, o.principal)}
+			onmouseleave={() => (aptitudesHover = null)}
+		>
 			<span class={`font-semibold ${o.principal ? 'text-blue-700' : 'text-orange-600'}`}>{o.principal ? 'Principal:' : 'Secundario:'}</span>
 			<span class="text-slate-600">{o.cargo}</span>
 		</div>
@@ -877,7 +933,7 @@
 
 {#snippet celda(f: FilaTareo, d: DiaTareo)}
 	{@const est = ESTADOS_CELDA[d.estado]}
-	{@const editable = (puedeEnviar || puedeAprobarFila(f)) && d.estado !== 'por_venir' && d.estado !== 'fuera_contrato'}
+	{@const editable = puedeEditar && d.estado !== 'por_venir' && d.estado !== 'fuera_contrato'}
 	<button
 		type="button"
 		onclick={() => editable && (edicion = { fila: f, dia: d })}
@@ -886,7 +942,7 @@
 		class={`w-full min-w-[46px] h-12 rounded-lg border px-1 py-1 flex flex-col items-center justify-center gap-0.5 text-center transition-shadow ${est.clase} ${editable ? 'hover:shadow-md hover:ring-1 hover:ring-blue-300 cursor-pointer' : 'cursor-default'}`}
 	>
 		<!-- Ticket #132: se paga por día o medio día; lo grande es "1" o "½" y las horas van debajo, chicas. -->
-		<span class="text-base font-extrabold leading-none">{d.fraccion ? (d.fraccion === 1 ? '1' : '½') : d.estado === 'falta' ? 'F' : d.estado === 'por_venir' ? '' : '—'}</span>
+		<span class={`${d.estado === 'en_jornada' ? 'text-xs' : 'text-base'} font-extrabold leading-none`}>{d.fraccion ? (d.fraccion === 1 ? '1' : '½') : d.estado === 'falta' ? 'F' : d.estado === 'por_venir' ? '' : d.estado === 'en_jornada' ? reloj(d.asistencia?.entrada ?? null) : '—'}</span>
 		{#if d.minutos}<span class="text-[9px] leading-none text-slate-500 tabular-nums">{horas(d.minutos)}</span>{/if}
 		<span class="flex items-center gap-1 text-[9px] leading-none">
 			{#if d.origen}<i class={`fas ${ORIGENES[d.origen].icono} ${ORIGENES[d.origen].color}`}></i>{/if}
@@ -939,7 +995,10 @@
 						<button type="button" onclick={() => moverSemana(7)} disabled={!obra} class="h-10 px-2.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-40" aria-label="Semana siguiente"><i class="fas fa-chevron-right"></i></button>
 					</div>
 				</div>
-				{#if puedeEnviar}
+				{#if esAdmin}
+					<button type="button" onclick={() => (responsablesAbierto = true)} disabled={!obra} title="Quiénes solo ven y quiénes revisan y aprueban el tareo de esta obra" class="h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-2 whitespace-nowrap"><i class="fas fa-user-shield text-orange-500"></i> Responsables de la obra</button>
+				{/if}
+				{#if puedeEditar}
 					<button type="button" onclick={() => { feFecha = ''; feDescripcion = ''; feTodas = false; feriadosAbierto = true; }} disabled={!obra} class="h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-2 whitespace-nowrap"><i class="fas fa-umbrella-beach text-sky-600"></i> Configurar feriado</button>
 				{/if}
 				<button type="button" onclick={exportar} disabled={!obra || !filas.length} class="h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-2 whitespace-nowrap"><i class="fas fa-file-excel text-emerald-600"></i> Exportar Excel</button>
@@ -993,7 +1052,6 @@
 				<span class="rounded-lg bg-orange-50 border border-orange-200 px-2.5 py-0.5 font-semibold text-orange-700">Pendientes de aprobación: {pendientesAprobacion}</span>
 			{/if}
 			{#if vista === 'real'}<span class="text-xs text-blue-700"><i class="fas fa-circle-info"></i> Aprobación a cargo del jefe inmediato.</span>{/if}
-			{#if soloMios}<span class="text-xs text-slate-500">Ves solo a los trabajadores de los que eres jefe inmediato.</span>{/if}
 			{#if porRevisar}<span class="text-orange-700"><i class="fas fa-triangle-exclamation"></i> {porRevisar} día{porRevisar === 1 ? '' : 's'} sin marca de salida por revisar</span>{/if}
 			{#if cargando}<i class="fas fa-spinner fa-spin text-blue-500"></i>{/if}
 		</div>
@@ -1013,7 +1071,7 @@
 		{:else}
 			<div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500 px-1">
 				{#each Object.entries(ORIGENES) as [, o]}<span class="flex items-center gap-1.5"><i class={`fas ${o.icono} ${o.color}`}></i>{o.texto}</span>{/each}
-				<span>· Se paga por día: 1 = día completo, ½ = medio día (las horas van debajo). {puedeEnviar ? 'Toca un día para corregirlo.' : ''}</span>
+				<span>· Se paga por día: 1 = día completo, ½ = medio día (las horas van debajo). {puedeEditar ? 'Toca un día para corregirlo.' : ''}</span>
 			</div>
 			{@render leyendaCargos()}
 
@@ -1064,7 +1122,7 @@
 							<tr class="align-middle">
 								<td class="px-2 py-2 text-center"><input type="checkbox" bind:checked={seleccion[id]} disabled={!seleccionable(f)} aria-label={`Seleccionar ${nombreCompleto(f.personal)}`} /></td>
 								<td class="px-2 py-2">
-									<div class="font-medium text-slate-800">{nombreCompleto(f.personal)}</div>
+									<button type="button" onclick={() => (fichaId = f.personal.id_personal)} class="font-medium text-slate-800 hover:text-blue-700 hover:underline text-left" title="Ver ficha del trabajador">{nombreCompleto(f.personal)}</button>
 									{@render botonMarcas(f)}
 									<!-- Ticket #152: el jefe inmediato (o el administrador) evalúa el cargo del trabajador. -->
 									{#if esAdmin || esJefeDe(f)}<div><BotonEvaluarCargo idPersonal={f.personal.id_personal} nombre={nombreCompleto(f.personal)} esObra /></div>{/if}
@@ -1080,7 +1138,7 @@
 								<td class="px-2 py-2 text-right text-xs text-slate-600 whitespace-nowrap" title={`${etiquetaMonto(f.personal.periodicidad_pago)} ${formatCurrency(Number(f.personal.monto_pago ?? 0))} · jornada ${duracion(f.jornadaMin)}`}>{f.sinMonto ? '—' : formatCurrency(f.tarifaDia)}</td>
 								<td class="px-2 py-2 text-right whitespace-nowrap">{#if f.extrasMin}<div class="text-xs font-semibold text-violet-700">{formatCurrency(f.extrasMonto)}</div><div class="text-[11px] text-slate-400">{horas(f.extrasMin)} h</div>{:else}<span class="text-slate-300">—</span>{/if}</td>
 								<td class="px-2 py-2 text-right">
-									{#if puedeEnviar}
+									{#if puedeEnviar || puedeEditar}
 										<input type="text" inputmode="decimal" bind:value={bonos[id]} onblur={() => guardarFila(f)} placeholder="0.00" class="w-16 px-1.5 py-1 border border-slate-200 rounded-lg text-right text-xs" aria-label="Bonos" />
 									{:else}{formatCurrency(f.bonos)}{/if}
 								</td>
@@ -1123,7 +1181,7 @@
 						<div class="flex items-start gap-2">
 							<input type="checkbox" class="mt-1" bind:checked={seleccion[id]} disabled={!seleccionable(f)} aria-label={`Seleccionar ${nombreCompleto(f.personal)}`} />
 							<div class="min-w-0 flex-1">
-								<div class="font-semibold text-slate-800">{nombreCompleto(f.personal)}</div>
+								<button type="button" onclick={() => (fichaId = f.personal.id_personal)} class="font-semibold text-slate-800 hover:text-blue-700 hover:underline text-left" title="Ver ficha del trabajador">{nombreCompleto(f.personal)}</button>
 								{@render botonMarcas(f)}
 								{#if esAdmin || esJefeDe(f)}<div><BotonEvaluarCargo idPersonal={f.personal.id_personal} nombre={nombreCompleto(f.personal)} esObra /></div>{/if}
 								<div class="text-[11px] text-slate-500">{f.sinMonto ? 'Sin monto de pago en Personal' : `${formatCurrency(f.tarifaDia)}/día`}{nombreRef(f) ? ` · ${nombreRef(f)}` : ''}</div>
@@ -1190,13 +1248,13 @@
 						<div class={CELDA}>{#if mostrarPago}Enviado a CxP <b class="text-emerald-700">{formatCurrency(totalEnviado)}</b>{/if}</div>
 						<div class={CELDA}>{#if mostrarPago}Pendiente de enviar <b class={saldoPendiente ? 'text-rose-600' : 'text-slate-800'}>{formatCurrency(saldoPendiente)}</b>{/if}</div>
 						<div class={`${CELDA} lg:col-span-2 flex-wrap`}>
-							{#if esAdmin || filas.some(esJefeDe)}
-								<button type="button" onclick={() => aprobar(seleccionados)} disabled={aprobando || !porAprobarSel.length} title="Jefe inmediato" class="px-2.5 py-0.5 rounded-lg border-2 border-orange-500 text-orange-600 font-bold hover:bg-orange-50 disabled:opacity-40">
+							{#if puedeEditar}
+								<button type="button" onclick={() => aprobar(seleccionados)} disabled={aprobando || !porAprobarSel.length} title="Quien tiene Obra: editar" class="px-2.5 py-0.5 rounded-lg border-2 border-orange-500 text-orange-600 font-bold hover:bg-orange-50 disabled:opacity-40">
 									<i class="fas fa-check"></i> {aprobando ? 'Aprobando…' : `Aprobar seleccionados${porAprobarSel.length ? ` (${porAprobarSel.length})` : ''}`}
 								</button>
 							{/if}
 							{#if puedeEnviar}
-								<button type="button" onclick={() => enviar(seleccionados)} disabled={enviando || !porEnviarSel.length} title="Requiere aprobación del jefe inmediato" class="px-2.5 py-0.5 rounded-lg bg-blue-600 text-white font-semibold disabled:opacity-40">{enviando ? 'Enviando…' : `Enviar seleccionados a CxP${porEnviarSel.length ? ` (${porEnviarSel.length})` : ''}`}</button>
+								<button type="button" onclick={() => enviar(seleccionados)} disabled={enviando || !porEnviarSel.length} title="Requiere que la fila esté aprobada" class="px-2.5 py-0.5 rounded-lg bg-blue-600 text-white font-semibold disabled:opacity-40">{enviando ? 'Enviando…' : `Enviar seleccionados a CxP${porEnviarSel.length ? ` (${porEnviarSel.length})` : ''}`}</button>
 								<button type="button" onclick={() => enviar(aprobadosConSaldo, true)} disabled={enviando || !aprobadosConSaldo.length} title="Envía el saldo de todos los trabajadores ya aprobados" class="px-2.5 py-0.5 rounded-lg border border-blue-200 text-blue-700 font-semibold hover:bg-blue-50 disabled:opacity-40">
 									Enviar todo lo aprobado{aprobadosConSaldo.length ? ` (${aprobadosConSaldo.length})` : ''}
 								</button>
@@ -1349,7 +1407,8 @@
 							<div class="text-[11px] text-blue-600">{x.f.personal.tipo_documento} {x.f.personal.numero_documento ?? ''}</div>
 							{#if x.f.reservaMonto}<div class="text-[11px] text-violet-700"><i class="fas fa-calendar-check"></i> Reservado {formatCurrency(x.f.reservaMonto)}{x.f.reservaFecha ? ` · ${ddmm(x.f.reservaFecha)}` : ''}</div>{/if}
 						</td>
-						<td class="px-2 py-2 text-xs text-slate-600">{x.f.personal.cargo ?? x.f.personal.categoria ?? ''}</td>
+						<!-- Ticket #160: principal y secundarios; al pasar el cursor por un cargo se ven sus aptitudes con el nivel. -->
+						<td class="px-2 py-2 text-xs text-slate-600">{@render cargosTrabajador(x.f)}</td>
 						{#if plan?.disponible}
 							<td class="px-2 py-2 text-xs">
 								{#if match}
@@ -1551,8 +1610,8 @@
 	{edicion}
 	idCentroCosto={obra?.id_centro_costo ?? null}
 	idsTodos={todasFilas.map((f) => f.personal.id_personal)}
-	puedeEditarDia={puedeEnviar}
-	puedeExtra={!!edicion && puedeAprobarFila(edicion.fila)}
+	puedeEditarDia={puedeEditar}
+	puedeExtra={!!edicion && puedeEditar}
 	onClose={() => (edicion = null)}
 	onSaved={async () => {
 		edicion = null;
@@ -1597,9 +1656,11 @@
 
 {#if distribucion}
 	{@const a = asistenciaDia[distribucion.i]}
+	{@const esHoy = fechas[distribucion.i] === hoy}
 	<button type="button" class="fixed inset-0 z-40 cursor-default" aria-label="Cerrar" onclick={() => (distribucion = null)}></button>
 	<div class="fixed z-50 w-60 rounded-xl border border-slate-200 bg-white p-3 shadow-xl" style:left={`${distribucion.x}px`} style:top={`${distribucion.y}px`}>
-		<p class="mb-2 text-xs font-bold text-slate-700">Asistieron · {DIAS_SEMANA[distribucion.i]} {ddmm(fechas[distribucion.i])}</p>
+		<p class="mb-2 text-xs font-bold text-slate-700">{esHoy ? 'Inicio de jornada' : 'Asistieron'} · {DIAS_SEMANA[distribucion.i]} {ddmm(fechas[distribucion.i])}</p>
+		{#if esHoy}<p class="mb-1 flex items-center gap-2 text-xs text-slate-500"><span class="h-3 w-3 shrink-0 rounded-full bg-emerald-400"></span>En curso</p>{/if}
 		{#each a.cargos as c (c.cargo ?? '')}
 			<div class="flex items-center gap-2 py-0.5 text-sm text-slate-700">
 				<span class="h-3 w-3 shrink-0 rounded-full" style:background-color={c.color}></span>
@@ -1607,14 +1668,25 @@
 				<b class="tabular-nums">{c.n}</b>
 			</div>
 		{/each}
-		<div class="mt-2 flex items-center justify-between border-t border-slate-100 pt-2 text-sm font-bold text-slate-800"><span>Total</span><span class="tabular-nums">{a.total}</span></div>
+		<div class="mt-2 flex items-center justify-between border-t border-slate-100 pt-2 text-sm font-bold text-slate-800"><span>{esHoy ? 'Ingresaron hasta ahora' : 'Total'}</span><span class="tabular-nums">{a.total}</span></div>
+	</div>
+{/if}
+
+{#if aptitudesHover}
+	{@const ah = aptitudesHover}
+	<div class="pointer-events-none fixed z-50 w-64 rounded-xl border border-slate-200 bg-white p-3 shadow-xl" style:left={`${ah.x}px`} style:top={`${ah.y}px`}>
+		<p class="mb-1.5 text-xs font-bold text-slate-700">
+			<span class="mr-1 inline-block h-2.5 w-2.5 rounded-full align-middle" style:background-color={colorCargo(ah.cargo)}></span>{ah.cargo}
+			<span class="font-normal text-slate-400">({ah.principal ? 'principal' : 'secundario'})</span>
+		</p>
+		{@render listaAptitudes(aptitudesDeCargo(ah.f, ah.cargo), '')}
 	</div>
 {/if}
 
 {#if cargoDiaEdit}
 	{@const ed = cargoDiaEdit}
 	<button type="button" class="fixed inset-0 z-40 cursor-default" aria-label="Cerrar" onclick={() => (cargoDiaEdit = null)}></button>
-	<div class="fixed z-50 w-72 rounded-xl border border-slate-200 bg-white p-3 shadow-xl flex flex-col gap-2" style:left={`${ed.x}px`} style:top={`${ed.y}px`}>
+	<div class="fixed z-50 w-80 max-h-[70vh] overflow-y-auto rounded-xl border border-slate-200 bg-white p-3 shadow-xl flex flex-col gap-2" style:left={`${ed.x}px`} style:top={`${ed.y}px`}>
 		<p class="text-sm font-bold text-slate-800">{ed.fecha > hoy ? 'Cargo previsto' : 'Cargo del día'} · {DIAS_SEMANA[ed.dia - 1].slice(0, 3)} {ddmm(ed.fecha)}</p>
 		{#each opcionesCargoDe(ed.f) as o (o.cargo)}
 			<label class="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
@@ -1622,8 +1694,12 @@
 				<span class="h-3 w-3 shrink-0 rounded-full" style:background-color={colorCargo(o.cargo)}></span>
 				<span>{o.cargo} <span class="text-slate-400">({o.principal ? 'principal' : 'secundario'})</span></span>
 			</label>
+			{@render listaAptitudes(aptitudesDeCargo(ed.f, o.cargo), 'ml-7 -mt-1 mb-1')}
 		{/each}
 		<p class="border-t border-slate-100 pt-2 text-xs text-slate-500"><i class="fas fa-circle-info"></i> Aplica únicamente a este día.</p>
 		<button type="button" onclick={guardarCargoDiaSel} disabled={guardandoCargoDia} class="rounded-lg bg-blue-700 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50">{guardandoCargoDia ? 'Guardando…' : 'Guardar cambio'}</button>
 	</div>
 {/if}
+
+<FichaTrabajador idPersonal={fichaId} puedeEditar={fichaId != null && puedeEditarFicha(fichaId)} onClose={() => (fichaId = null)} onSaved={cargar} />
+<ResponsablesObraModal obra={responsablesAbierto ? obra : null} onClose={() => (responsablesAbierto = false)} />

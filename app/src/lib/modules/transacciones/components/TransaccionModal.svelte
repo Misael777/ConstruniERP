@@ -1465,13 +1465,11 @@
 			formValues.cuente_destino = '';
 			formValues.cuente_origen = '';
 		}
-		// Cambiar el Medio de Pago invalida lo que hubiera elegido antes en Cuenta Origen/Destino — con
-		// Yape o Plin ('4') ninguna de las dos aplica (se bloquean, ver medioPagoBloqueaAmbasCuentas);
-		// con Efectivo ('1') la cuenta "propia" pasa a filtrarse a solo cuentas de Efectivo (ver
-		// filtrarCuentasEfectivo/optionsFor), así que una cuenta bancaria normal ya elegida antes ya no
-		// calzaría con la lista filtrada — se limpian ambas en los dos casos, igual que al cambiar
-		// Tipo/Alcance arriba.
-		if (key === 'medio_pago' && (masked === '1' || masked === '4')) {
+		// Cambiar el Medio de Pago a Efectivo ('1') invalida lo que hubiera elegido antes en Cuenta Origen/Destino:
+		// la cuenta "propia" pasa a filtrarse a solo cuentas de Efectivo (ver filtrarCuentasEfectivo/optionsFor), así
+		// que una cuenta bancaria normal ya elegida antes ya no calzaría con la lista filtrada — se limpian ambas,
+		// igual que al cambiar Tipo/Alcance arriba. Yape o Plin ('4') ya no las limpia (ticket #174).
+		if (key === 'medio_pago' && masked === '1') {
 			formValues.cuente_destino = '';
 			formValues.cuente_origen = '';
 		}
@@ -2524,9 +2522,9 @@
 
 	const cuentaDestinoEsBancaria = $derived(bloqueadoPorInterna || (formValues.tipo_alcance === 'externa' && formValues.tipo === 'ingreso'));
 	const cuentaOrigenEsBancaria = $derived(bloqueadoPorInterna || (formValues.tipo_alcance === 'externa' && formValues.tipo === 'egreso'));
-	// Yape o Plin ('4') no pasa por ninguna cuenta bancaria de ningún lado — sigue bloqueando Cuenta
-	// Origen y Cuenta Destino por completo (y se limpian, ver handleInput), sin cambios de diseño acá.
-	const medioPagoBloqueaAmbasCuentas = $derived(String(formValues.medio_pago ?? '') === '4');
+	// Ticket #174 (Romina, 15/12/2026): "selecciono Yape/Plin y no se vincula el gasto a la Cuenta de origen". Antes
+	// Yape o Plin ('4') bloqueaba Cuenta Origen y Destino, pero el Yape/Plin sale de (o entra a) una cuenta bancaria
+	// real: ahora se comporta como una transferencia y las dos cuentas se pueden elegir.
 	// Efectivo ('1') — a pedido explícito del usuario: la cuenta "propia" (Destino en Ingreso, Origen en
 	// Egreso, ver cuentaDestinoEsBancaria/cuentaOrigenEsBancaria) YA NO se bloquea — el pago en efectivo
 	// sí registra una cuenta bancaria real, pero debe ser una cuenta de EFECTIVO (caja chica/fondo, ver
@@ -3422,7 +3420,7 @@
 	{@const isBloqueadoInterna = bloqueadoPorInterna && CAMPOS_BLOQUEADOS_POR_INTERNA.has(field.key)}
 	{@const esCuentaPropiaBancaria = (field.key === 'cuente_destino' && cuentaDestinoEsBancaria) || (field.key === 'cuente_origen' && cuentaOrigenEsBancaria)}
 	{@const isBloqueadoPorMedioPago =
-		(field.key === 'cuente_origen' || field.key === 'cuente_destino') && (medioPagoBloqueaAmbasCuentas || (medioPagoEsEfectivo && !esCuentaPropiaBancaria))}
+		(field.key === 'cuente_origen' || field.key === 'cuente_destino') && medioPagoEsEfectivo && !esCuentaPropiaBancaria}
 	{@const isDisabled = bloqueadaPorAprobacion || isLocked || isBloqueadoInterna || isBloqueadoPorMedioPago}
 	<div>
 		<label for={`tr-${field.key}`} class="flex items-center gap-1 text-xs sm:text-sm leading-tight font-bold text-[#0f3b5e] mb-1">
@@ -3686,6 +3684,13 @@
 							<div class="grid grid-cols-2 gap-x-3 gap-y-3 sm:gap-4 items-end sm:items-start">
 								{#if formValues.tipo === 'egreso'}{@render categoriaBloque()}{/if}
 								{#if muestraVinculo}{@render vinculoBlock()}{/if}
+								{#if muestraVinculo && formValues.tipo !== 'egreso'}
+									<!-- Ticket #156 (rechazo 14/12/2026): nota pedida por la clienta junto al vínculo de un Ingreso. -->
+									<div class="flex items-center gap-3 self-stretch rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs sm:text-sm text-slate-700">
+										<i class="fas fa-circle-info text-blue-600 text-base shrink-0"></i>
+										<p>Solo ingresos de <b>consultoría y corporativo</b>. Registra las valorizaciones de obra en <b>Cuentas por cobrar</b>.</p>
+									</div>
+								{/if}
 							</div>
 								{#if esDetraccion}
 									<div>
