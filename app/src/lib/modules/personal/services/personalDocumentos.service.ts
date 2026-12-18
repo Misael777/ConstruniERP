@@ -17,6 +17,9 @@ export interface ContratoPersonal {
 	fecha_fin: string | null;
 	archivo_url: string | null;
 	observacion: string;
+	/** Solo lectura en la ficha; se definen en Recursos Humanos → Contratos (migración 20261219120000). */
+	tipo?: string | null;
+	firmado?: boolean;
 }
 
 export interface CuentaBancariaPersonal {
@@ -60,8 +63,16 @@ export interface DocumentosPersonal {
 
 /** Lee los tres historiales. Sin la migración (tablas inexistentes) devuelve listas vacías. */
 export async function getDocumentosPersonal(client: SupabaseClient, idPersonal: number): Promise<DocumentosPersonal & { disponible: boolean }> {
+	const consultarContratos = async () => {
+		const pedir = (columnas: string) => client.from('personal_contrato').select(columnas).eq('id_personal', idPersonal);
+		const orden = ['fecha_inicio', { ascending: false, nullsFirst: false }] as const;
+		const BASE = 'id_contrato, numero, fecha_inicio, fecha_fin, archivo_url, observacion';
+		const r = await pedir(`${BASE}, tipo, firmado`).eq('estado', 'activo').order(...orden);
+		// Base sin la migración 20261219120000: sin tipo, firma ni contratos dados de baja.
+		return r.error?.code === '42703' ? pedir(BASE).order(...orden) : r;
+	};
 	const [c, b, s] = await Promise.all([
-		client.from('personal_contrato').select('id_contrato, numero, fecha_inicio, fecha_fin, archivo_url, observacion').eq('id_personal', idPersonal).order('fecha_inicio', { ascending: false, nullsFirst: false }),
+		consultarContratos(),
 		client.from('personal_cuenta_bancaria').select('id_cuenta, banco, moneda, numero_cuenta, cci, principal').eq('id_personal', idPersonal).order('id_cuenta'),
 		client.from('personal_seguro').select('id_seguro, tipo, aseguradora, poliza, fecha_inicio, fecha_fin, archivo_url').eq('id_personal', idPersonal).order('fecha_fin', { ascending: false, nullsFirst: false })
 	]);
@@ -100,15 +111,44 @@ async function sincronizar<T extends Record<string, any>>(
 	}
 }
 
-export async function guardarDocumentosPersonal(client: SupabaseClient, idPersonal: number, d: DocumentosPersonal, usuario: string | null): Promise<void> {
-	await sincronizar(client, 'personal_contrato', 'id_contrato', idPersonal, d.contratos.filter((c) => c.numero.trim() || c.fecha_fin || c.archivo_url), (c) => ({
-		numero: t(c.numero, 60),
-		fecha_inicio: c.fecha_inicio || null,
-		fecha_fin: c.fecha_fin || null,
-		archivo_url: c.archivo_url,
-		observacion: t(c.observacion, 200),
-		usuario
-	}));
+/**
+ * Contratos de la ficha. A diferencia de cuentas y seguros, quitar uno lo da de baja (no lo borra): se restaura en
+ * Recursos Humanos → Contratos → Ver eliminados. Solo se tocan los que la ficha cargó (`cargados`): los registrados
+ * mientras tanto en Contratos no se pierden.
+ */
+async function guardarContratosFicha(client: SupabaseClient, idPersonal: number, contratos: ContratoPersonal[], cargados: number[], usuario: string | null): Promise<void> {
+	const quedan = new Set(contratos.map((c) => c.id_contrato));
+	const quitados = cargados.filter((id) => !quedan.has(id));
+	if (quitados.length) {
+		const { error } = await client.from('personal_contrato').update({ estado: 'baja', usuario }).eq('id_personal', idPersonal).in('id_contrato', quitados);
+		if (error && !['42703', 'PGRST204'].includes(error.code)) throw error;
+		if (error) {
+			// Base sin la migración 20261219120000 (sin la columna estado): se borra, como antes.
+			const { error: e2 } = await client.from('personal_contrato').delete().eq('id_personal', idPersonal).in('id_contrato', quitados);
+			if (e2) throw e2;
+		}
+	}
+	for (const c of contratos) {
+		if (c.id_contrato == null && !c.numero.trim() && !c.fecha_fin && !c.archivo_url) continue;
+		const datos: Record<string, unknown> = {
+			id_personal: idPersonal,
+			numero: t(c.numero, 60),
+			fecha_inicio: c.fecha_inicio || null,
+			fecha_fin: c.fecha_fin || null,
+			archivo_url: c.archivo_url,
+			observacion: t(c.observacion, 200),
+			usuario
+		};
+		// Un indefinido al que se le pone fecha de fin deja de serlo.
+		if (c.tipo === 'indefinido' && c.fecha_fin) datos.tipo = 'plazo_fijo';
+		const { error } = c.id_contrato != null ? await client.from('personal_contrato').update(datos).eq('id_contrato', c.id_contrato) : await client.from('personal_contrato').insert(datos);
+		if (error) throw error;
+	}
+}
+
+/** `contratosCargados`: ids de los contratos que se leyeron al abrir la ficha. */
+export async function guardarDocumentosPersonal(client: SupabaseClient, idPersonal: number, d: DocumentosPersonal, usuario: string | null, contratosCargados: number[]): Promise<void> {
+	await guardarContratosFicha(client, idPersonal, d.contratos, contratosCargados, usuario);
 	const cuentas = d.cuentas.filter((c) => c.banco.trim() && (c.numero_cuenta.trim() || c.cci.trim()));
 	if (cuentas.length && !cuentas.some((c) => c.principal)) cuentas[0].principal = true;
 	await sincronizar(client, 'personal_cuenta_bancaria', 'id_cuenta', idPersonal, cuentas, (c) => ({

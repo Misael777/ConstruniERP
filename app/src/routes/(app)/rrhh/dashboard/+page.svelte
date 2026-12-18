@@ -7,6 +7,7 @@
 	import { onMount } from 'svelte';
 	import { supabase } from '$lib/supabaseClient';
 	import { toast } from '$lib/stores/toast';
+	import { hasPermiso } from '$lib/stores/permisos.svelte';
 	import { describeError } from '$lib/shared/describeError';
 	import { EMPRESA_NOMBRE } from '$lib/shared/empresaConstantes';
 	import { toDriveThumbnailUrl } from '$lib/shared/drivePreview';
@@ -254,7 +255,7 @@
 			<div class="grid grid-cols-1 xl:grid-cols-3 gap-4 items-stretch">
 				<!-- Contratos por vencer -->
 				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
-					{@render titulo('Contratos por Vencer', 'fa-file-contract', '/rrhh/personal')}
+					{@render titulo('Contratos por Vencer', 'fa-file-contract', hasPermiso('ver_rrhh_contratos') ? '/rrhh/contratos?estado=por_vencer' : '/rrhh/personal')}
 					{#if porVencer.length}
 						<div class="overflow-x-auto">
 							<table class="w-full text-xs">

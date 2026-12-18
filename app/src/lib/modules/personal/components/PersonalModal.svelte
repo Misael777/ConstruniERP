@@ -201,6 +201,8 @@
 
 	// ── Ticket #110: contratos, cuentas bancarias y seguros (historiales; se guardan con la ficha) ──
 	let contratos = $state<ContratoPersonal[]>([]);
+	/** Los que había al abrir: solo esos se pueden dar de baja al quitarlos de la lista. */
+	let contratosCargados: number[] = [];
 	let cuentas = $state<CuentaBancariaPersonal[]>([]);
 	let seguros = $state<SeguroPersonal[]>([]);
 	let docsDisponible = $state(true);
@@ -208,6 +210,7 @@
 
 	async function cargarDocumentos(p: Personal | null) {
 		contratos = [];
+		contratosCargados = [];
 		seguros = [];
 		// Ficha con banco de la versión anterior (un solo campo): se propone como su cuenta principal.
 		const legado = (x: Personal | null): CuentaBancariaPersonal[] =>
@@ -219,6 +222,7 @@
 			if (personal?.id_personal !== p.id_personal) return;
 			docsDisponible = d.disponible;
 			contratos = d.contratos;
+			contratosCargados = d.contratos.map((c) => c.id_contrato!);
 			seguros = d.seguros;
 			cuentas = d.cuentas.length ? d.cuentas : legado(p);
 		} catch {
@@ -656,7 +660,7 @@
 			}
 			if (docsDisponible && (contratos.length || cuentas.length || seguros.length || personal)) {
 				try {
-					await guardarDocumentosPersonal(supabase, idGuardado, { contratos, cuentas, seguros }, permisosState.userName || null);
+					await guardarDocumentosPersonal(supabase, idGuardado, { contratos, cuentas, seguros }, permisosState.userName || null, contratosCargados);
 				} catch (err) {
 					toast.error(`La ficha se guardó, pero no los contratos, cuentas o seguros. ${describeError(err)}`);
 					onSaved();
@@ -1075,7 +1079,7 @@
 												<input type="date" bind:value={c.fecha_inicio} aria-label="Desde" class="px-2 py-1.5 border border-slate-200 rounded-lg text-sm" />
 												<input type="date" value={c.fecha_fin ?? ''} oninput={(e) => (c.fecha_fin = e.currentTarget.value || null)} aria-label="Vencimiento" class="px-2 py-1.5 border border-slate-200 rounded-lg text-sm" />
 												{@render archivo(c, 'contrato', `c${i}`)}
-												<span>{@render insignia(estadoVence(c.fecha_fin, DIAS_AVISO_CONTRATO))}</span>
+												<span>{#if c.firmado === false}<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full border whitespace-nowrap bg-blue-50 text-blue-700 border-blue-200">Por firmar</span>{:else}{@render insignia(estadoVence(c.fecha_fin, DIAS_AVISO_CONTRATO))}{/if}</span>
 												<button type="button" onclick={() => (contratos = contratos.filter((_, j) => j !== i))} title="Quitar contrato" aria-label="Quitar contrato" class="justify-self-end w-8 h-8 rounded-full text-rose-500 hover:bg-rose-50"><i class="fas fa-trash-can text-xs"></i></button>
 											</div>
 										{/each}
