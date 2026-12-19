@@ -169,8 +169,8 @@ export async function guardarDocumentosPersonal(client: SupabaseClient, idPerson
 	}));
 }
 
-/** Sube un archivo del trabajador (contrato, póliza) a Google Drive y devuelve su enlace. */
-export async function subirArchivoPersonal(archivo: File, documento: string, tipo: 'contrato' | 'seguro'): Promise<string> {
+/** Sube un archivo del trabajador (contrato, póliza, certificado; o material de un curso de Formación) a Google Drive y devuelve su enlace. */
+export async function subirArchivoPersonal(archivo: File, documento: string, tipo: 'contrato' | 'seguro' | 'certificado' | 'material'): Promise<string> {
 	const doc = (documento || 'sin-doc').replace(/[^A-Za-z0-9]/g, '');
 	const ext = (archivo.name.split('.').pop() || 'pdf').toLowerCase().replace(/[^a-z0-9]/g, '');
 	const nombre = `personal-${tipo}-${doc}-${Date.now()}.${ext}`;

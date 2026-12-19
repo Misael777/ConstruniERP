@@ -148,6 +148,17 @@ export const MODULE_REGISTRY: ModuleItem[] = [
           { path: '/rrhh/bonos/reportes', label: 'Reportes', permiso: 'ver_rrhh_bonos' }
         ]
       },
+      {
+        path: '/rrhh/grupo-formacion',
+        label: 'Formación',
+        icon: 'fas fa-graduation-cap',
+        children: [
+          { path: '/rrhh/formacion', label: 'Catálogo de cursos', permiso: 'ver_rrhh_formacion' },
+          { path: '/rrhh/formacion/rutas', label: 'Rutas de capacitación', permiso: 'ver_rrhh_formacion' },
+          { path: '/rrhh/formacion/asignaciones', label: 'Asignaciones', permiso: 'ver_rrhh_formacion' },
+          { path: '/rrhh/formacion/seguimiento', label: 'Seguimiento', permiso: 'ver_rrhh_formacion' }
+        ]
+      },
       { path: '/rrhh/desempeno-obra', label: 'Desempeño en Obra', permiso: 'ver_rrhh_desempeno', icon: 'fas fa-chart-column' },
       { path: '/rrhh/anuncios', label: 'Anuncios', permiso: 'ver_rrhh_anuncios', icon: 'fas fa-bullhorn' },
       { path: '/rrhh/reportes', label: 'Reportes', permiso: 'ver_rrhh_reportes', icon: 'fas fa-chart-pie' },
