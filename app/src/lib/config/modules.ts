@@ -144,8 +144,7 @@ export const MODULE_REGISTRY: ModuleItem[] = [
           { path: '/rrhh/bonos/solicitudes', label: 'Solicitudes', permiso: 'ver_rrhh_bonos' },
           { path: '/rrhh/bonos/aprobaciones', label: 'Aprobaciones', permiso: 'aprobar_bonos' },
           { path: '/rrhh/bonos/pagos', label: 'Historial', permiso: 'ver_rrhh_bonos' },
-          { path: '/rrhh/bonos/reportes', label: 'Reportes', permiso: 'ver_rrhh_bonos' },
-          { path: '/rrhh/bonos/configuracion', label: 'Configuración', permiso: 'aprobar_bonos' }
+          { path: '/rrhh/bonos/reportes', label: 'Reportes', permiso: 'ver_rrhh_bonos' }
         ]
       },
       {

@@ -21,6 +21,7 @@
 	} from '$lib/modules/evaluaciones/services/evaluaciones.service';
 	import Encabezado from '$lib/modules/evaluaciones/components/Encabezado.svelte';
 	import AccesosRapidos from '$lib/modules/evaluaciones/components/AccesosRapidos.svelte';
+	import ResumenEvaluacionModal from '$lib/modules/evaluaciones/components/ResumenEvaluacionModal.svelte';
 
 	let cargando = $state(true);
 	let evaluaciones = $state<EvaluacionLista[]>([]);
@@ -30,6 +31,7 @@
 	let fEstado = $state('');
 	let fPeriodo = $state('');
 	let aEliminar = $state<EvaluacionLista | null>(null);
+	let enResumen = $state<EvaluacionLista | null>(null);
 	const puedeAprobar = $derived(hasPermiso('aprobar_evaluaciones'));
 
 	async function cargar() {
@@ -115,6 +117,7 @@
 									<td class="px-3 py-2 text-right">{#if e.puntaje_final != null}<span class={`text-xs font-bold px-2 py-0.5 rounded border ${n?.clase}`}>{e.puntaje_final.toFixed(1)} · {n?.texto}</span>{:else}<span class="text-slate-300">—</span>{/if}</td>
 									<td class="px-3 py-2"><span class={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${ESTADOS_EVALUACION[e.estado].clase}`}>{ESTADOS_EVALUACION[e.estado].texto}</span></td>
 									<td class="px-3 py-2 text-right whitespace-nowrap">
+										<button type="button" onclick={() => (enResumen = e)} class="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-[#0f3b5e]" title="Ver resumen" aria-label="Ver resumen"><i class="fas fa-circle-info"></i></button>
 										<a href={`/rrhh/evaluaciones/nueva?id=${e.id_evaluacion}`} class="inline-flex items-center justify-center w-8 h-8 rounded-lg text-blue-600 hover:bg-blue-50" title={e.estado === 'borrador' || e.estado === 'observada' ? 'Continuar' : 'Ver'}><i class={`fas ${e.estado === 'borrador' || e.estado === 'observada' ? 'fa-pen' : 'fa-eye'}`}></i></a>
 										{#if puedeEliminar(e)}<button type="button" onclick={() => (aEliminar = e)} class="inline-flex items-center justify-center w-8 h-8 rounded-lg text-rose-500 hover:bg-rose-50" title="Eliminar"><i class="fas fa-trash-can"></i></button>{/if}
 									</td>
@@ -130,6 +133,8 @@
 		<AccesosRapidos />
 	</div>
 </div>
+
+<ResumenEvaluacionModal evaluacion={enResumen} onClose={() => (enResumen = null)} />
 
 <ConfirmModal
 	open={!!aEliminar}
