@@ -14,6 +14,7 @@
 	import { toast } from '$lib/stores/toast';
 	import { getTicketsDeveloper, ordenarPorPrioridad, guardarOrdenPrioridad, type Ticket, type EstadoTicket } from '$lib/modules/tickets/services/tickets.service';
 	import TicketDetalleModal from '$lib/modules/tickets/components/TicketDetalleModal.svelte';
+	import { moduloDeTicket, opcionesModulo } from '$lib/modules/tickets/services/ticketModulo';
 	import { getUltimoRelease, getVersionesInstaladas, type VersionUsuario } from '$lib/modules/tickets/services/releases.service';
 	import { esVersionMasNueva } from '$lib/shared/appVersion';
 
@@ -114,19 +115,24 @@
 		{ titulo: 'Aprobados — esperando release', estados: ['aprobado'] },
 		{ titulo: 'Cerrados', estados: ['cerrado'] }
 	];
+	// Ticket #175: filtro por módulo (en el navegador; los estados y la plataforma se filtran en la base).
+	let filtroModulo = $state('');
+	const opcionesFiltroModulo = $derived(opcionesModulo(tickets));
+	const visibles = $derived(filtroModulo ? tickets.filter((t) => moduloDeTicket(t.modulo) === filtroModulo) : tickets);
 	const ticketsAgrupados = $derived(
 		filtroEstado
 			? null
 			: GRUPOS_ESTADO.map((g) => {
-					const delGrupo = tickets.filter((t) => g.estados.includes(t.estado));
+					const delGrupo = visibles.filter((t) => g.estados.includes(t.estado));
 					return { ...g, tickets: g.ordenable ? ordenarPorPrioridad(delGrupo) : delGrupo };
 				}).filter((g) => g.tickets.length > 0)
 	);
 	// Con un filtro puntual de un estado pendiente, la lista plana también sale en orden de prioridad.
 	const ESTADOS_CON_ORDEN: EstadoTicket[] = ['abierto', 'en_progreso', 'rechazado'];
-	const ticketsPlanos = $derived(filtroEstado && ESTADOS_CON_ORDEN.includes(filtroEstado) ? ordenarPorPrioridad(tickets) : tickets);
+	const ticketsPlanos = $derived(filtroEstado && ESTADOS_CON_ORDEN.includes(filtroEstado) ? ordenarPorPrioridad(visibles) : visibles);
 
-	const puedeOrdenar = $derived(isAdmin());
+	// Con un módulo elegido se ve solo una parte de cada grupo: reordenarla movería mal la prioridad del resto.
+	const puedeOrdenar = $derived(isAdmin() && !filtroModulo);
 	let arrastrando = $state<{ grupo: string; desde: number } | null>(null);
 	let sobre = $state<{ grupo: string; pos: number } | null>(null);
 
@@ -230,7 +236,7 @@
 	{/if}
 </div>
 
-<div class="mb-4 flex items-center gap-2">
+<div class="mb-4 flex flex-wrap items-center gap-2">
 	<label for="filtro-estado" class="text-sm text-slate-500">Filtrar por estado:</label>
 	<SelectConSaldo
 		id="filtro-estado"
@@ -255,6 +261,11 @@
 			}}
 		/>
 	</div>
+	<label for="filtro-modulo" class="text-sm text-slate-500 ml-2">Módulo:</label>
+	<div class="w-52">
+		<SelectConSaldo id="filtro-modulo" value={filtroModulo} options={opcionesFiltroModulo} placeholder="Todos" onchange={(v) => (filtroModulo = v)} />
+	</div>
+	{#if filtroModulo && isAdmin()}<span class="text-xs text-slate-400">Para ordenar las prioridades, quita el filtro de módulo.</span>{/if}
 </div>
 
 {#snippet filaOrdenable(t: Ticket, pos: number, lista: Ticket[], grupo: string)}
@@ -322,7 +333,7 @@
 	<div class="bg-white rounded-2xl border border-slate-200">
 		<p class="px-4 py-10 text-center text-slate-400">Cargando...</p>
 	</div>
-{:else if tickets.length === 0}
+{:else if visibles.length === 0}
 	<div class="bg-white rounded-2xl border border-slate-200">
 		<p class="px-4 py-10 text-center text-slate-400">No hay tickets con ese filtro.</p>
 	</div>

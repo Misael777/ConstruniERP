@@ -443,6 +443,11 @@
 	let cuentaVinculadaAbierta = $state(false);
 	let cuentaVinculadaBuscarTimeout: ReturnType<typeof setTimeout> | undefined;
 
+	/** Ticket #154: el usuario quitó el vínculo a mano; ya no se vuelve a proponer solo. */
+	let vinculoQuitado = $state(false);
+	/** Ticket #154: un ingreso de obra (Valorización / Adelanto) se vincula solo a la cuenta por cobrar del proyecto si es una sola. */
+	const CATEGORIAS_AUTOVINCULO = ['Valorización', 'Adelanto'];
+
 	function limpiarCuentaVinculada() {
 		cuentaVinculadaSeleccionada = null;
 		cuentaVinculadaBusqueda = '';
@@ -526,6 +531,17 @@
 					centro: it.proyectoNombre ? it.clienteNombre : null,
 					idCliente: it.id_cliente
 				}));
+				// Ticket #154: sin esto, la valorización registrada en Transacciones no aparecía en la cuenta por cobrar
+				// (ojito / lápiz) si no se elegía la cuenta a mano.
+				if (
+					!query &&
+					!cuentaVinculadaSeleccionada &&
+					!vinculoQuitado &&
+					idCentroCostoParaVinculo &&
+					CATEGORIAS_AUTOVINCULO.includes(String(formValues.categoria ?? '')) &&
+					cuentaVinculadaResultados.length === 1
+				)
+					await seleccionarCuentaVinculada(cuentaVinculadaResultados[0]);
 			} else {
 				cuentaVinculadaResultados = [];
 			}
@@ -639,6 +655,7 @@
 			numeroReciboPagoNoEfectivo = transaccion?.num_recibo_pago_no_efectivo ?? null;
 			numeroReciboPagoProveedor = transaccion?.num_recibo_pago_proveedor ?? null;
 			limpiarCuentaVinculada();
+			vinculoQuitado = false;
 			// Ticket #109 (Android, imagen compartida desde WhatsApp/Yape): el OCR se lanzaba DENTRO de este efecto y su
 			// parte síncrona lee y escribe estado reactivo (el aviso "Leyendo el comprobante…", el registro de
 			// diagnóstico) — Svelte lo tomaba como dependencia, el efecto se volvía a ejecutar y relanzaba el OCR cada
@@ -3372,7 +3389,7 @@
 					<p class="font-medium text-blue-800 truncate">{cuentaVinculadaSeleccionada.label}</p>
 					<p class="text-xs text-blue-600 truncate">Saldo: {formatCurrency(cuentaVinculadaSeleccionada.saldo)}{cuentaVinculadaSeleccionada.centro ? ` · ${cuentaVinculadaSeleccionada.centro}` : ''}</p>
 				</div>
-				<button type="button" onclick={limpiarCuentaVinculada} class="shrink-0 p-1 rounded-full text-blue-600 hover:bg-blue-100" aria-label="Quitar vínculo" title="Quitar vínculo">
+				<button type="button" onclick={() => { limpiarCuentaVinculada(); vinculoQuitado = true; }} class="shrink-0 p-1 rounded-full text-blue-600 hover:bg-blue-100" aria-label="Quitar vínculo" title="Quitar vínculo">
 					<X size={14} />
 				</button>
 			</div>

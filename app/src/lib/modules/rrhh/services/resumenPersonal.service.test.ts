@@ -18,7 +18,8 @@ describe('resumenPersonal', () => {
 		]);
 		expect(tipoPersonal({ id_centro_costo: 1 }, centros)).toBe('obra');
 		expect(tipoPersonal({ id_centro_costo: 2 }, centros)).toBe('consultoria');
-		expect(tipoPersonal({ id_centro_costo: null }, centros)).toBe('consultoria');
+		expect(tipoPersonal({ id_centro_costo: 3 }, centros)).toBe('corporativo');
+		expect(tipoPersonal({ id_centro_costo: null }, centros)).toBe('corporativo');
 		expect(areaDeCentro(centros.get(1))).toBe('Obra');
 		expect(areaDeCentro(centros.get(2))).toBe('Consultoría');
 		expect(areaDeCentro(centros.get(3))).toBe('Corporativo');

@@ -1,7 +1,6 @@
 /**
  * Recursos Humanos → Personal → Resumen (diseño de la clienta, 17/12/2026). Cálculos sobre las fichas de Personal:
- *  - Tipo de personal: Obra si su obra o área principal es una obra (misma regla que el tareo, esCentroObra);
- *    si no, Consultoría (consultoría, corporativo o sin centro).
+ *  - Tipo de personal: Obra, Consultoría o Corporativo según su obra o área principal (sin centro = Corporativo).
  *  - Área del centro: Obra / Consultoría / Corporativo (como en Empleados y Evaluaciones).
  *  - Profesión: por el cargo (palabras clave), para el gráfico "Distribución por Profesión".
  */
@@ -46,9 +45,11 @@ export function areaDeCentro(c: CentroInfo | null | undefined): AreaPersonal {
 	return 'Corporativo';
 }
 
-export type TipoPersonal = 'obra' | 'consultoria';
+/** Ticket #177: Obra, Consultoría o Corporativo, con la misma regla que el área de su centro principal. */
+export type TipoPersonal = 'obra' | 'consultoria' | 'corporativo';
+const TIPO_DE_AREA: Record<AreaPersonal, TipoPersonal> = { Obra: 'obra', Consultoría: 'consultoria', Corporativo: 'corporativo' };
 export const tipoPersonal = (p: Pick<Personal, 'id_centro_costo'>, centros: Map<number, CentroInfo>): TipoPersonal =>
-	p.id_centro_costo && esCentroObra(centros.get(p.id_centro_costo)) ? 'obra' : 'consultoria';
+	TIPO_DE_AREA[areaDeCentro(p.id_centro_costo ? centros.get(p.id_centro_costo) : null)];
 
 export type EstadoFicha = 'activo' | 'cesado' | 'por_ingresar';
 export const ESTADOS_FICHA: Record<EstadoFicha, { texto: string; clase: string }> = {

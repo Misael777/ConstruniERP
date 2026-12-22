@@ -79,6 +79,17 @@
 		return v === VENDEDOR_SUBCONTRATISTA ? '' : v;
 	});
 	const opcionesEspecialidad = ESPECIALIDADES_SUB.map((e) => ({ value: e, label: e }));
+	/** Ticket #178: el RUC escrito como empresa nueva ya es de un proveedor registrado. */
+	const yaRegistrado = $derived.by(() => {
+		const ruc = prov.ruc.trim();
+		if (sub || modo !== 'nuevo' || ruc.length !== 11) return null;
+		return proveedores.find((p) => p.ruc?.trim() === ruc) ?? null;
+	});
+	function usarRegistrado() {
+		if (!yaRegistrado) return;
+		modo = 'existente';
+		elegirProveedor(String(yaRegistrado.id_proveedor));
+	}
 
 	function elegirProveedor(v: string) {
 		clasificar = false;
@@ -119,6 +130,16 @@
 		<div class="text-xs font-bold text-slate-800 mb-2 col-span-full">Datos de la empresa</div>
 		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600 sm:col-span-2">Razón social *<input class={IN} bind:value={prov.razon_social} maxlength="200" required /></label>
 		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">RUC<input class={IN} bind:value={prov.ruc} inputmode="numeric" maxlength="11" placeholder="11 dígitos" /></label>
+		{#if yaRegistrado}
+			<div class="sm:col-span-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex flex-wrap items-center gap-2" role="status">
+				{#if ocupados.has(yaRegistrado.id_proveedor)}
+					<span class="flex-1 min-w-[12rem]"><i class="fas fa-circle-info mr-1"></i>«{yaRegistrado.razon_social.trim()}» ya es subcontratista: búscalo en la lista.</span>
+				{:else}
+					<span class="flex-1 min-w-[12rem]"><i class="fas fa-circle-info mr-1"></i>Este RUC ya es del proveedor «{yaRegistrado.razon_social.trim()}». Regístralo como subcontratista con sus datos.</span>
+					<button type="button" onclick={usarRegistrado} class="h-8 px-3 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700">Usar este proveedor</button>
+				{/if}
+			</div>
+		{/if}
 		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">Especialidad *
 			<SelectConSaldo options={opcionesEspecialidad} value={ficha.especialidad} onchange={(v) => (ficha.especialidad = v)} placeholder="Elige la especialidad" />
 		</label>

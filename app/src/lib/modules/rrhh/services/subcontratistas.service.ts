@@ -52,7 +52,13 @@ export interface CentroSub {
 	id_centro_costo: number;
 	codigo: string;
 	nombre: string;
+	/** Ticket #181: Obra, Consultoría o Corporativo (misma regla que Personal y Evaluaciones). */
+	area: AreaSub;
 }
+export type AreaSub = 'Obra' | 'Consultoría' | 'Corporativo';
+export const AREAS_SUB: AreaSub[] = ['Corporativo', 'Obra', 'Consultoría'];
+/** Área de un contrato por su centro; sin centro, Corporativo. */
+export const areaDeContrato = (c: { centro: CentroSub | null }): AreaSub => c.centro?.area ?? 'Corporativo';
 
 export interface Subcontrato {
 	id_subcontrato: number;
@@ -85,10 +91,12 @@ export interface Subcontrato {
 	igv_pct: number;
 	forma_pago: string | null;
 	garantia_pct: number;
-	/** Valor sin IGV (de las partidas / planilla, o ingresado a mano si no se detalla). */
+	/** Valor sin IGV (de las partidas, o ingresado a mano si no se detallan). */
 	valor_referencial: number;
 	partidas: PartidaSub[];
 	planilla: PlanillaSub[];
+	/** Migración 20261223110000 (ticket #180). */
+	equipos: EquipoSub[];
 	duracion_meses: number | null;
 	// ── Paso 2 "Tipo y Condiciones" (migración 20261218120000) ──
 	clase_contrato: ClaseContrato;
@@ -162,14 +170,39 @@ export interface PartidaSub {
 	metrado: number;
 	precio_unitario: number;
 }
+export type Periodicidad = 'mensual' | 'quincenal' | 'semanal' | 'diaria';
+export const PERIODICIDADES: { value: Periodicidad; label: string }[] = [
+	{ value: 'mensual', label: 'Mensual' },
+	{ value: 'quincenal', label: 'Quincenal' },
+	{ value: 'semanal', label: 'Semanal' },
+	{ value: 'diaria', label: 'Diaria' }
+];
+/**
+ * Ticket #180 "Costos de personal y equipos": costo unitario referencial por cargo. Las filas antiguas traen
+ * cantidad y categoría (se conservan, ya no se piden).
+ */
 export interface PlanillaSub {
 	cargo: string;
-	cantidad: number;
-	categoria: string;
-	/** Sueldo mensual por persona. */
+	/** Sin dato (filas antiguas) = mensual. */
+	periodicidad?: Periodicidad;
 	sueldo: number;
-	/** Beneficios mensuales por persona (gratificación, CTS, EsSalud… prorrateados). */
+	/** Beneficios por periodo (gratificación, CTS, EsSalud… prorrateados). */
 	beneficios: number;
+	cantidad?: number;
+	categoria?: string;
+}
+export type UnidadEquipo = 'hora' | 'dia' | 'semana' | 'mes';
+export const UNIDADES_EQUIPO: { value: UnidadEquipo; label: string }[] = [
+	{ value: 'hora', label: 'Hora' },
+	{ value: 'dia', label: 'Día' },
+	{ value: 'semana', label: 'Semana' },
+	{ value: 'mes', label: 'Mes' }
+];
+/** Alquiler de herramienta o maquinaria: tarifa referencial por unidad de tiempo. */
+export interface EquipoSub {
+	nombre: string;
+	unidad: UnidadEquipo;
+	tarifa: number;
 }
 
 export type EstadoValorizacion = 'pendiente' | 'aprobada' | 'pagada' | 'observada';
@@ -442,23 +475,23 @@ export const TOPE_TEXTO_ALCANCE = 2000;
 export const FORMAS_PAGO = ['Valorizaciones mensuales', 'Valorizaciones quincenales', 'Pago semanal (planilla)', 'Por hitos / entregables', 'Contra entrega'].map((v) => ({ value: v, label: v }));
 export const CATEGORIAS_PLANILLA = ['Capataz', 'Operario', 'Oficial', 'Peón', 'Técnico', 'Profesional'].map((v) => ({ value: v, label: v }));
 export const partidaVacia = (): PartidaSub => ({ codigo: '', descripcion: '', unidad: '', metrado: 0, precio_unitario: 0 });
-export const planillaVacia = (): PlanillaSub => ({ cargo: '', cantidad: 1, categoria: 'Operario', sueldo: 0, beneficios: 0 });
+export const planillaVacia = (): PlanillaSub => ({ cargo: '', periodicidad: 'mensual', sueldo: 0, beneficios: 0 });
+export const equipoVacio = (): EquipoSub => ({ nombre: '', unidad: 'dia', tarifa: 0 });
 
 export const parcialPartida = (p: PartidaSub) => r2((Number(p.metrado) || 0) * (Number(p.precio_unitario) || 0));
-export const costoMensualFila = (f: PlanillaSub) => r2((Number(f.cantidad) || 0) * ((Number(f.sueldo) || 0) + (Number(f.beneficios) || 0)));
+/** Costo unitario de un cargo por su periodicidad: sueldo + beneficios. */
+export const costoUnitarioFila = (f: PlanillaSub) => r2((Number(f.sueldo) || 0) + (Number(f.beneficios) || 0));
 
 /**
- * Totales del contrato. El valor referencial (sin IGV) sale de las partidas (por partidas), de la planilla × meses
- * (por planilla) o de ambas (mixto); si no hay detalle se usa el que se ingresó a mano. Valor total = referencial + IGV.
+ * Totales del contrato. El valor referencial (sin IGV) sale de las partidas; sin partidas (o "por planilla") se usa
+ * el que se ingresó a mano. Los costos de personal y equipos son tarifas referenciales: el costo real depende del
+ * personal y los alquileres usados en la ejecución (ticket #180), así que no suman aquí. Valor total = referencial + IGV.
  */
-export function totalesSubcontrato(c: Pick<Subcontrato, 'modalidad_pago' | 'partidas' | 'planilla' | 'duracion_meses' | 'igv_pct' | 'adelanto_pct' | 'retencion_pct' | 'garantia_pct' | 'valor_referencial'>) {
+export function totalesSubcontrato(c: Pick<Subcontrato, 'modalidad_pago' | 'partidas' | 'igv_pct' | 'adelanto_pct' | 'retencion_pct' | 'garantia_pct' | 'valor_referencial'>) {
 	const usaPartidas = c.modalidad_pago !== 'planilla';
-	const usaPlanilla = c.modalidad_pago !== 'partidas';
 	const subtotalPartidas = usaPartidas ? r2(c.partidas.reduce((t, p) => t + parcialPartida(p), 0)) : 0;
-	const costoMensual = usaPlanilla ? r2(c.planilla.reduce((t, f) => t + costoMensualFila(f), 0)) : 0;
-	const costoPlanilla = r2(costoMensual * (Number(c.duracion_meses) || 0));
-	const conDetalle = (usaPartidas && c.partidas.length > 0) || (usaPlanilla && c.planilla.length > 0);
-	const referencial = conDetalle ? r2(subtotalPartidas + costoPlanilla) : r2(Number(c.valor_referencial) || 0);
+	const conDetalle = usaPartidas && c.partidas.length > 0;
+	const referencial = conDetalle ? subtotalPartidas : r2(Number(c.valor_referencial) || 0);
 	const igv = r2((referencial * (Number(c.igv_pct) || 0)) / 100);
 	const total = r2(referencial + igv);
 	const pct = (x: number) => r2((total * (Number(x) || 0)) / 100);
@@ -466,8 +499,6 @@ export function totalesSubcontrato(c: Pick<Subcontrato, 'modalidad_pago' | 'part
 		subtotalPartidas,
 		igvPartidas: r2((subtotalPartidas * (Number(c.igv_pct) || 0)) / 100),
 		totalPartidas: r2(subtotalPartidas * (1 + (Number(c.igv_pct) || 0) / 100)),
-		costoMensual,
-		costoPlanilla,
 		conDetalle,
 		referencial,
 		igv,
@@ -529,7 +560,7 @@ export const faltaMigracion = (e: unknown) => {
 };
 
 const SELECT_SUB = '*, proveedor:id_proveedor(id_proveedor, razon_social, ruc, contacto, telefono, email, banco, cci, cuenta_banco, logo_url, vendedor)';
-const SELECT_CONTRATO = '*, centro:id_centro_costo(id_centro_costo, codigo, nombre, proyecto(nombre_proyecto))';
+const SELECT_CONTRATO = '*, centro:id_centro_costo(id_centro_costo, codigo, nombre, tipo, proyecto(nombre_proyecto, tipo_venta))';
 
 async function todas<T>(consulta: (desde: number) => PromiseLike<{ data: unknown[] | null; error: unknown }>): Promise<T[]> {
 	const lista: T[] = [];
@@ -545,7 +576,9 @@ async function todas<T>(consulta: (desde: number) => PromiseLike<{ data: unknown
 const aCentro = (c: any): CentroSub | null => {
 	if (!c) return null;
 	const pr = Array.isArray(c.proyecto) ? c.proyecto[0] : c.proyecto;
-	return { id_centro_costo: c.id_centro_costo, codigo: c.codigo ?? '', nombre: pr?.nombre_proyecto?.trim() || c.nombre };
+	const area: AreaSub =
+		c.tipo === 'obra' || (c.tipo === 'proyecto' && pr?.tipo_venta !== 'consultoria') ? 'Obra' : c.tipo === 'consultoria' || c.tipo === 'proyecto' ? 'Consultoría' : 'Corporativo';
+	return { id_centro_costo: c.id_centro_costo, codigo: c.codigo ?? '', nombre: pr?.nombre_proyecto?.trim() || c.nombre, area };
 };
 
 export interface DatosSubcontratistas {
@@ -582,6 +615,7 @@ export async function getDatosSubcontratistas(client: SupabaseClient): Promise<D
 			duracion_meses: c.duracion_meses == null ? null : num(c.duracion_meses),
 			partidas: Array.isArray(c.partidas) ? c.partidas : [],
 			planilla: Array.isArray(c.planilla) ? c.planilla : [],
+			equipos: Array.isArray(c.equipos) ? c.equipos : [],
 			fecha_contrato: c.fecha_contrato ?? null,
 			forma_pago: c.forma_pago ?? null,
 			centro: aCentro(c.centro)
@@ -616,7 +650,7 @@ export async function getProveedoresParaSub(client: SupabaseClient): Promise<Pro
 export async function getObrasSub(client: SupabaseClient): Promise<CentroSub[]> {
 	const { data, error } = await client
 		.from('centro_costo')
-		.select('id_centro_costo, codigo, nombre, proyecto(nombre_proyecto)')
+		.select('id_centro_costo, codigo, nombre, tipo, proyecto(nombre_proyecto, tipo_venta)')
 		.in('tipo', ['proyecto', 'obra', 'consultoria'])
 		.eq('estado', 'activo')
 		.order('codigo');
@@ -724,8 +758,14 @@ export async function guardarSubcontratista(
 	}
 	const { data, error } = await client.from('rrhh_subcontratista').insert({ ...ficha, usuario: args.usuario }).select('id_subcontratista').single();
 	if (error) {
-		if (error.code === '23505') throw new Error('Ese proveedor ya está registrado como subcontratista.');
-		throw error;
+		if (error.code !== '23505') throw error;
+		// Ticket #178: el proveedor ya tiene ficha. Si estaba dada de baja (no sale en la lista), se restaura con estos datos.
+		const { data: previa, error: errPrevia } = await client.from('rrhh_subcontratista').select('id_subcontratista, estado').eq('id_proveedor', idProveedor).maybeSingle();
+		if (errPrevia) throw errPrevia;
+		if (previa?.estado !== 'baja') throw new Error('Ese proveedor ya está registrado como subcontratista: búscalo en la lista.');
+		const { error: errRestaurar } = await client.from('rrhh_subcontratista').update({ ...ficha, estado: 'activo', updated_at: new Date().toISOString() }).eq('id_subcontratista', previa.id_subcontratista);
+		if (errRestaurar) throw errRestaurar;
+		return previa.id_subcontratista as number;
 	}
 	return data.id_subcontratista as number;
 }
@@ -920,10 +960,10 @@ export function faltantesContrato(c: DatosContrato, totalContrato: number): stri
 	if (!c.id_subcontratista) f.push('Subcontratista');
 	if (!c.id_centro_costo) f.push('Obra / Proyecto');
 	if (!c.fecha_inicio || !c.fecha_fin) f.push('Fechas de inicio y fin');
-	if (!(totalContrato > 0)) f.push('Valor del contrato (partidas, planilla o valor referencial)');
-	if (usaPlanilla(c) && c.planilla.length && !(Number(c.duracion_meses) > 0)) f.push('Duración estimada (meses)');
+	if (!(totalContrato > 0)) f.push('Valor del contrato (partidas o valor referencial)');
 	if (usaPartidas(c) && c.partidas.some((p) => !p.descripcion.trim())) f.push('Descripción de todas las partidas');
 	if (usaPlanilla(c) && c.planilla.some((p) => !p.cargo.trim())) f.push('Cargo de todo el personal');
+	if (usaPlanilla(c) && (c.equipos ?? []).some((e) => !e.nombre.trim())) f.push('Nombre de todos los equipos y herramientas');
 	if ((c.actividades ?? []).some((a) => !a.descripcion.trim())) f.push('Descripción de todas las actividades');
 	if ((c.entregables ?? []).some((e) => !e.nombre.trim())) f.push('Nombre de todos los entregables');
 	if ((c.exclusiones ?? []).some((e) => !e.descripcion.trim())) f.push('Descripción de todas las exclusiones');
@@ -948,6 +988,7 @@ export async function getContrato(client: SupabaseClient, id: number): Promise<S
 		duracion_meses: c.duracion_meses == null ? null : num(c.duracion_meses),
 		partidas: Array.isArray(c.partidas) ? c.partidas : [],
 		planilla: Array.isArray(c.planilla) ? c.planilla : [],
+		equipos: Array.isArray(c.equipos) ? c.equipos : [],
 		plazo_ejecucion: c.plazo_ejecucion == null ? null : num(c.plazo_ejecucion),
 		actividades: Array.isArray(c.actividades) ? c.actividades : [],
 		entregables: Array.isArray(c.entregables) ? c.entregables : [],
