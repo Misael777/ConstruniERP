@@ -139,14 +139,13 @@ export const MODULE_REGISTRY: ModuleItem[] = [
         label: 'Bonos e Incentivos',
         icon: 'fas fa-gift',
         children: [
-          { path: '/rrhh/bonos', label: 'Dashboard', permiso: 'ver_rrhh_bonos' },
-          { path: '/rrhh/bonos/nuevo', label: 'Nuevo Bono / Incentivo', permiso: 'ver_rrhh_bonos' },
-          { path: '/rrhh/bonos/programas', label: 'Programas Activos', permiso: 'ver_rrhh_bonos' },
+          { path: '/rrhh/bonos', label: 'Resumen', permiso: 'ver_rrhh_bonos' },
+          { path: '/rrhh/bonos/programas', label: 'Programas', permiso: 'ver_rrhh_bonos' },
           { path: '/rrhh/bonos/solicitudes', label: 'Solicitudes', permiso: 'ver_rrhh_bonos' },
           { path: '/rrhh/bonos/aprobaciones', label: 'Aprobaciones', permiso: 'aprobar_bonos' },
-          { path: '/rrhh/bonos/pagos', label: 'Historial de Pagos', permiso: 'ver_rrhh_bonos' },
-          { path: '/rrhh/bonos/configuracion', label: 'Configuración', permiso: 'aprobar_bonos' },
-          { path: '/rrhh/bonos/reportes', label: 'Reportes', permiso: 'ver_rrhh_bonos' }
+          { path: '/rrhh/bonos/pagos', label: 'Historial', permiso: 'ver_rrhh_bonos' },
+          { path: '/rrhh/bonos/reportes', label: 'Reportes', permiso: 'ver_rrhh_bonos' },
+          { path: '/rrhh/bonos/configuracion', label: 'Configuración', permiso: 'aprobar_bonos' }
         ]
       },
       {

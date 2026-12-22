@@ -14,7 +14,7 @@
 	import AdminConfirmModal from '$lib/shared/components/AdminConfirmModal.svelte';
 	import SelectConSaldo from '$lib/shared/components/SelectConSaldo.svelte';
 	import { hoyLima } from '$lib/modules/personal/services/personal.service';
-	import Encabezado from '$lib/modules/evaluaciones/components/Encabezado.svelte';
+	import CabeceraBonos from '$lib/modules/rrhh/components/bonos/CabeceraBonos.svelte';
 	import ModalBase from '$lib/modules/rrhh/components/subcontratistas/ModalBase.svelte';
 	import {
 		ESTADOS_PROGRAMA,
@@ -151,11 +151,11 @@
 </script>
 
 <svelte:head>
-	<title>Programas de Bonos | Recursos Humanos - Construni ERP</title>
+	<title>Programas de bonos | Recursos Humanos - Construni ERP</title>
 </svelte:head>
 
 <div class="flex flex-col min-h-[calc(100vh-80px)] bg-slate-50/50">
-	<Encabezado titulo={verEliminados ? 'Programas eliminados' : 'Programas de Bonos'} subtitulo={verEliminados ? 'Solo administradores: restaurar o eliminar permanentemente' : 'Bonos e Incentivos · Programas con su presupuesto y avance'}>
+	<CabeceraBonos {hoy} subtitulo={verEliminados ? 'Programas eliminados · Solo administradores: restaurar o eliminar permanentemente' : 'Programas con su presupuesto y avance'}>
 		{#snippet acciones()}
 			{#if puedeEditar && !verEliminados}<button type="button" onclick={() => abrir(null)} class="h-10 px-4 rounded-xl bg-blue-600 text-white text-sm font-semibold flex items-center gap-2 hover:bg-blue-700 shadow-sm"><i class="fas fa-plus"></i> Nuevo Programa</button>{/if}
 			{#if esAdmin}
@@ -164,7 +164,7 @@
 				</button>
 			{/if}
 		{/snippet}
-	</Encabezado>
+	</CabeceraBonos>
 
 	<div class="p-4 sm:p-6 flex flex-col gap-4">
 		{#if !verEliminados}

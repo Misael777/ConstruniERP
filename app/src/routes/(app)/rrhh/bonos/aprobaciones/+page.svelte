@@ -13,8 +13,10 @@
 	import Encabezado from '$lib/modules/evaluaciones/components/Encabezado.svelte';
 	import ModalBase from '$lib/modules/rrhh/components/subcontratistas/ModalBase.svelte';
 	import {
-		ESTADOS_BONO,
+		MODALIDADES,
+		detalleBono,
 		ejecucionPrograma,
+		estadoBono,
 		getBonos,
 		getProgramas,
 		nombreCentro,
@@ -144,7 +146,7 @@
 					<table class="w-full text-xs min-w-[62rem]">
 						<thead><tr class="text-left text-[10px] uppercase text-slate-400 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2">
 							<th class="w-8"><input type="checkbox" class="w-4 h-4 accent-blue-600" aria-label="Seleccionar todos" checked={pendientes.length > 0 && seleccion.size === pendientes.length} onchange={(e) => (seleccion = (e.currentTarget as HTMLInputElement).checked ? new Set(pendientes.map((b) => b.id_bono)) : new Set())} /></th>
-							<th>Colaborador</th><th>Programa / Tipo</th><th>Proyecto</th><th>Periodo</th><th class="text-right">Monto</th><th>Presupuesto del programa</th><th>Solicitud</th><th class="text-right">Acción</th>
+							<th>Colaborador</th><th>Incentivo</th><th>Proyecto</th><th>Periodo</th><th class="text-right">Monto</th><th>Presupuesto del programa</th><th>Solicitud</th><th class="text-right">Acción</th>
 						</tr></thead>
 						<tbody>
 							{#each pendientes as b}
@@ -158,7 +160,7 @@
 										</span>
 										{#if b.motivo}<div class="text-[10px] text-slate-500 mt-1 max-w-[16rem]">{b.motivo}</div>{/if}
 									</td>
-									<td><div class="text-slate-700">{b.programa?.nombre ?? 'Individual'}</div><div class="text-[10px] text-slate-500">{tipoBono(b.tipo).label}</div></td>
+									<td><div class="flex items-center gap-1.5"><span class={`text-[9px] font-semibold px-1.5 py-0.5 rounded-full border whitespace-nowrap ${MODALIDADES[b.modalidad].chip}`}>{MODALIDADES[b.modalidad].corto}</span><span class="text-slate-700">{detalleBono(b)}</span></div><div class="text-[10px] text-slate-500 mt-0.5">{tipoBono(b.tipo).label} · {b.programa?.nombre ?? 'Individual'}{b.lote ? ' · registrado en grupo' : ''}</div></td>
 									<td class="text-slate-600">{nombreCentro(b.centro)}</td>
 									<td class="whitespace-nowrap text-slate-600">{nombrePeriodoMes(b.periodo)}</td>
 									<td class="text-right font-semibold tabular-nums whitespace-nowrap">{soles(b.monto)}</td>
@@ -187,9 +189,9 @@
 				<ul class="flex flex-col divide-y divide-slate-100 text-xs">
 					{#each revisadosRecientes as b}
 						<li class="py-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-							<span class={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${ESTADOS_BONO[b.estado].clase}`}>{ESTADOS_BONO[b.estado].texto}</span>
+							<span class={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${estadoBono(b).clase}`}>{estadoBono(b).texto}</span>
 							<span class="font-semibold text-slate-700">{nombrePersona(b.personal)}</span>
-							<span class="text-slate-500">{b.programa?.nombre ?? tipoBono(b.tipo).label} · {nombrePeriodoMes(b.periodo)}</span>
+							<span class="text-slate-500">{detalleBono(b)} · {nombrePeriodoMes(b.periodo)}</span>
 							<span class="font-semibold tabular-nums">{soles(b.monto)}</span>
 							<span class="text-slate-400 ml-auto">{b.revisado_por ?? ''} · {b.fecha_revision ? new Date(b.fecha_revision).toLocaleDateString('es-PE') : ''}</span>
 						</li>
@@ -209,9 +211,11 @@
 		<dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-xs rounded-xl bg-slate-50 p-3">
 			<div><dt class="text-slate-500">Colaborador</dt><dd class="font-semibold text-slate-800">{nombrePersona(b.personal)}</dd></div>
 			<div><dt class="text-slate-500">Monto</dt><dd class="font-bold text-slate-800">{soles(b.monto)}</dd></div>
-			<div><dt class="text-slate-500">Programa / Tipo</dt><dd class="text-slate-700">{b.programa?.nombre ?? 'Individual'} · {tipoBono(b.tipo).label}</dd></div>
+			<div><dt class="text-slate-500">Incentivo</dt><dd class="text-slate-700">{MODALIDADES[b.modalidad].texto} · {detalleBono(b)}</dd></div>
+			<div><dt class="text-slate-500">Motivo · Programa</dt><dd class="text-slate-700">{tipoBono(b.tipo).label} · {b.programa?.nombre ?? 'Individual'}</dd></div>
+			{#if b.fecha_vencimiento}<div><dt class="text-slate-500">Vencimiento del vale</dt><dd class="text-slate-700">{fecha(b.fecha_vencimiento)}</dd></div>{/if}
 			<div><dt class="text-slate-500">Periodo</dt><dd class="text-slate-700">{nombrePeriodoMes(b.periodo)}</dd></div>
-			<div class="col-span-2"><dt class="text-slate-500">Motivo</dt><dd class="text-slate-700">{b.motivo || '—'}</dd></div>
+			<div class="col-span-2"><dt class="text-slate-500">Comentario</dt><dd class="text-slate-700">{b.motivo || '—'}</dd></div>
 		</dl>
 		{#if ej && ej.p.presupuesto > 0 && modal.decision === 'aprobado' && ej.e.disponible < b.monto}
 			<p class="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800"><i class="fas fa-triangle-exclamation mr-1"></i>Al aprobarlo, el programa supera su presupuesto (disponible {soles(ej.e.disponible)}).</p>
@@ -221,7 +225,7 @@
 			<button type="button" onclick={() => (modal.decision = 'rechazado')} class={`flex-1 h-9 rounded-xl border text-sm font-semibold ${modal.decision === 'rechazado' ? 'border-rose-500 bg-rose-50 text-rose-700' : 'border-slate-200 text-slate-500'}`}>Rechazar</button>
 		</div>
 		{#if modal.decision === 'aprobado'}
-			<label class={LB}>Fecha de pago programada<input class={IN} type="date" bind:value={modal.fechaPago} /></label>
+			<label class={LB}>{b.modalidad === 'monetario' ? 'Fecha de pago programada' : 'Fecha de entrega programada'}<input class={IN} type="date" bind:value={modal.fechaPago} /></label>
 		{/if}
 		<label class={LB}>{modal.decision === 'rechazado' ? 'Motivo del rechazo *' : 'Comentario (opcional)'}<textarea class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" rows="3" maxlength="500" bind:value={modal.comentario}></textarea></label>
 	{/if}

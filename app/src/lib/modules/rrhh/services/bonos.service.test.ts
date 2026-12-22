@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+	detalleBono,
+	estadoBono,
+	montoDe,
+	pendientesDeEntrega,
+	porModalidad,
+	rankingColaboradores,
+	resumenMes,
 	distribucionPorTipo,
 	ejecucionPrograma,
 	eventosCalendario,
@@ -19,6 +26,7 @@ import {
 const bono = (o: Partial<Bono>): Bono =>
 	({
 		id_bono: 1, id_personal: 1, id_programa: null, tipo: 'desempeno', id_centro_costo: null, periodo: '2026-05', monto: 100, motivo: null,
+		modalidad: 'monetario', tipo_incentivo: 'transferencia', detalle: null, cantidad: 1, valor_unitario: 100, fecha_vencimiento: null, lote: null,
 		solicitado_por: null, fecha_solicitud: '2026-05-10', estado: 'aprobado', revisado_por: null, fecha_revision: null, comentario_revision: null,
 		fecha_pago_programada: null, fecha_pago: null, referencia_pago: null, created_at: '', personal: null, programa: null, centro: null, ...o
 	}) as Bono;
@@ -88,14 +96,56 @@ describe('bonos', () => {
 	});
 
 	it('validaciones', () => {
-		const b = { id_personal: 1, id_programa: null, tipo: 'desempeno' as const, id_centro_costo: null, periodo: '2026-05', monto: 100, motivo: null, fecha_pago_programada: null };
+		const b = {
+			id_personal: 1, id_programa: null, tipo: 'desempeno' as const, id_centro_costo: null, periodo: '2026-05', motivo: null, fecha_pago_programada: '2026-05-26',
+			modalidad: 'especie' as const, tipo_incentivo: 'vale_supermercado' as const, detalle: null, cantidad: 1, valor_unitario: 100, fecha_vencimiento: '2026-06-30'
+		};
 		expect(validarBono(b)).toBeNull();
-		expect(validarBono({ ...b, id_personal: 0 })).toMatch(/colaborador/);
-		expect(validarBono({ ...b, monto: 0 })).toMatch(/mayor/);
+		expect(montoDe({ cantidad: 3, valor_unitario: 33.335 })).toBe(100.01);
+		expect(validarBono({ ...b, id_personal: 0 })).toMatch(/beneficiario/);
+		expect(validarBono({ ...b, valor_unitario: 0 })).toMatch(/mayor/);
+		expect(validarBono({ ...b, cantidad: 0 })).toMatch(/cantidad/);
+		expect(validarBono({ ...b, cantidad: 1.5 })).toMatch(/cantidad/);
 		expect(validarBono({ ...b, periodo: '2026-13' })).toMatch(/periodo/);
+		expect(validarBono({ ...b, tipo_incentivo: 'transferencia' })).toMatch(/tipo de incentivo/);
+		expect(validarBono({ ...b, fecha_vencimiento: '2026-05-01' })).toMatch(/vencimiento/);
+		expect(validarBono({ ...b, modalidad: 'monetario', tipo_incentivo: 'transferencia' })).toMatch(/vencimiento/);
+		expect(validarBono({ ...b, modalidad: 'beneficio', tipo_incentivo: 'curso', fecha_vencimiento: null })).toMatch(/Describe/);
+		expect(validarBono({ ...b, modalidad: 'beneficio', tipo_incentivo: 'curso', fecha_vencimiento: null, detalle: 'Curso de Revit' })).toBeNull();
 		const p = { nombre: 'X', tipo: 'metas' as const, descripcion: null, criterio: null, periodicidad: 'mensual' as const, fecha_inicio: '2026-05-01', fecha_fin: '2026-04-30', presupuesto: 0, monto_referencial: null, id_centro_costo: null };
 		expect(validarPrograma(p)).toMatch(/anterior/);
 		expect(validarPrograma({ ...p, fecha_fin: null })).toBeNull();
 		expect(validarPrograma({ ...p, nombre: ' ' })).toMatch(/nombre/);
+	});
+
+	it('modalidades: detalle, estado, resumen y ranking (valores del diseño)', () => {
+		expect(detalleBono({ tipo_incentivo: 'transferencia', detalle: null, cantidad: 1, valor_unitario: 500 })).toBe('Transferencia de S/ 500');
+		expect(detalleBono({ tipo_incentivo: 'vale_supermercado', detalle: null, cantidad: 1, valor_unitario: 100 })).toBe('Vale de supermercado de S/ 100');
+		expect(detalleBono({ tipo_incentivo: 'vale_otro', detalle: null, cantidad: 2, valor_unitario: 50 })).toBe('2 vales de S/ 50');
+		expect(detalleBono({ tipo_incentivo: 'curso', detalle: 'Curso de Revit', cantidad: 1, valor_unitario: 400 })).toBe('Curso de Revit');
+		expect(estadoBono({ estado: 'pagado', modalidad: 'especie' }).texto).toBe('Entregado');
+		expect(estadoBono({ estado: 'pagado', modalidad: 'beneficio' }).texto).toBe('Otorgado');
+		expect(estadoBono({ estado: 'borrador', modalidad: 'monetario' }).texto).toBe('Borrador');
+
+		const xs: Bono[] = [];
+		let id = 1;
+		for (let i = 0; i < 24; i++) xs.push(bono({ id_bono: id++, id_personal: (i % 10) + 1, monto: 500, valor_unitario: 500 }));
+		for (let i = 0; i < 20; i++) xs.push(bono({ id_bono: id++, id_personal: (i % 10) + 1, modalidad: 'especie', tipo_incentivo: 'vale_supermercado', monto: 100, valor_unitario: 100, estado: 'pagado' }));
+		for (let i = 0; i < 5; i++) xs.push(bono({ id_bono: id++, id_personal: 20 + i, modalidad: 'especie', tipo_incentivo: 'regalo', monto: 240, valor_unitario: 240 }));
+		for (let i = 0; i < 3; i++) xs.push(bono({ id_bono: id++, id_personal: 30 + i, modalidad: 'beneficio', tipo_incentivo: 'capacitacion', detalle: 'Revit', monto: 400, valor_unitario: 400 }));
+		xs.push(bono({ id_bono: id++, estado: 'pendiente', monto: 999 }), bono({ id_bono: id++, estado: 'borrador', monto: 999 }), bono({ id_bono: id++, estado: 'baja', monto: 999 }), bono({ id_bono: id++, periodo: '2026-04' }));
+		const r = resumenMes(xs, '2026-05');
+		expect(r.costo).toBe(16400);
+		expect(r.beneficiarios).toBe(18);
+		expect(r.porAprobar).toBe(1);
+		expect(r.entregasPendientes).toBe(24 + 5 + 3 + 1);
+		const pm = porModalidad(xs, '2026-05');
+		expect(pm.map((m) => m.monto)).toEqual([12000, 3200, 1200]);
+		expect(pm[1].tipos.map((t) => [t.tipo.value, t.cantidad, t.monto])).toEqual([['vale_supermercado', 20, 2000], ['regalo', 5, 1200]]);
+		expect(pm[2].tipos[0].cantidad).toBe(3);
+		expect(pendientesDeEntrega([bono({ id_bono: 2, fecha_pago_programada: null }), bono({ id_bono: 3, fecha_pago_programada: '2026-05-27' }), bono({ id_bono: 4, estado: 'pagado' }), bono({ id_bono: 5, fecha_pago_programada: '2026-05-25' })]).map((b) => b.id_bono)).toEqual([5, 3, 2]);
+		const rk = rankingColaboradores(xs.filter((b) => b.periodo === '2026-05'));
+		expect(rk[0]).toMatchObject({ id_personal: 1, monto: 1700, cantidad: 5, modalidades: { monetario: 1500, especie: 200, beneficio: 0 } });
+		expect(rk.some((x) => x.monto === 999)).toBe(false);
 	});
 });
