@@ -172,6 +172,9 @@
 <Marco modulo="Desempeño" pestanas={pestanasDesempeno(rrhh)} titulo={p ? nombreEmpleado(p) : 'Evaluación'} subtitulo={periodo ? nombreDePeriodo(periodo) : 'Evaluación'} {cargando} {fallo} onReintentar={recargar}>
 	{#snippet acciones()}
 		<a href={`/rrhh/desempeno-obra${periodo ? `?periodo=${periodo}` : ''}`} class={BTN}><i class="fas fa-arrow-left"></i> Volver</a>
+		{#if p && hasPermiso('ver_rrhh_personal')}
+			<a href={`/rrhh/personal?ficha=${p.id_personal}&seccion=plan`} class={BTN} title="Abrir el plan de mejora del trabajador"><i class="fas fa-bullseye"></i> Plan de mejora</a>
+		{/if}
 		{#if !cargando && !fallo}
 			{#if editable}
 				<button type="button" onclick={() => guardar(false)} disabled={guardando} class={BTN}><i class="fas fa-floppy-disk"></i> Guardar borrador</button>

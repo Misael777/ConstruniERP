@@ -65,6 +65,8 @@
 	import { permisosState, hasPermiso, isAdmin } from '$lib/stores/permisos.svelte';
 	import { getJefes, guardarJefes } from '$lib/modules/asistencia/services/responsables.service';
 	import EvaluarCargoModal from './EvaluarCargoModal.svelte';
+	import PlanMejora from '$lib/modules/rrhh/components/planMejora/PlanMejora.svelte';
+	import ConfirmModalPlan from '$lib/shared/components/ConfirmModal.svelte';
 	import {
 		getDocumentosPersonal,
 		guardarDocumentosPersonal,
@@ -85,11 +87,17 @@
 		obras,
 		huelleros,
 		onClose,
-		onSaved
+		onSaved,
+		seccionInicial = null,
+		periodoPlan = null
 	}: {
 		open: boolean;
 		/** null = nuevo trabajador. */
 		personal?: Personal | null;
+		/** Sección con la que se abre (p. ej. 'plan' desde Evaluaciones → Planes de mejora). */
+		seccionInicial?: string | null;
+		/** Mes del plan de mejora a mostrar (AAAA-MM). */
+		periodoPlan?: string | null;
 		obras: { value: string; label: string; grupo?: string }[];
 		/** Para proponer, en un alta, los huelleros de la obra o área elegida. */
 		huelleros: HuelleroElegible[];
@@ -682,19 +690,26 @@
 	}
 
 	function cerrar() {
-		if (!guardando) onClose();
+		if (guardando) return;
+		if (planSucio) confirmarCerrarPlan = true;
+		else onClose();
 	}
+	// Plan de mejora: se monta al visitarlo y se mantiene (oculto) al cambiar de sección, para no perder cambios.
+	let planVisitado = $state(false);
+	let planSucio = $state(false);
+	let confirmarCerrarPlan = $state(false);
 
 	const inputClase = (campo: string) =>
 		`w-full px-3 py-2.5 border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 ${errores[campo] ? 'border-rose-400' : 'border-slate-200'}`;
 
 	// ── Submenú de la ficha (a pedido del usuario, 11/11/2026): una sección a la vez, como en el diseño de referencia.
-	type Seccion = 'personales' | 'vinculo' | 'cargo' | 'aptitudes' | 'beneficios' | 'pagos';
+	type Seccion = 'personales' | 'vinculo' | 'cargo' | 'aptitudes' | 'plan' | 'beneficios' | 'pagos';
 	const SECCIONES: { id: Seccion; titulo: string; subtitulo: string; icono: string }[] = [
 		{ id: 'personales', titulo: 'Datos personales', subtitulo: 'Identificación y contacto del trabajador.', icono: 'fa-user' },
 		{ id: 'vinculo', titulo: 'Vínculo laboral', subtitulo: 'Define la relación laboral y su vigencia.', icono: 'fa-briefcase' },
 		{ id: 'cargo', titulo: 'Cargo y remuneración', subtitulo: 'Condiciones vigentes e historial de cargos y remuneraciones.', icono: 'fa-coins' },
 		{ id: 'aptitudes', titulo: 'Aptitudes y actitudes', subtitulo: 'Lo que sabe hacer en campo, por cargo y con su nivel.', icono: 'fa-chart-simple' },
+		{ id: 'plan', titulo: 'Plan de mejora', subtitulo: 'Objetivos de desarrollo, seguimiento y avance.', icono: 'fa-bullseye' },
 		{ id: 'beneficios', titulo: 'Beneficios y proyección', subtitulo: 'Beneficios y anticipo de los próximos pagos.', icono: 'fa-gift' },
 		{ id: 'pagos', titulo: 'Pagos y seguros', subtitulo: 'Abono de remuneraciones y coberturas.', icono: 'fa-shield-halved' }
 	];
@@ -714,7 +729,15 @@
 	};
 	let seccion = $state<Seccion>('personales');
 	$effect(() => {
-		if (open) seccion = 'personales';
+		if (open) {
+			const ini = untrack(() => seccionInicial);
+			seccion = SECCIONES.some((s) => s.id === ini) ? (ini as Seccion) : 'personales';
+			planVisitado = seccion === 'plan';
+			planSucio = false;
+		}
+	});
+	$effect(() => {
+		if (seccion === 'plan') planVisitado = true;
 	});
 	const seccionesConError = $derived(
 		new Set<Seccion>([...Object.keys(errores).map((k) => SECCION_DE[k] ?? 'personales'), ...(Object.keys(erroresCargos).length ? ['cargo' as Seccion] : [])])
@@ -866,7 +889,7 @@
 
 				<!-- Contenido de la sección -->
 				<div class="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6">
-					<div class="mb-4">
+					<div class="mb-4" class:hidden={seccion === 'plan'}>
 						<h3 class="text-xl font-bold text-slate-800">{seccionInfo.titulo}</h3>
 						<p class="text-xs text-slate-500">{seccionInfo.subtitulo}</p>
 					</div>
@@ -1254,6 +1277,10 @@
 								<AptitudesInput id="aptitudes_personal" bind:value={aptitudes} sugerencias={aptitudesSugeridas} placeholder="Ej. Lectura de planos… y pulsa Enter" />
 								<span class="text-xs text-slate-400">Lo que sabe hacer en campo fuera de sus cargos. En el tareo (Proyección) todas sus aptitudes se comparan con las que pide cada requerimiento de personal.</span>
 							</div>
+						{:else if seccion === 'plan'}
+							{#if !personal}
+								<div class="sm:col-span-2 rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 px-6 py-10 text-center text-sm text-slate-500">El plan de mejora se prepara después de guardar al trabajador.</div>
+							{/if}
 						{:else if seccion === 'beneficios'}
 							<div class="sm:col-span-2 flex flex-col items-center text-center gap-3 rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 px-6 py-10">
 								<span class="w-12 h-12 rounded-2xl bg-orange-50 text-orange-500 flex items-center justify-center text-xl"><i class="fas fa-gift"></i></span>
@@ -1359,10 +1386,15 @@
 							{@render nota('El ERP avisa 1 semana antes del vencimiento del SCTR, 30 días antes de Vida Ley, del examen médico y de los contratos, en Alertas de tareas ("Mis tareas" del responsable de los vencimientos).')}
 						{/if}
 					</div>
+					{#if personal && planVisitado}
+						<div class:hidden={seccion !== 'plan'}>
+							<PlanMejora idPersonal={personal.id_personal} nombre={nombreFicha} documento={personal.numero_documento ?? ''} periodoInicial={periodoPlan} bind:sucio={planSucio} />
+						</div>
+					{/if}
 				</div>
 			</div>
 
-			<div class="px-4 sm:px-6 py-3 border-t border-slate-100 flex items-center justify-end gap-3 shrink-0">
+			<div class="px-4 sm:px-6 py-3 border-t border-slate-100 flex items-center justify-end gap-3 shrink-0" class:hidden={seccion === 'plan'}>
 				<button onclick={cerrar} disabled={guardando} class="px-6 py-2.5 bg-white border border-slate-200 text-slate-700 rounded-xl hover:bg-slate-50 font-semibold text-sm disabled:opacity-50">Cancelar</button>
 				<button onclick={guardar} disabled={guardando} class="px-6 py-2.5 bg-orange-500 text-white rounded-xl hover:bg-orange-600 font-semibold text-sm shadow-md shadow-orange-500/20 disabled:opacity-50 flex items-center gap-2">
 					{#if guardando}<i class="fas fa-spinner fa-spin"></i>{/if} Guardar cambios
@@ -1381,6 +1413,15 @@
 	conClasificacion={conHistorialNuevo}
 	onguardar={guardarCargoModal}
 	oncerrar={() => (cargoModal = null)}
+/>
+<ConfirmModalPlan
+	open={confirmarCerrarPlan}
+	title="Cambios sin guardar"
+	message="Hay cambios en el plan de mejora que no se guardaron. ¿Cerrar la ficha y descartarlos?"
+	confirmLabel="Descartar y cerrar"
+	danger
+	onConfirm={() => { confirmarCerrarPlan = false; planSucio = false; onClose(); }}
+	onClose={() => (confirmarCerrarPlan = false)}
 />
 <RemuneracionModal open={!!remuModal} inicial={remuModal?.r ?? null} soloLectura={remuModal?.soloLectura ?? false} onguardar={guardarRemuModal} oncerrar={() => (remuModal = null)} />
 

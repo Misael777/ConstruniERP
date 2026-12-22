@@ -34,16 +34,20 @@
 	import TarjetaKpi from '$lib/modules/evaluaciones/components/TarjetaKpi.svelte';
 	import Encabezado from '$lib/modules/evaluaciones/components/Encabezado.svelte';
 	import AccesosRapidos from '$lib/modules/evaluaciones/components/AccesosRapidos.svelte';
+	import { ESTADOS_OBJETIVO, estadoObjetivo, getPlanesLista, iconoObjetivo, nombrePersona, type PlanLista } from '$lib/modules/rrhh/services/planMejora.service';
 
 	const hoy = hoyLima();
 	let cargando = $state(true);
 	let personal = $state<Personal[]>([]);
 	let evaluaciones = $state<EvaluacionLista[]>([]);
+	let planes = $state<PlanLista[]>([]);
 
 	onMount(async () => {
 		try {
 			const desde = `${Number(hoy.slice(0, 4)) - 1}-01`;
 			[personal, evaluaciones] = await Promise.all([getPersonal(supabase), getEvaluaciones(supabase, { desdePeriodo: desde })]);
+			// Planes de mejora (fichas de Personal): si no se pueden leer, el cuadro muestra las acciones de las evaluaciones.
+			void getPlanesLista(supabase).then((p) => (planes = p)).catch(() => {});
 		} catch (err) {
 			toast.error(`No se pudieron cargar las evaluaciones. ${describeError(err)}`);
 		} finally {
@@ -219,7 +223,16 @@
 			.join(' ')
 	);
 
-	// ── Plan de mejora (acciones abiertas de las evaluaciones más recientes) ──
+	// ── Plan de mejora: objetivos de los planes aprobados sin cumplir (primero los en riesgo o vencidos) ──
+	const objetivosPlan = $derived(
+		planes
+			.filter((p) => p.estado === 'aprobado')
+			.flatMap((p) => p.objetivos.map((o) => ({ o, p, estado: estadoObjetivo(o, hoy) })))
+			.filter((x) => x.estado !== 'cumplido')
+			.sort((a, b) => Number(b.estado === 'en_riesgo' || b.estado === 'vencido') - Number(a.estado === 'en_riesgo' || a.estado === 'vencido') || a.o.fecha_limite.localeCompare(b.o.fecha_limite))
+			.slice(0, 4)
+	);
+	// Sin planes aprobados: acciones abiertas de las evaluaciones más recientes (como antes).
 	const planMejora = $derived(
 		evaluaciones
 			.flatMap((e) => e.plan_mejora.map((a) => ({ ...a, colaborador: nombreColaborador(e.personal) })))
@@ -480,8 +493,17 @@
 				</div>
 
 				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 flex flex-col gap-2">
-					<div class="flex items-center justify-between"><h3 class="text-sm font-bold text-slate-800">Plan de Mejora</h3><a href="/rrhh/evaluaciones/historial" class="text-xs text-blue-600 hover:underline">Ver todos</a></div>
-					{#if !planMejora.length}
+					<div class="flex items-center justify-between"><h3 class="text-sm font-bold text-slate-800">Plan de Mejora</h3><a href="/rrhh/evaluaciones/planes" class="text-xs text-blue-600 hover:underline">Ver todos</a></div>
+					{#if objetivosPlan.length}
+						{#each objetivosPlan as x (x.o.id_objetivo)}
+							<a href={`/rrhh/personal?ficha=${x.p.id_personal}&seccion=plan&periodo=${x.p.periodo}`} class="flex items-center gap-2 py-1.5 border-t border-slate-100 first:border-t-0 hover:bg-slate-50 rounded">
+								<span class="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0"><i class={`fas ${iconoObjetivo(x.o)} text-xs`}></i></span>
+								<div class="flex-1 min-w-0"><div class="text-xs font-semibold text-slate-800 truncate">{x.o.objetivo}</div><div class="text-[10px] text-slate-400 truncate">{nombrePersona(x.p.personal)}</div></div>
+								<span class="text-[10px] text-slate-500 whitespace-nowrap">Antes de: {fechaCorta(x.o.fecha_limite)}</span>
+								<span class={`text-[10px] font-semibold px-1.5 py-0.5 rounded border whitespace-nowrap ${ESTADOS_OBJETIVO[x.estado].clase}`}>{ESTADOS_OBJETIVO[x.estado].texto}</span>
+							</a>
+						{/each}
+					{:else if !planMejora.length}
 						<p class="text-xs text-slate-400 py-6 text-center">No hay acciones de mejora abiertas.</p>
 					{:else}
 						{#each planMejora as a}

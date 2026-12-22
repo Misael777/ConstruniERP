@@ -109,9 +109,14 @@
 		// Enlaces desde Personal → Resumen: ?ver=<id> abre el resumen de esa ficha; ?nuevo=1, una ficha nueva.
 		const params = new URLSearchParams(window.location.search);
 		const ver = Number(params.get('ver'));
+		// ?ficha=<id>&seccion=plan&periodo=AAAA-MM abre la ficha en esa sección (enlaces de Evaluaciones y Desempeño).
+		const ficha = Number(params.get('ficha'));
 		if (params.get('nuevo') === '1') abrirFicha(null);
 		void fetchPersonal().then(() => {
 			if (ver) enResumen = personal.find((p) => p.id_personal === ver) ?? null;
+			const p = ficha ? personal.find((x) => x.id_personal === ficha) : null;
+			if (p) abrirFicha(p, params.get('seccion'), params.get('periodo'));
+			else if (ficha) toast.error('No se encontró al trabajador o no tienes acceso a su ficha.');
 		});
 		void getColoresCentrosCosto(supabase).then((m) => (colores = m));
 		void getColoresCargo(supabase).then((m) => (coloresCargo = m));
@@ -368,9 +373,13 @@
 	let fichaAbierta = $state(false);
 	let enEdicion = $state<Personal | null>(null);
 
-	function abrirFicha(p: Personal | null) {
+	let seccionFicha = $state<string | null>(null);
+	let periodoFicha = $state<string | null>(null);
+	function abrirFicha(p: Personal | null, seccion: string | null = null, periodo: string | null = null) {
 		enResumen = null;
 		enEdicion = p;
+		seccionFicha = seccion;
+		periodoFicha = periodo;
 		fichaAbierta = true;
 	}
 
@@ -939,6 +948,8 @@
 	personal={enEdicion}
 	{obras}
 	{huelleros}
+	seccionInicial={seccionFicha}
+	periodoPlan={periodoFicha}
 	onClose={() => (fichaAbierta = false)}
 	onSaved={fetchPersonal}
 />

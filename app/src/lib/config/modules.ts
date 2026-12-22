@@ -126,6 +126,7 @@ export const MODULE_REGISTRY: ModuleItem[] = [
           { path: '/rrhh/evaluaciones', label: 'Dashboard', permiso: 'ver_rrhh_evaluaciones' },
           { path: '/rrhh/evaluaciones/nueva', label: 'Nueva Evaluación', permiso: 'ver_rrhh_evaluaciones' },
           { path: '/rrhh/evaluaciones/pendientes', label: 'Pendientes', permiso: 'ver_rrhh_evaluaciones' },
+          { path: '/rrhh/evaluaciones/planes', label: 'Planes de mejora', permiso: 'ver_rrhh_evaluaciones' },
           { path: '/rrhh/evaluaciones/historial', label: 'Historial', permiso: 'ver_rrhh_evaluaciones' },
           { path: '/rrhh/evaluaciones/competencias', label: 'Competencias', permiso: 'ver_rrhh_evaluaciones' },
           { path: '/rrhh/evaluaciones/objetivos', label: 'Objetivos (KPIs)', permiso: 'ver_rrhh_evaluaciones' },

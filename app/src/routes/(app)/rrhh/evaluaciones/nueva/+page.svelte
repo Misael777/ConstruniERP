@@ -751,6 +751,9 @@
 					<div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-4 items-start">
 						{#snippet plan()}
 							<p class="text-xs text-slate-500 -mt-2">Define las acciones necesarias para fortalecer el desempeño del colaborador.</p>
+							{#if ev.id_personal}
+								<p class="rounded-lg bg-violet-50 border border-violet-100 px-3 py-2 text-[11px] text-violet-900"><i class="fas fa-lightbulb mr-1 text-violet-600"></i>Estas acciones (y los KPIs bajo su meta) aparecen como sugerencias en el <a href={`/rrhh/personal?ficha=${ev.id_personal}&seccion=plan`} class="font-semibold underline">plan de mejora de la ficha del trabajador</a>, donde se les pone indicador, meta y responsable, y se registra su avance.</p>
+							{/if}
 							<h3 class="text-xs font-bold text-slate-700">Objetivos de Desarrollo</h3>
 							<div class="overflow-x-auto">
 								<table class="w-full text-xs min-w-[980px]">
