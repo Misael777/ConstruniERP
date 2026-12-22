@@ -432,24 +432,31 @@ const aLista = (r: any): EvaluacionLista => ({
 	evaluador: Array.isArray(r.evaluador) ? r.evaluador[0] : r.evaluador
 });
 
-/** Asistencia real del trabajador en el periodo (marcas, horario, feriados y correcciones del Tareo). */
-export async function getAsistenciaPeriodo(
+/** Días del periodo (marcas contra su horario) y correcciones del Tareo. null = sin horario o sin código de huellero. */
+export async function getDiasPeriodo(
 	client: SupabaseClient,
 	p: Pick<Personal, 'id_personal' | 'pin' | 'id_horario' | 'fecha_ingreso' | 'fecha_cese'>,
 	desde: string,
 	hasta: string,
 	hoy: string
-): Promise<AsistenciaPeriodo | null> {
+): Promise<{ dias: DiaAsistencia[]; ajustes: Map<string, AjusteDia>; horario: Horario } | null> {
 	if (!p.id_horario || !p.pin) return null;
-	const [marcas, horario, corregidos] = await Promise.all([
+	const [marcas, resHorario, corregidos] = await Promise.all([
 		getMarcas(client, p.pin, desde, hasta),
 		client.from('horario').select('*, horario_dia(*)').eq('id_horario', p.id_horario).single(),
 		client.rpc('fn_rrhh_dias_corregidos', { p_id_personal: p.id_personal, p_desde: desde, p_hasta: hasta })
 	]);
-	const error = horario.error ?? corregidos.error;
+	const error = resHorario.error ?? corregidos.error;
 	if (error) throw error;
+	const horario = resHorario.data as Horario;
 	const ajustes = new Map<string, AjusteDia>(((corregidos.data ?? []) as { fecha: string; estado: AjusteDia }[]).map((x) => [x.fecha, x.estado]));
-	return asistenciaPeriodo(calcularAsistencia(marcas, horario.data as Horario, desde, hasta, hoy, { ingreso: p.fecha_ingreso, cese: p.fecha_cese }), ajustes);
+	return { dias: calcularAsistencia(marcas, horario, desde, hasta, hoy, { ingreso: p.fecha_ingreso, cese: p.fecha_cese }), ajustes, horario };
+}
+
+/** Asistencia real del trabajador en el periodo (marcas, horario, feriados y correcciones del Tareo). */
+export async function getAsistenciaPeriodo(...args: Parameters<typeof getDiasPeriodo>): Promise<AsistenciaPeriodo | null> {
+	const d = await getDiasPeriodo(...args);
+	return d && asistenciaPeriodo(d.dias, d.ajustes);
 }
 
 export async function getCompetencias(client: SupabaseClient, soloActivas = false): Promise<Competencia[]> {

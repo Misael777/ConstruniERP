@@ -4,16 +4,16 @@ import { EMPRESA_DIRECCION_LINEAS, EMPRESA_NOMBRE, EMPRESA_RUC } from '$lib/shar
 import { ESTADOS_ASIGNACION, ESTADOS_CURSO, MODALIDADES_CURSO, etiquetaDe, fechaCorta, responsableCurso, type Curso, type FilaAsignacion } from './formacion.service';
 import { fechaLarga } from './contratoPdf';
 
-const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-type Celda = string | number | Date;
+export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+export type Celda = string | number | Date;
 const fecha = (f: string | null): Celda => (f ? new Date(`${f}T12:00:00`) : '');
 
-async function guardar(buffer: ArrayBuffer, archivo: string, mime: string) {
+export async function guardar(buffer: ArrayBuffer, archivo: string, mime: string) {
 	const [{ guardarArchivoBinario }, { arrayBufferToBase64 }] = await Promise.all([import('$lib/shared/saveFile'), import('$lib/shared/base64')]);
 	await guardarArchivoBinario(arrayBufferToBase64(buffer), archivo, mime);
 }
 
-async function tabla(titulo: string, hoja: string, columnas: [string, number][], filas: Celda[][]): Promise<ArrayBuffer> {
+export async function tabla(titulo: string, hoja: string, columnas: [string, number][], filas: Celda[][]): Promise<ArrayBuffer> {
 	const ExcelJS = (await import('exceljs')).default;
 	const wb = new ExcelJS.Workbook();
 	wb.creator = 'Construni ERP';

@@ -1,25 +1,35 @@
 <script lang="ts">
-	/** Marco de las páginas de Formación: encabezado, pestañas del módulo y estados de carga o error. */
+	/** Marco de las páginas de Formación (y de Desempeño, con sus propias pestañas): encabezado, pestañas y estados de carga o error. */
 	import type { Snippet } from 'svelte';
 	import { page } from '$app/state';
 	import Encabezado from '$lib/modules/evaluaciones/components/Encabezado.svelte';
 	import { BTN } from './estilos';
-	let { titulo, subtitulo, cargando = false, fallo = '', onReintentar, acciones, children }: { titulo: string; subtitulo: string; cargando?: boolean; fallo?: string; onReintentar?: () => void; acciones?: Snippet; children: Snippet } = $props();
-	const PESTANAS = [
+	const FORMACION = [
 		{ href: '/rrhh/formacion', texto: 'Catálogo de cursos', tambien: '/rrhh/formacion/curso' },
 		{ href: '/rrhh/formacion/rutas', texto: 'Rutas de capacitación', tambien: '/rrhh/formacion/rutas/editar' },
 		{ href: '/rrhh/formacion/asignaciones', texto: 'Asignaciones', tambien: '' },
 		{ href: '/rrhh/formacion/seguimiento', texto: 'Seguimiento', tambien: '/rrhh/formacion/seguimiento/avance' }
 	];
+	let {
+		titulo,
+		subtitulo,
+		modulo = 'Formación',
+		pestanas = FORMACION,
+		cargando = false,
+		fallo = '',
+		onReintentar,
+		acciones,
+		children
+	}: { titulo: string; subtitulo: string; modulo?: string; pestanas?: typeof FORMACION; cargando?: boolean; fallo?: string; onReintentar?: () => void; acciones?: Snippet; children: Snippet } = $props();
 	const ruta = $derived(page.url.pathname.replace(/\/$/, ''));
 </script>
 
-<svelte:head><title>{titulo} | Formación - Construni ERP</title></svelte:head>
+<svelte:head><title>{titulo} | {modulo} - Construni ERP</title></svelte:head>
 
 <div class="flex flex-col min-h-[calc(100vh-80px)] bg-slate-50/50">
-	<Encabezado {titulo} subtitulo={`RRHH / Formación · ${subtitulo}`} {acciones} />
-	<nav class="bg-white border-b border-slate-100 px-4 sm:px-6 flex gap-5 overflow-x-auto" aria-label="Secciones de Formación">
-		{#each PESTANAS as t}
+	<Encabezado {titulo} subtitulo={`RRHH / ${modulo} · ${subtitulo}`} {acciones} />
+	<nav class="bg-white border-b border-slate-100 px-4 sm:px-6 flex gap-5 overflow-x-auto" aria-label={`Secciones de ${modulo}`}>
+		{#each pestanas as t}
 			{@const activa = ruta === t.href || ruta === t.tambien}
 			<a href={t.href} aria-current={activa ? 'page' : undefined} class={`py-3 text-sm font-semibold whitespace-nowrap border-b-2 ${activa ? 'border-blue-600 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>{t.texto}</a>
 		{/each}

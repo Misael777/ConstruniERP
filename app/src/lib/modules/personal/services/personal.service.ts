@@ -74,6 +74,8 @@ export interface Personal {
 	referente_cargo: string | null;
 	/** Tickets #119/#118: usuario del ERP (empleados.id) que aprueba su tareo. Sin la migración 20261124120000 no viene. */
 	id_jefe_inmediato?: number | null;
+	/** Grupo de Desempeño puesto a mano. null = se deduce del cargo y el régimen. */
+	grupo_desempeno?: 'obrero' | 'oficina' | 'jefatura' | null;
 	/** Modalidad de trabajo (se muestra en el tareo de Consultoría). */
 	modalidad?: 'presencial' | 'remoto' | 'hibrido' | null;
 	/** Ticket #110: método "Registro manual": marca su ingreso y salida desde el ERP aunque su horario sea fijo. */
