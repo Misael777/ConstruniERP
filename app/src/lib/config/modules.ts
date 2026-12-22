@@ -167,10 +167,7 @@ export const MODULE_REGISTRY: ModuleItem[] = [
           { path: '/rrhh/desempeno-obra/datos', label: 'Datos por completar', permiso: 'ver_rrhh_desempeno' },
           { path: '/rrhh/desempeno-obra/configuracion', label: 'Pesos y competencias', permiso: 'aprobar_evaluaciones' }
         ]
-      },
-      { path: '/rrhh/anuncios', label: 'Anuncios', permiso: 'ver_rrhh_anuncios', icon: 'fas fa-bullhorn' },
-      { path: '/rrhh/reportes', label: 'Reportes', permiso: 'ver_rrhh_reportes', icon: 'fas fa-chart-pie' },
-      { path: '/rrhh/configuracion', label: 'Configuración', permiso: 'ver_rrhh_configuracion', icon: 'fas fa-gear' }
+      }
     ]
   },
   {

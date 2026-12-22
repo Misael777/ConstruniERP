@@ -74,10 +74,7 @@
 				{ key: 'ver_rrhh_bonos', label: 'Bonos e Incentivos (ver y solicitar bonos)' },
 				{ key: 'aprobar_bonos', label: 'Bonos e Incentivos: aprobar o rechazar, registrar pagos y administrar programas' },
 				{ key: 'ver_rrhh_formacion', label: 'Formación (cursos, rutas de capacitación, asignaciones y avance)' },
-				{ key: 'ver_rrhh_desempeno', label: 'Desempeño (ver las notas del personal y evaluar a quienes tiene a cargo)' },
-				{ key: 'ver_rrhh_anuncios', label: 'Anuncios (en construcción)' },
-				{ key: 'ver_rrhh_reportes', label: 'Reportes (en construcción)' },
-				{ key: 'ver_rrhh_configuracion', label: 'Configuración (en construcción)' }
+				{ key: 'ver_rrhh_desempeno', label: 'Desempeño (ver las notas del personal y evaluar a quienes tiene a cargo)' }
 			]
 		},
 		{
