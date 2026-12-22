@@ -163,7 +163,7 @@
 	{#if calculo && contrato}
 		<div class="rounded-xl border border-slate-100 divide-y divide-slate-100 text-sm">
 			<div class="flex justify-between px-3 py-1.5"><span class="text-slate-500">Monto valorizado</span><span class="tabular-nums">{fmt(Number(d.monto_bruto) || 0)}</span></div>
-			<div class="flex justify-between px-3 py-1.5"><span class="text-slate-500">− Amortización de adelanto ({contrato.adelanto_pct}%)</span><span class="tabular-nums">{fmt(calculo.amortizacion)}</span></div>
+			<div class="flex justify-between px-3 py-1.5"><span class="text-slate-500">− Amortización de adelanto ({contrato.amortizar_adelanto === false ? 'no se amortiza por valorización' : `${contrato.adelanto_pct}%`})</span><span class="tabular-nums">{fmt(calculo.amortizacion)}</span></div>
 			<div class="flex justify-between px-3 py-1.5"><span class="text-slate-500">− Retención de garantía ({contrato.retencion_pct}%)</span><span class="tabular-nums">{fmt(calculo.retencion)}</span></div>
 			<div class="flex justify-between px-3 py-1.5"><span class="text-slate-500">− Penalidades</span><span class="tabular-nums">{fmt(calculo.penalidad)}</span></div>
 			<div class="flex justify-between px-3 py-2 bg-blue-50/60 font-bold"><span class="text-blue-800">Neto a pagar</span><span class="tabular-nums text-blue-800">{fmt(calculo.neto)}</span></div>

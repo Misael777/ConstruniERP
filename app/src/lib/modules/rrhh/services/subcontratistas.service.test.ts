@@ -31,7 +31,9 @@ const completo: DatosContrato = {
 	valor_referencial: 100, partidas: [{ codigo: '', descripcion: 'Muro', unidad: 'm2', metrado: 1, precio_unitario: 100 }], planilla: [], duracion_meses: null,
 	clase_contrato: 'ejecucion', plazo_ejecucion: 181, plazo_unidad: 'dias_calendario', jornada: 'diurno', horario_inicio: null, horario_fin: null,
 	lugar_ejecucion: null, periodicidad_pago: null, penalidad_unidad: 'pct_diario', otras_penalidades: null, clausulas_especiales: null, objetivo: null,
-	actividades: [], entregables: [], exclusiones: [], responsabilidades: [], normas: [], observacion_alcance: null
+	actividades: [], entregables: [], exclusiones: [], responsabilidades: [], normas: [], observacion_alcance: null,
+	esquema_pago: 'valorizaciones', amortizar_adelanto: true, incluye_mano_obra: true, incluye_materiales: true, incluye_equipos: true,
+	suministros: [], tratamiento_tributario: 'por_definir', comprobante_pago: 'factura', condiciones_pago: null
 };
 
 describe('subcontratistas: aprobación, monedas y restauración', () => {
@@ -90,6 +92,8 @@ describe('subcontratistas', () => {
 	it('valorización: amortiza adelanto, retiene garantía y descuenta penalidad', () => {
 		expect(calcularValorizacion(10000, { adelanto_pct: 10, retencion_pct: 5 }, 300)).toEqual({ amortizacion: 1000, retencion: 500, penalidad: 300, neto: 8200 });
 		expect(calcularValorizacion(100, { adelanto_pct: 0, retencion_pct: 0 }, 500).neto).toBe(0);
+		// Sin "Amortizar el adelanto en cada valorización" no se descuenta el adelanto.
+		expect(calcularValorizacion(10000, { adelanto_pct: 10, retencion_pct: 5, amortizar_adelanto: false })).toEqual({ amortizacion: 0, retencion: 500, penalidad: 0, neto: 9500 });
 	});
 
 	it('puntaje de evaluación y número de valorización', () => {
@@ -122,7 +126,9 @@ describe('subcontratistas', () => {
 			valor_referencial: 0, partidas: [], planilla: [], duracion_meses: null, clase_contrato: 'ejecucion', plazo_ejecucion: 181,
 			plazo_unidad: 'dias_calendario', jornada: 'diurno', horario_inicio: null, horario_fin: null, lugar_ejecucion: null, periodicidad_pago: null,
 			penalidad_unidad: 'pct_diario', otras_penalidades: null, clausulas_especiales: null, objetivo: null, actividades: [], entregables: [],
-			exclusiones: [], responsabilidades: [], normas: [], observacion_alcance: null
+			exclusiones: [], responsabilidades: [], normas: [], observacion_alcance: null,
+		esquema_pago: 'valorizaciones', amortizar_adelanto: true, incluye_mano_obra: true, incluye_materiales: true, incluye_equipos: true,
+		suministros: [], tratamiento_tributario: 'por_definir', comprobante_pago: 'factura', condiciones_pago: null
 		};
 		expect(validarContrato(base)).toBeNull();
 		expect(validarContrato({ ...base, fecha_fin: '2025-12-31' })).toMatch(/anterior/);

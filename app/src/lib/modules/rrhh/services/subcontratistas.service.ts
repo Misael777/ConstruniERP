@@ -114,6 +114,29 @@ export interface Subcontrato {
 	/** Normas, códigos y estándares marcados (texto). */
 	normas: string[];
 	observacion_alcance: string | null;
+	// ── Paso 4 "Pago y Costos" (migración 20261221100000) ──
+	/** Cómo se paga (modalidad_pago dice cómo se calcula el precio). */
+	esquema_pago: EsquemaPago;
+	/** El adelanto se descuenta proporcionalmente en cada valorización. */
+	amortizar_adelanto: boolean;
+	/** true = a cargo del subcontratista (incluido en el precio); false = lo pone CONSTRUNI. */
+	incluye_mano_obra: boolean;
+	incluye_materiales: boolean;
+	incluye_equipos: boolean;
+	/** Materiales que entrega CONSTRUNI (no forman parte del precio). */
+	suministros: SuministroSub[];
+	tratamiento_tributario: TratamientoTributario;
+	comprobante_pago: ComprobantePago;
+	condiciones_pago: string | null;
+}
+export type EsquemaPago = 'valorizaciones' | 'hitos' | 'horas';
+export type TratamientoTributario = 'por_definir' | 'detraccion' | 'retencion_igv' | 'renta_4ta' | 'no_afecto';
+export type ComprobantePago = 'factura' | 'recibo_honorarios' | 'boleta' | 'otro';
+export interface SuministroSub {
+	descripcion: string;
+	unidad: string;
+	cantidad: number;
+	observacion: string;
 }
 export interface ActividadSub {
 	descripcion: string;
@@ -315,9 +338,10 @@ export const contratoPorVencer = (c: Pick<Subcontrato, 'estado' | 'fecha_fin'>, 
 	contratoVigente(c, hoy) && diasEntre(hoy, c.fecha_fin) <= dias;
 
 /** Montos de una valorización a partir del bruto y las condiciones del contrato (la penalidad se ingresa aparte). */
-export function calcularValorizacion(bruto: number, contrato: Pick<Subcontrato, 'adelanto_pct' | 'retencion_pct'>, penalidad = 0) {
+export function calcularValorizacion(bruto: number, contrato: Pick<Subcontrato, 'adelanto_pct' | 'retencion_pct'> & { amortizar_adelanto?: boolean }, penalidad = 0) {
 	const b = Math.max(0, Number(bruto) || 0);
-	const amortizacion = r2((b * (Number(contrato.adelanto_pct) || 0)) / 100);
+	// Sin "Amortizar el adelanto en cada valorización" el adelanto no se descuenta aquí.
+	const amortizacion = contrato.amortizar_adelanto === false ? 0 : r2((b * (Number(contrato.adelanto_pct) || 0)) / 100);
 	const retencion = r2((b * (Number(contrato.retencion_pct) || 0)) / 100);
 	const pen = Math.max(0, Number(penalidad) || 0);
 	return { amortizacion, retencion, penalidad: r2(pen), neto: r2(Math.max(0, b - amortizacion - retencion - pen)) };
@@ -392,6 +416,26 @@ export const NORMAS_BASE = [
 	'Otras normas indicadas por la supervisión'
 ];
 export const actividadVacia = (): ActividadSub => ({ descripcion: '', partida: '', unidad: '', cantidad: 0, observacion: '' });
+export const ESQUEMAS_PAGO: { value: EsquemaPago; label: string; descripcion: string; icono: string }[] = [
+	{ value: 'valorizaciones', label: 'Por valorizaciones', descripcion: 'Pagos periódicos según avance de obra.', icono: 'fa-file-invoice-dollar' },
+	{ value: 'hitos', label: 'Por hitos', descripcion: 'Pagos contra cumplimiento de hitos específicos.', icono: 'fa-flag' },
+	{ value: 'horas', label: 'Por horas', descripcion: 'Pago por horas ejecutadas (según corresponda al servicio).', icono: 'fa-clock' }
+];
+export const TRATAMIENTOS_TRIBUTARIOS: { value: TratamientoTributario; label: string }[] = [
+	{ value: 'por_definir', label: 'Definir en contrato' },
+	{ value: 'detraccion', label: 'Sujeto a detracción (SPOT)' },
+	{ value: 'retencion_igv', label: 'Sujeto a retención del IGV' },
+	{ value: 'renta_4ta', label: 'Renta de 4ta categoría (recibo por honorarios)' },
+	{ value: 'no_afecto', label: 'No afecto / exonerado' }
+];
+export const COMPROBANTES_PAGO: { value: ComprobantePago; label: string }[] = [
+	{ value: 'factura', label: 'Factura' },
+	{ value: 'recibo_honorarios', label: 'Recibo por honorarios' },
+	{ value: 'boleta', label: 'Boleta de venta' },
+	{ value: 'otro', label: 'Otro' }
+];
+export const TOPE_CONDICIONES_PAGO = 1000;
+export const suministroVacio = (): SuministroSub => ({ descripcion: '', unidad: '', cantidad: 0, observacion: '' });
 export const entregableVacio = (): EntregableSub => ({ nombre: '', descripcion: '', fecha: '' });
 export const TOPE_TEXTO_ALCANCE = 2000;
 
@@ -708,6 +752,8 @@ export function validarContrato(c: DatosContrato): string | null {
 	if (c.plazo_ejecucion != null && !(Number.isInteger(Number(c.plazo_ejecucion)) && Number(c.plazo_ejecucion) > 0)) return 'El plazo de ejecución debe ser un número entero mayor que 0.';
 	for (const [v, n] of [[c.objetivo, 'objetivo'], [c.observacion_alcance, 'las observaciones del alcance']] as const)
 		if ((v ?? '').length > TOPE_TEXTO_ALCANCE) return `El texto de ${n} supera los ${TOPE_TEXTO_ALCANCE} caracteres.`;
+	if ((c.condiciones_pago ?? '').length > TOPE_CONDICIONES_PAGO) return `Las condiciones especiales de pago superan los ${TOPE_CONDICIONES_PAGO} caracteres.`;
+	if ((c.suministros ?? []).some((x) => !(Number(x.cantidad) >= 0))) return 'La cantidad de un suministro no es válida.';
 	if (!(Number(c.penalidad_diaria) >= 0) || (c.penalidad_unidad === 'pct_diario' && Number(c.penalidad_diaria) > 100)) return 'La penalidad no es válida.';
 	for (const [v, n] of [[c.adelanto_pct, 'adelanto'], [c.retencion_pct, 'retención']] as const)
 		if (!(Number(v) >= 0 && Number(v) <= 100)) return `El % de ${n} debe estar entre 0 y 100.`;
@@ -730,6 +776,7 @@ export async function guardarContrato(client: SupabaseClient, datos: DatosContra
 		clausulas_especiales: vacioANull(datos.clausulas_especiales),
 		objetivo: vacioANull(datos.objetivo),
 		observacion_alcance: vacioANull(datos.observacion_alcance),
+		condiciones_pago: vacioANull(datos.condiciones_pago),
 		horario_inicio: datos.horario_inicio || null,
 		horario_fin: datos.horario_fin || null
 	};
@@ -880,6 +927,7 @@ export function faltantesContrato(c: DatosContrato, totalContrato: number): stri
 	if ((c.actividades ?? []).some((a) => !a.descripcion.trim())) f.push('Descripción de todas las actividades');
 	if ((c.entregables ?? []).some((e) => !e.nombre.trim())) f.push('Nombre de todos los entregables');
 	if ((c.exclusiones ?? []).some((e) => !e.descripcion.trim())) f.push('Descripción de todas las exclusiones');
+	if ((c.suministros ?? []).some((x) => !x.descripcion.trim())) f.push('Descripción de todos los suministros de CONSTRUNI');
 	return f;
 }
 
@@ -906,6 +954,7 @@ export async function getContrato(client: SupabaseClient, id: number): Promise<S
 		exclusiones: Array.isArray(c.exclusiones) ? c.exclusiones : [],
 		responsabilidades: Array.isArray(c.responsabilidades) ? c.responsabilidades : [],
 		normas: Array.isArray(c.normas) ? c.normas : [],
+		suministros: Array.isArray(c.suministros) ? c.suministros : [],
 		horario_inicio: c.horario_inicio ? String(c.horario_inicio).slice(0, 5) : null,
 		horario_fin: c.horario_fin ? String(c.horario_fin).slice(0, 5) : null,
 		centro: aCentro(c.centro)

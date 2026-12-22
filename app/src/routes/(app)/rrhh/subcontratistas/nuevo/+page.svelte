@@ -22,6 +22,11 @@
 	import {
 		CATEGORIAS_PLANILLA,
 		CLASES_CONTRATO,
+		COMPROBANTES_PAGO,
+		ESQUEMAS_PAGO,
+		TOPE_CONDICIONES_PAGO,
+		TRATAMIENTOS_TRIBUTARIOS,
+		suministroVacio,
 		NORMAS_BASE,
 		RESPONSABILIDADES_BASE,
 		TOPE_TEXTO_ALCANCE,
@@ -115,7 +120,16 @@
 		exclusiones: [],
 		responsabilidades: [...RESPONSABILIDADES_BASE],
 		normas: [...NORMAS_BASE],
-		observacion_alcance: ''
+		observacion_alcance: '',
+		esquema_pago: 'valorizaciones',
+		amortizar_adelanto: true,
+		incluye_mano_obra: true,
+		incluye_materiales: true,
+		incluye_equipos: true,
+		suministros: [],
+		tratamiento_tributario: 'por_definir',
+		comprobante_pago: 'factura',
+		condiciones_pago: ''
 	});
 
 	let cargando = $state(true);
@@ -158,7 +172,8 @@
 					horario_inicio: resto.horario_inicio ?? '',
 					horario_fin: resto.horario_fin ?? '',
 					objetivo: resto.objetivo ?? '',
-					observacion_alcance: resto.observacion_alcance ?? ''
+					observacion_alcance: resto.observacion_alcance ?? '',
+					condiciones_pago: resto.condiciones_pago ?? ''
 				};
 				idContrato = id;
 				const documentos = await getDocumentosContrato(supabase, id);
@@ -172,6 +187,7 @@
 		} catch (err) {
 			toast.error(`No se pudo cargar el formulario. ${describeError(err)}`);
 		} finally {
+			conRetencion = Number(d.retencion_pct) > 0;
 			inicial = JSON.stringify({ d, docs, experiencia, especialidad });
 			cargando = false;
 		}
@@ -250,7 +266,7 @@
 		{ n: 1, texto: 'Información General', ancla: 'sec-1' },
 		{ n: 2, texto: 'Tipo y Condiciones', ancla: 'paso-2' },
 		{ n: 3, texto: 'Alcance del Trabajo', ancla: 'paso-3' },
-		{ n: 4, texto: 'Pago y Costos', ancla: 'sec-6' },
+		{ n: 4, texto: 'Pago y Costos', ancla: 'paso-4' },
 		{ n: 5, texto: 'Documentos', ancla: 'sec-7' },
 		{ n: 6, texto: 'Resumen', ancla: 'sec-resumen' }
 	];
@@ -264,12 +280,12 @@
 		faltantesContrato(d, t.total).length === 0
 	]);
 	async function irA(n: number) {
-		const vista = (x: number) => (x === 2 || x === 3 ? x : 0);
+		const vista = (x: number) => (x >= 2 && x <= 4 ? x : 0);
 		const cambiaVista = vista(paso) !== vista(n);
 		paso = n;
 		if (n === 2 && !d.lugar_ejecucion && obra) d.lugar_ejecucion = lugarDeObra(obra);
 		await tick();
-		if (cambiaVista && n <= 3) window.scrollTo({ top: 0, behavior: 'smooth' });
+		if (cambiaVista && n <= 4) window.scrollTo({ top: 0, behavior: 'smooth' });
 		else document.getElementById(PASOS[n - 1].ancla)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 	}
 
@@ -320,6 +336,56 @@
 	const cargosPlanilla = [...OPCIONES_CARGO.filter((c) => c.grupo.startsWith('Obra')), ...OPCIONES_CARGO.filter((c) => !c.grupo.startsWith('Obra'))];
 	const quitar = <T,>(lista: T[], i: number) => lista.filter((_, k) => k !== i);
 
+	// ── Paso 4: pago y costos ──
+	let verPrecios = $state(false);
+	/** Retención de garantía opcional: apagada deja el % en 0. */
+	let conRetencion = $state(true);
+	function alternarRetencion() {
+		conRetencion = !conRetencion;
+		if (!conRetencion) d.retencion_pct = 0;
+		else if (!(Number(d.retencion_pct) > 0)) d.retencion_pct = 5;
+	}
+	const COSTOS_INCLUIDOS = [
+		{ k: 'incluye_mano_obra' as const, t: 'Mano de obra', i: 'fa-helmet-safety' },
+		{ k: 'incluye_materiales' as const, t: 'Materiales', i: 'fa-boxes-stacked' },
+		{ k: 'incluye_equipos' as const, t: 'Herramientas y equipos', i: 'fa-screwdriver-wrench' }
+	];
+	const CONSIDERACIONES_PAGO = [
+		'Las valorizaciones se pagan según la cantidad ejecutada valorizada por el precio unitario contratado.',
+		'Cada valorización requiere la conformidad del área responsable.',
+		'No se realizan pagos automáticos.',
+		'Los pagos realizados se registran en la pestaña «Pagos y valorizaciones» de Subcontratistas.',
+		'Aquí solo se definen las condiciones de pago y costos del subcontrato.'
+	];
+	const saldoTrasAdelanto = $derived(Math.max(0, Math.round((t.total - t.adelanto) * 100) / 100));
+	const plural = (n: number, uno: string, varios: string) => `${n} ${n === 1 ? uno : varios}`;
+	const origenMonto = $derived.by(() => {
+		const partes: string[] = [];
+		if (usaPartidas && d.partidas.length) partes.push(d.partidas.length === 1 ? 'la partida' : `las ${d.partidas.length} partidas`);
+		if (usaPlanilla && d.planilla.length) partes.push(`la planilla (${plural(d.planilla.length, 'cargo', 'cargos')} × ${Number(d.duracion_meses) || 0} meses)`);
+		return partes.length
+			? `Calculado automáticamente a partir de ${partes.join(' y ')} del contrato.`
+			: 'Sin partidas ni planilla: se usa el valor referencial ingresado en Información General (paso 1). Agrega partidas para calcularlo.';
+	});
+	const textoEsquema = $derived.by(() => {
+		if (d.esquema_pago === 'hitos')
+			return {
+				titulo: 'Pago por hitos',
+				texto: `Los pagos se realizan contra el cumplimiento de los hitos o entregables definidos en el Alcance del Trabajo (${plural(d.entregables.length, 'registrado', 'registrados')}). Cada hito requiere la conformidad del área responsable; no se realizan pagos automáticos.`
+			};
+		if (d.esquema_pago === 'horas') {
+			const jornada = (JORNADAS.find((j) => j.value === d.jornada)?.label ?? '').toLowerCase();
+			return {
+				titulo: 'Pago por horas',
+				texto: `Se paga por las horas efectivamente ejecutadas${d.horario_inicio && d.horario_fin ? ` (jornada ${jornada} de ${d.horario_inicio} a ${d.horario_fin})` : ''}. Las horas se sustentan con el parte diario y requieren la conformidad del área responsable; no se realizan pagos automáticos.`
+			};
+		}
+		return {
+			titulo: 'Periodicidad de valorizaciones',
+			texto: `Periodicidad pactada en el paso 2: ${d.periodicidad_pago || 'sin definir'}. La valorización considera la cantidad ejecutada por el precio unitario contratado y requiere la conformidad del área responsable. Los pagos se realizan después de aprobada la valorización; no se realizan pagos automáticos.`
+		};
+	});
+
 	// ── Documentos ──
 	let subiendo = $state<TipoDocumento | null>(null);
 	async function subirDoc(tipo: TipoDocumento, e: Event) {
@@ -359,6 +425,7 @@
 			exclusiones: d.exclusiones.map((e) => ({ descripcion: e.descripcion.trim() })),
 			responsabilidades: d.responsabilidades.map((x) => x.trim()).filter(Boolean),
 			normas: d.normas.map((x) => x.trim()).filter(Boolean),
+			suministros: d.suministros.map((x) => ({ descripcion: x.descripcion.trim(), unidad: x.unidad.trim(), cantidad: n(x.cantidad), observacion: x.observacion.trim() })),
 			valor_referencial: t.referencial,
 			monto: t.total,
 			incluye_igv: n(d.igv_pct) > 0,
@@ -433,6 +500,92 @@
 {#snippet soloLectura(valor: string)}
 	<div class="h-10 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 flex items-center text-sm text-slate-700 truncate" title={valor}>{valor || '—'}</div>
 {/snippet}
+{#snippet detallePrecios()}
+			<!-- Fila 6: 6A | 6B (siempre lado a lado desde 1024 px) -->
+			<div class={usaPartidas && usaPlanilla ? 'nsc-fila6' : 'flex flex-col gap-4'}>
+				{#if usaPartidas}
+				<section class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0 flex flex-col">
+					<div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+						<h3 class="text-sm font-bold text-slate-800">6A. Estructura del Contrato por Partidas <span class="font-normal text-slate-400">(Solo si es Por Partidas)</span></h3>
+						<div class="flex items-center gap-2">
+							{#if usaPartidas && opcionesCatalogo.length}<div class="w-44"><SelectConSaldo options={opcionesCatalogo} value="" onchange={agregarDeCatalogo} placeholder="Desde catálogo" /></div>{/if}
+							<button type="button" disabled={!usaPartidas} onclick={() => (d.partidas = [...d.partidas, partidaVacia()])} class="h-8 px-3 rounded-lg border border-blue-200 text-xs font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-40 whitespace-nowrap"><i class="fas fa-plus mr-1"></i>Agregar Partida</button>
+						</div>
+					</div>
+					{#if !usaPartidas && d.partidas.length}<p class="mb-2 text-[11px] text-slate-500"><i class="fas fa-circle-info mr-1 text-blue-500"></i>Estas partidas no se usan ni se suman con la modalidad "Por Planilla". Se conservan por si vuelves a cambiarla.</p>{/if}
+					<fieldset disabled={!usaPartidas} class={`flex-1 flex flex-col min-w-0 ${usaPartidas ? '' : 'opacity-50'}`}>
+						<div class="overflow-x-auto">
+							<table class="w-full text-xs">
+								<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-1.5 [&_th]:whitespace-nowrap"><th class="w-7">N°</th><th>Partida / Descripción</th><th class="w-20">Unidad</th><th class="w-20 text-right">Metrado</th><th class="w-24 text-right">Precio Unit. ({sim})</th><th class="w-24 text-right">Parcial ({sim})</th><th class="w-9 text-center">Acc.</th></tr></thead>
+								<tbody>
+									{#each d.partidas as p, i}
+										<tr class="border-t border-slate-100 [&_td]:px-1.5 [&_td]:py-1.5">
+											<td class="text-slate-500">{i + 1}</td>
+											<td><input class="h-8 w-full min-w-[10rem] rounded-lg border border-slate-200 px-2" bind:value={p.descripcion} placeholder="Descripción de la partida" /></td>
+											<td>{@render selUnidad(p.unidad, (v) => (p.unidad = v), !usaPartidas)}</td>
+											<td><input class="h-8 w-full rounded-lg border border-slate-200 px-2 text-right tabular-nums" type="number" min="0" step="0.01" bind:value={p.metrado} /></td>
+											<td><input class="h-8 w-full rounded-lg border border-slate-200 px-2 text-right tabular-nums" type="number" min="0" step="0.01" bind:value={p.precio_unitario} /></td>
+											<td class="text-right tabular-nums font-semibold text-slate-700 whitespace-nowrap">{parcialPartida(p).toLocaleString('es-PE', { minimumFractionDigits: 2 })}</td>
+											<td class="text-center"><button type="button" onclick={() => (d.partidas = quitar(d.partidas, i))} class="w-7 h-7 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50" aria-label="Quitar partida"><i class="fas fa-trash-can"></i></button></td>
+										</tr>
+									{:else}
+										<tr><td colspan="7" class="py-6 text-center text-slate-400">{usaPartidas ? 'Sin partidas. Use "Agregar Partida".' : 'No aplica a "Por Planilla".'}</td></tr>
+									{/each}
+								</tbody>
+							</table>
+						</div>
+						<div class="flex justify-end mt-auto pt-3">
+							<div class="w-60 text-xs">
+								<div class="flex justify-between py-1"><span class="font-semibold text-slate-500">SUBTOTAL</span><span class="tabular-nums">{fmt(t.subtotalPartidas)}</span></div>
+								<div class="flex justify-between py-1"><span class="font-semibold text-slate-500">IGV ({d.igv_pct || 0}%)</span><span class="tabular-nums">{fmt(t.igvPartidas)}</span></div>
+								<div class="flex justify-between py-1.5 border-t border-slate-200 text-sm font-bold text-slate-800"><span>TOTAL ({sim})</span><span class="tabular-nums">{fmt(t.totalPartidas)}</span></div>
+							</div>
+						</div>
+					</fieldset>
+				</section>
+				{/if}
+
+				{#if usaPlanilla}
+				<section class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0 flex flex-col">
+					<div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+						<h3 class="text-sm font-bold text-slate-800">6B. Costo por Planilla <span class="font-normal text-slate-400">(Solo si es Por Planilla)</span></h3>
+						<button type="button" disabled={!usaPlanilla} onclick={() => (d.planilla = [...d.planilla, planillaVacia()])} class="h-8 px-3 rounded-lg border border-blue-200 text-xs font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-40 whitespace-nowrap"><i class="fas fa-plus mr-1"></i>Agregar Personal</button>
+					</div>
+					{#if !usaPlanilla && d.planilla.length}<p class="mb-2 text-[11px] text-slate-500"><i class="fas fa-circle-info mr-1 text-blue-500"></i>Este personal no se usa ni se suma con la modalidad "Por Partidas". Se conserva por si vuelves a cambiarla.</p>{/if}
+					<fieldset disabled={!usaPlanilla} class={`flex-1 flex flex-col min-w-0 ${usaPlanilla ? '' : 'opacity-50'}`}>
+						<div class="overflow-x-auto">
+							<table class="w-full text-xs">
+								<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-1.5 [&_th]:whitespace-nowrap"><th class="w-7">N°</th><th>Cargo</th><th class="w-16 text-right">Cant.</th><th class="w-28">Categoría</th><th class="w-24 text-right">Sueldo Mensual</th><th class="w-20 text-right">Beneficios</th><th class="w-24 text-right">Costo Mensual</th><th class="w-9 text-center">Acc.</th></tr></thead>
+								<tbody>
+									{#each d.planilla as f, i}
+										<tr class="border-t border-slate-100 [&_td]:px-1.5 [&_td]:py-1.5">
+											<td class="text-slate-500">{i + 1}</td>
+											<td><InputConLista class="h-8 w-full min-w-[8rem] rounded-lg border border-slate-200 px-2" bind:value={f.cargo} opciones={cargosPlanilla} maxlength={80} disabled={!usaPlanilla} placeholder="Elige el cargo" ariaLabel="Cargo" /></td>
+											<td><input class="h-8 w-full min-w-[3.75rem] rounded-lg border border-slate-200 px-1 text-right tabular-nums" type="number" min="1" step="1" bind:value={f.cantidad} /></td>
+											<td><SelectConSaldo options={CATEGORIAS_PLANILLA} value={f.categoria} onchange={(v) => (f.categoria = v)} disabled={!usaPlanilla} claseBoton="h-8 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs flex items-center gap-1 text-left" /></td>
+											<td><input class="h-8 w-full rounded-lg border border-slate-200 px-2 text-right tabular-nums" type="number" min="0" step="0.01" bind:value={f.sueldo} /></td>
+											<td><input class="h-8 w-full rounded-lg border border-slate-200 px-2 text-right tabular-nums" type="number" min="0" step="0.01" bind:value={f.beneficios} /></td>
+											<td class="text-right tabular-nums font-semibold text-slate-700 whitespace-nowrap">{costoMensualFila(f).toLocaleString('es-PE', { minimumFractionDigits: 2 })}</td>
+											<td class="text-center"><button type="button" onclick={() => (d.planilla = quitar(d.planilla, i))} class="w-7 h-7 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50" aria-label="Quitar personal"><i class="fas fa-trash-can"></i></button></td>
+										</tr>
+									{:else}
+										<tr><td colspan="8" class="py-6 text-center text-slate-400">{usaPlanilla ? 'Sin personal. Use "Agregar Personal".' : 'No aplica a "Por Partidas".'}</td></tr>
+									{/each}
+								</tbody>
+							</table>
+						</div>
+						<div class="flex flex-wrap items-end justify-between gap-3 mt-auto pt-3">
+							<label class={`${LB} w-40`}>Duración Estimada (meses)<input class={IN} type="number" min="0.5" step="0.5" bind:value={d.duracion_meses} /></label>
+							<div class="w-64 text-xs">
+								<div class="flex justify-between py-1"><span class="font-semibold text-slate-500">Costo Mensual Total ({sim})</span><span class="tabular-nums">{fmt(t.costoMensual)}</span></div>
+								<div class="flex justify-between py-1.5 border-t border-slate-200 text-sm font-bold text-slate-800"><span>Costo Total Estimado ({sim})</span><span class="tabular-nums">{fmt(t.costoPlanilla)}</span></div>
+							</div>
+						</div>
+					</fieldset>
+				</section>
+				{/if}
+			</div>
+{/snippet}
 {#snippet calculado(valor: string, fuerte = false)}
 	<div class={`h-10 w-full min-w-0 rounded-xl border px-3 flex items-center text-sm tabular-nums truncate ${fuerte ? 'bg-blue-50 border-blue-100 font-bold text-blue-800' : 'bg-slate-50 border-slate-100 text-slate-700'}`}>{valor}</div>
 {/snippet}
@@ -480,7 +633,7 @@
 			</ol>
 		</div>
 
-		{#if paso === 1 || paso >= 4}
+		{#if paso === 1 || paso >= 5}
 		<div class="p-4 sm:p-6 flex flex-col gap-4">
 			<!-- Fila 1: [1] [2] [3 + 4] -->
 			<div class="nsc-fila1">
@@ -591,87 +744,6 @@
 				</div>
 			</section>
 
-			<!-- Fila 6: 6A | 6B (siempre lado a lado desde 1024 px) -->
-			<div id="sec-6" class="nsc-fila6 scroll-mt-20">
-				<section class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0 flex flex-col">
-					<div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-						<h3 class="text-sm font-bold text-slate-800">6A. Estructura del Contrato por Partidas <span class="font-normal text-slate-400">(Solo si es Por Partidas)</span></h3>
-						<div class="flex items-center gap-2">
-							{#if usaPartidas && opcionesCatalogo.length}<div class="w-44"><SelectConSaldo options={opcionesCatalogo} value="" onchange={agregarDeCatalogo} placeholder="Desde catálogo" /></div>{/if}
-							<button type="button" disabled={!usaPartidas} onclick={() => (d.partidas = [...d.partidas, partidaVacia()])} class="h-8 px-3 rounded-lg border border-blue-200 text-xs font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-40 whitespace-nowrap"><i class="fas fa-plus mr-1"></i>Agregar Partida</button>
-						</div>
-					</div>
-					{#if !usaPartidas && d.partidas.length}<p class="mb-2 text-[11px] text-slate-500"><i class="fas fa-circle-info mr-1 text-blue-500"></i>Estas partidas no se usan ni se suman con la modalidad "Por Planilla". Se conservan por si vuelves a cambiarla.</p>{/if}
-					<fieldset disabled={!usaPartidas} class={`flex-1 flex flex-col min-w-0 ${usaPartidas ? '' : 'opacity-50'}`}>
-						<div class="overflow-x-auto">
-							<table class="w-full text-xs">
-								<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-1.5 [&_th]:whitespace-nowrap"><th class="w-7">N°</th><th>Partida / Descripción</th><th class="w-20">Unidad</th><th class="w-20 text-right">Metrado</th><th class="w-24 text-right">Precio Unit. ({sim})</th><th class="w-24 text-right">Parcial ({sim})</th><th class="w-9 text-center">Acc.</th></tr></thead>
-								<tbody>
-									{#each d.partidas as p, i}
-										<tr class="border-t border-slate-100 [&_td]:px-1.5 [&_td]:py-1.5">
-											<td class="text-slate-500">{i + 1}</td>
-											<td><input class="h-8 w-full min-w-[10rem] rounded-lg border border-slate-200 px-2" bind:value={p.descripcion} placeholder="Descripción de la partida" /></td>
-											<td>{@render selUnidad(p.unidad, (v) => (p.unidad = v), !usaPartidas)}</td>
-											<td><input class="h-8 w-full rounded-lg border border-slate-200 px-2 text-right tabular-nums" type="number" min="0" step="0.01" bind:value={p.metrado} /></td>
-											<td><input class="h-8 w-full rounded-lg border border-slate-200 px-2 text-right tabular-nums" type="number" min="0" step="0.01" bind:value={p.precio_unitario} /></td>
-											<td class="text-right tabular-nums font-semibold text-slate-700 whitespace-nowrap">{parcialPartida(p).toLocaleString('es-PE', { minimumFractionDigits: 2 })}</td>
-											<td class="text-center"><button type="button" onclick={() => (d.partidas = quitar(d.partidas, i))} class="w-7 h-7 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50" aria-label="Quitar partida"><i class="fas fa-trash-can"></i></button></td>
-										</tr>
-									{:else}
-										<tr><td colspan="7" class="py-6 text-center text-slate-400">{usaPartidas ? 'Sin partidas. Use "Agregar Partida".' : 'No aplica a "Por Planilla".'}</td></tr>
-									{/each}
-								</tbody>
-							</table>
-						</div>
-						<div class="flex justify-end mt-auto pt-3">
-							<div class="w-60 text-xs">
-								<div class="flex justify-between py-1"><span class="font-semibold text-slate-500">SUBTOTAL</span><span class="tabular-nums">{fmt(t.subtotalPartidas)}</span></div>
-								<div class="flex justify-between py-1"><span class="font-semibold text-slate-500">IGV ({d.igv_pct || 0}%)</span><span class="tabular-nums">{fmt(t.igvPartidas)}</span></div>
-								<div class="flex justify-between py-1.5 border-t border-slate-200 text-sm font-bold text-slate-800"><span>TOTAL ({sim})</span><span class="tabular-nums">{fmt(t.totalPartidas)}</span></div>
-							</div>
-						</div>
-					</fieldset>
-				</section>
-
-				<section class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0 flex flex-col">
-					<div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-						<h3 class="text-sm font-bold text-slate-800">6B. Costo por Planilla <span class="font-normal text-slate-400">(Solo si es Por Planilla)</span></h3>
-						<button type="button" disabled={!usaPlanilla} onclick={() => (d.planilla = [...d.planilla, planillaVacia()])} class="h-8 px-3 rounded-lg border border-blue-200 text-xs font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-40 whitespace-nowrap"><i class="fas fa-plus mr-1"></i>Agregar Personal</button>
-					</div>
-					{#if !usaPlanilla && d.planilla.length}<p class="mb-2 text-[11px] text-slate-500"><i class="fas fa-circle-info mr-1 text-blue-500"></i>Este personal no se usa ni se suma con la modalidad "Por Partidas". Se conserva por si vuelves a cambiarla.</p>{/if}
-					<fieldset disabled={!usaPlanilla} class={`flex-1 flex flex-col min-w-0 ${usaPlanilla ? '' : 'opacity-50'}`}>
-						<div class="overflow-x-auto">
-							<table class="w-full text-xs">
-								<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-1.5 [&_th]:whitespace-nowrap"><th class="w-7">N°</th><th>Cargo</th><th class="w-16 text-right">Cant.</th><th class="w-28">Categoría</th><th class="w-24 text-right">Sueldo Mensual</th><th class="w-20 text-right">Beneficios</th><th class="w-24 text-right">Costo Mensual</th><th class="w-9 text-center">Acc.</th></tr></thead>
-								<tbody>
-									{#each d.planilla as f, i}
-										<tr class="border-t border-slate-100 [&_td]:px-1.5 [&_td]:py-1.5">
-											<td class="text-slate-500">{i + 1}</td>
-											<td><InputConLista class="h-8 w-full min-w-[8rem] rounded-lg border border-slate-200 px-2" bind:value={f.cargo} opciones={cargosPlanilla} maxlength={80} disabled={!usaPlanilla} placeholder="Elige el cargo" ariaLabel="Cargo" /></td>
-											<td><input class="h-8 w-full min-w-[3.75rem] rounded-lg border border-slate-200 px-1 text-right tabular-nums" type="number" min="1" step="1" bind:value={f.cantidad} /></td>
-											<td><SelectConSaldo options={CATEGORIAS_PLANILLA} value={f.categoria} onchange={(v) => (f.categoria = v)} disabled={!usaPlanilla} claseBoton="h-8 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs flex items-center gap-1 text-left" /></td>
-											<td><input class="h-8 w-full rounded-lg border border-slate-200 px-2 text-right tabular-nums" type="number" min="0" step="0.01" bind:value={f.sueldo} /></td>
-											<td><input class="h-8 w-full rounded-lg border border-slate-200 px-2 text-right tabular-nums" type="number" min="0" step="0.01" bind:value={f.beneficios} /></td>
-											<td class="text-right tabular-nums font-semibold text-slate-700 whitespace-nowrap">{costoMensualFila(f).toLocaleString('es-PE', { minimumFractionDigits: 2 })}</td>
-											<td class="text-center"><button type="button" onclick={() => (d.planilla = quitar(d.planilla, i))} class="w-7 h-7 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50" aria-label="Quitar personal"><i class="fas fa-trash-can"></i></button></td>
-										</tr>
-									{:else}
-										<tr><td colspan="8" class="py-6 text-center text-slate-400">{usaPlanilla ? 'Sin personal. Use "Agregar Personal".' : 'No aplica a "Por Partidas".'}</td></tr>
-									{/each}
-								</tbody>
-							</table>
-						</div>
-						<div class="flex flex-wrap items-end justify-between gap-3 mt-auto pt-3">
-							<label class={`${LB} w-40`}>Duración Estimada (meses)<input class={IN} type="number" min="0.5" step="0.5" bind:value={d.duracion_meses} /></label>
-							<div class="w-64 text-xs">
-								<div class="flex justify-between py-1"><span class="font-semibold text-slate-500">Costo Mensual Total ({sim})</span><span class="tabular-nums">{fmt(t.costoMensual)}</span></div>
-								<div class="flex justify-between py-1.5 border-t border-slate-200 text-sm font-bold text-slate-800"><span>Costo Total Estimado ({sim})</span><span class="tabular-nums">{fmt(t.costoPlanilla)}</span></div>
-							</div>
-						</div>
-					</fieldset>
-				</section>
-			</div>
-
 			<!-- Fila 7: Documentos | Vista previa del resumen -->
 			<div class="nsc-fila7">
 				<section id="sec-7" class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0 scroll-mt-20">
@@ -704,6 +776,7 @@
 					<dl class="text-xs divide-y divide-slate-100">
 						{#each [
 							['Modalidad de Pago', MODALIDADES.find((m) => m.value === d.modalidad_pago)?.label ?? '—'],
+							['Pago al Subcontratista', ESQUEMAS_PAGO.find((e) => e.value === d.esquema_pago)?.label ?? '—'],
 							['Valor del Contrato', fmt(t.total)],
 							['Plazo de Ejecución', plazoTexto],
 							['Fecha Inicio - Fin', `${fmtFecha(d.fecha_inicio)} - ${fmtFecha(d.fecha_fin)}`]
@@ -717,6 +790,171 @@
 				</section>
 			</div>
 		</div>
+		{:else if paso === 4}
+			<!-- Paso 4: Pago y Costos (diseño de la clienta, 21/12/2026) -->
+			<div id="paso-4" class="p-4 sm:p-6 flex flex-col gap-4">
+				<h2 class="text-base font-bold text-blue-700">4. Pago y Costos</h2>
+				<div class="p4-grid">
+					<div class="flex flex-col gap-4 min-w-0">
+						<!-- Monto contractual (solo lectura) -->
+						<section class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+							<div class="flex flex-wrap items-center gap-4">
+								<div class="flex items-center gap-3 min-w-0">
+									<span class="w-12 h-12 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0"><i class="fas fa-coins text-xl"></i></span>
+									<div class="min-w-0">
+										<div class="text-xs font-bold text-slate-700">Monto contractual estimado <span class="font-normal text-slate-400">({Number(d.igv_pct) > 0 ? `incluye IGV ${d.igv_pct}%` : 'sin IGV'})</span></div>
+										<div class="text-2xl sm:text-3xl font-bold text-blue-800 tabular-nums">{fmt(t.total)}</div>
+									</div>
+								</div>
+								<div class="flex-1 min-w-[13rem] text-[11px] text-slate-500 leading-snug">
+									{origenMonto}
+									<button type="button" onclick={() => (verPrecios = !verPrecios)} class="mt-1 flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:underline">
+										<i class={`fas ${verPrecios ? 'fa-eye-slash' : 'fa-eye'}`}></i>{verPrecios ? 'Ocultar partidas y precios' : 'Ver partidas y precios'}
+									</button>
+								</div>
+								<div class="rounded-xl border border-blue-100 bg-blue-50/60 px-3 py-2 text-[11px] text-blue-900 w-full sm:w-auto sm:max-w-[15rem] flex gap-2">
+									<i class="fas fa-lock text-blue-600 mt-0.5"></i>
+									<span><b class="block text-blue-700">Solo lectura</b>Se calcula de las partidas y precios (o la planilla). Para cambiarlo, edítalos en «Ver partidas y precios».</span>
+								</div>
+							</div>
+						</section>
+						{#if verPrecios}{@render detallePrecios()}{/if}
+
+						<!-- Modalidad de pago -->
+						<section class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+							<h3 class="text-sm font-bold text-slate-800">Modalidad de pago</h3>
+							<p class="text-[11px] text-slate-500 mb-3">Define la forma en que se realizarán los pagos al subcontratista por la ejecución del trabajo.</p>
+							<div class="grid grid-cols-1 sm:grid-cols-3 gap-3" role="radiogroup" aria-label="Modalidad de pago">
+								{#each ESQUEMAS_PAGO as e}
+									{@const activo = d.esquema_pago === e.value}
+									<button type="button" role="radio" aria-checked={activo} onclick={() => (d.esquema_pago = e.value)} class={`rounded-xl border-2 p-3 flex items-center gap-3 text-left min-w-0 transition-colors ${activo ? 'border-blue-500 bg-blue-50/60' : 'border-slate-200 hover:bg-slate-50'}`}>
+										<span class={`w-4 h-4 rounded-full border-2 shrink-0 flex items-center justify-center ${activo ? 'border-blue-600' : 'border-slate-300'}`}>{#if activo}<span class="w-2 h-2 rounded-full bg-blue-600"></span>{/if}</span>
+										<span class={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${activo ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-500'}`}><i class={`fas ${e.icono}`}></i></span>
+										<span class="min-w-0"><span class="block text-xs font-bold text-slate-800">{e.label}</span><span class="block text-[10px] text-slate-500 leading-tight mt-0.5">{e.descripcion}</span></span>
+									</button>
+								{/each}
+							</div>
+							<div class="mt-3 rounded-xl bg-blue-50/60 border border-blue-100 px-3 py-2.5 flex gap-2.5">
+								<i class="fas fa-circle-info text-blue-600 mt-0.5"></i>
+								<div class="text-[11px] text-blue-900 leading-snug"><div class="text-xs font-bold text-blue-700">{textoEsquema.titulo}</div>{textoEsquema.texto}</div>
+							</div>
+						</section>
+
+						<!-- Adelanto | Retención -->
+						<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+							<section class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+								<div class="flex items-start gap-3">
+									<span class="w-9 h-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0"><i class="fas fa-hand-holding-dollar"></i></span>
+									<div class="min-w-0"><h3 class="text-sm font-bold text-slate-800">Adelanto al subcontratista</h3><p class="text-[11px] text-slate-500">Porcentaje del monto contractual que se entrega como adelanto.</p></div>
+								</div>
+								<div class="grid grid-cols-2 gap-3 mt-3">
+									<label class={LB}>Adelanto (%)<input class={IN} type="number" min="0" max="100" step="0.01" bind:value={d.adelanto_pct} /></label>
+									<div class={LB}><span>Monto del adelanto</span>{@render calculado(fmt(t.adelanto))}</div>
+								</div>
+								<label class={`mt-3 flex items-start gap-2 ${Number(d.adelanto_pct) > 0 ? 'cursor-pointer' : 'opacity-50'}`}>
+									<input type="checkbox" class="accent-blue-600 w-4 h-4 mt-0.5 shrink-0" bind:checked={d.amortizar_adelanto} disabled={!(Number(d.adelanto_pct) > 0)} />
+									<span class="min-w-0"><span class="block text-xs font-semibold text-slate-700">Amortizar el adelanto en cada valorización</span><span class="block text-[10px] text-slate-500">El adelanto se descuenta proporcionalmente de cada valorización.</span></span>
+								</label>
+							</section>
+							<section class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+								<div class="flex items-start gap-3">
+									<span class="w-9 h-9 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center shrink-0"><i class="fas fa-shield-halved"></i></span>
+									<div class="min-w-0 flex-1"><h3 class="text-sm font-bold text-slate-800">Retención de garantía <span class="font-normal text-slate-400">(opcional)</span></h3><p class="text-[11px] text-slate-500">Porcentaje que se retiene de cada pago como garantía.</p></div>
+									<label class="flex items-center gap-1.5 text-xs font-semibold text-slate-600 cursor-pointer shrink-0"><input type="checkbox" class="accent-blue-600 w-4 h-4" checked={conRetencion} onchange={alternarRetencion} />Aplicar</label>
+								</div>
+								<div class={`grid grid-cols-2 gap-3 mt-3 ${conRetencion ? '' : 'opacity-50'}`}>
+									<label class={LB}>Retención (%)<input class={IN} type="number" min="0" max="100" step="0.01" bind:value={d.retencion_pct} disabled={!conRetencion} /></label>
+									<div class={LB}><span>Monto de la garantía</span>{@render calculado(fmt(t.retencion))}</div>
+								</div>
+								<p class="mt-3 text-[10px] text-slate-500 flex gap-1.5"><i class="fas fa-circle-info text-amber-500 mt-0.5"></i>La retención de garantía se devuelve según lo establecido en el contrato. No modifica el monto contractual.</p>
+							</section>
+						</div>
+
+						<!-- Suministros y costos incluidos -->
+						<section class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+							<h3 class="text-sm font-bold text-slate-800">Suministros y costos incluidos</h3>
+							<p class="text-[11px] text-slate-500 mb-3">Define qué conceptos están incluidos en el precio del subcontrato. Desmarca lo que pondrá CONSTRUNI.</p>
+							<div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+								{#each COSTOS_INCLUIDOS as c}
+									<label class={`rounded-xl border p-3 flex items-center gap-2.5 cursor-pointer min-w-0 ${d[c.k] ? 'border-blue-200 bg-blue-50/50' : 'border-amber-200 bg-amber-50/40'}`}>
+										<input type="checkbox" class="accent-blue-600 w-4 h-4 shrink-0" bind:checked={d[c.k]} />
+										<i class={`fas ${c.i} text-slate-500 shrink-0`}></i>
+										<span class="text-xs min-w-0"><b class="text-slate-800">{c.t}:</b> <span class={d[c.k] ? 'text-blue-700' : 'text-amber-700 font-semibold'}>{d[c.k] ? 'contratista' : 'CONSTRUNI'}</span></span>
+									</label>
+								{/each}
+							</div>
+							<div class="mt-3 rounded-xl border border-slate-200 p-3 min-w-0">
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<div class="flex items-start gap-2.5 min-w-0 flex-1">
+										<span class="w-9 h-9 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0"><i class="fas fa-truck-ramp-box"></i></span>
+										<div class="min-w-0"><div class="text-xs font-bold text-slate-800">Suministro de CONSTRUNI <span class="font-normal text-slate-400">(si aplica)</span></div><p class="text-[10px] text-slate-500">Materiales que la empresa entregará para la ejecución del trabajo. No forman parte del precio del subcontrato.</p></div>
+									</div>
+									<button type="button" onclick={() => (d.suministros = [...d.suministros, suministroVacio()])} class="h-8 px-3 rounded-lg border border-blue-200 text-xs font-semibold text-blue-700 hover:bg-blue-50 whitespace-nowrap"><i class="fas fa-plus mr-1"></i>Agregar suministro</button>
+								</div>
+								{#if d.suministros.length}
+									<div class="overflow-x-auto mt-3">
+										<table class="w-full text-xs">
+											<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-1.5 [&_th]:whitespace-nowrap"><th class="w-7">N°</th><th>Descripción</th><th class="w-24">Unidad</th><th class="w-24 text-right">Cantidad</th><th>Observación</th><th class="w-9 text-center">Acc.</th></tr></thead>
+											<tbody>
+												{#each d.suministros as x, i}
+													<tr class="border-t border-slate-100 [&_td]:px-1.5 [&_td]:py-1.5">
+														<td class="text-slate-500">{i + 1}</td>
+														<td><input class="h-8 w-full min-w-[10rem] rounded-lg border border-slate-200 px-2" bind:value={x.descripcion} maxlength="200" placeholder="Material o insumo" /></td>
+														<td>{@render selUnidad(x.unidad, (v) => (x.unidad = v))}</td>
+														<td><input class="h-8 w-full min-w-[5rem] rounded-lg border border-slate-200 px-2 text-right tabular-nums" type="number" min="0" step="0.01" bind:value={x.cantidad} /></td>
+														<td><input class="h-8 w-full min-w-[8rem] rounded-lg border border-slate-200 px-2" bind:value={x.observacion} maxlength="200" placeholder="Opcional" /></td>
+														<td class="text-center"><button type="button" onclick={() => (d.suministros = quitar(d.suministros, i))} class="w-7 h-7 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50" aria-label="Quitar suministro"><i class="fas fa-trash-can"></i></button></td>
+													</tr>
+												{/each}
+											</tbody>
+										</table>
+									</div>
+								{/if}
+							</div>
+						</section>
+
+						<!-- Tributario, moneda, comprobante y condiciones -->
+						<section class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+							<div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+								<div class={LB}><span><i class="fas fa-percent text-slate-400 mr-1"></i>Tratamiento tributario</span><SelectConSaldo options={TRATAMIENTOS_TRIBUTARIOS} value={d.tratamiento_tributario} onchange={(v) => (d.tratamiento_tributario = v as DatosContrato['tratamiento_tributario'])} /></div>
+								<div class={LB}><span><i class="fas fa-money-bill-wave text-slate-400 mr-1"></i>Moneda del contrato *</span><SelectConSaldo options={[{ value: 'PEN', label: 'Soles (S/)' }, { value: 'USD', label: 'Dólares (US$)' }]} value={d.moneda} onchange={(v) => (d.moneda = v as 'PEN' | 'USD')} /></div>
+								<div class={LB}><span><i class="fas fa-receipt text-slate-400 mr-1"></i>Comprobante de pago</span><SelectConSaldo options={COMPROBANTES_PAGO} value={d.comprobante_pago} onchange={(v) => (d.comprobante_pago = v as DatosContrato['comprobante_pago'])} /></div>
+							</div>
+							<label class={`${LB} mt-4`}>
+								<span>Condiciones especiales y observaciones <span class="block font-normal text-[10px] text-slate-400">Indica condiciones adicionales relacionadas a los pagos, costos u otros aspectos del contrato.</span></span>
+								<textarea class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-normal" rows="3" maxlength={TOPE_CONDICIONES_PAGO} bind:value={d.condiciones_pago} placeholder="Ej. Condiciones de valorización, penalidades por retraso, consideraciones específicas, etc."></textarea>
+							</label>
+							<div class="text-right text-[10px] text-slate-400 mt-1">{(d.condiciones_pago ?? '').length}/{TOPE_CONDICIONES_PAGO}</div>
+						</section>
+					</div>
+
+					<!-- Resumen de pagos y consideraciones -->
+					<aside class="flex flex-col gap-4 min-w-0">
+						<section class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+							<h3 class="text-sm font-bold text-blue-700">Resumen de pagos</h3>
+							<p class="text-[10px] text-slate-500 mb-2">Cálculos referenciales en base al monto contractual.</p>
+							<dl class="text-xs divide-y divide-slate-100">
+								<div class="flex justify-between gap-3 py-2"><dt class="font-semibold text-slate-700">Monto contractual estimado</dt><dd class="font-bold text-slate-800 tabular-nums whitespace-nowrap">{fmt(t.total)}</dd></div>
+								<div class="flex justify-between gap-3 py-2"><dt class="min-w-0"><span class="block font-semibold text-slate-700">Adelanto ({Number(d.adelanto_pct) || 0}%)</span><span class="block text-[10px] text-slate-400">Se entrega al inicio del contrato.</span></dt><dd class="font-semibold text-emerald-700 tabular-nums whitespace-nowrap">{fmt(t.adelanto)}</dd></div>
+								<div class="flex justify-between gap-3 py-2"><dt class="min-w-0"><span class="block font-semibold text-slate-700">Retención de garantía ({Number(d.retencion_pct) || 0}%)</span><span class="block text-[10px] text-slate-400">Se deduce de cada pago.</span></dt><dd class="font-semibold text-amber-700 tabular-nums whitespace-nowrap">{fmt(t.retencion)}</dd></div>
+							</dl>
+							<div class="mt-2 rounded-xl bg-blue-50 border border-blue-100 p-3 flex items-center justify-between gap-3">
+								<div class="min-w-0"><div class="text-xs font-bold text-slate-800">Saldo contractual después del adelanto</div><div class="text-[10px] text-slate-500">Monto pendiente de valorizar (sin considerar la retención de garantía).</div></div>
+								<div class="text-base font-bold text-blue-800 tabular-nums whitespace-nowrap">{fmt(saldoTrasAdelanto)}</div>
+							</div>
+							<p class="mt-3 text-[10px] text-slate-500 flex gap-1.5"><i class="fas fa-circle-info text-blue-500 mt-0.5"></i>Los montos de adelanto y retención son deducciones sobre los pagos. No modifican el monto contractual del subcontrato.</p>
+						</section>
+						<section class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+							<h3 class="text-sm font-bold text-slate-800 mb-2">Consideraciones importantes</h3>
+							<ul class="flex flex-col gap-2 text-[11px] text-slate-600">
+								{#each CONSIDERACIONES_PAGO as c}
+									<li class="flex gap-2"><i class="fas fa-circle-check text-emerald-500 mt-0.5"></i><span class="min-w-0">{c}</span></li>
+								{/each}
+							</ul>
+						</section>
+					</aside>
+				</div>
+			</div>
 		{:else if paso === 2}
 			<!-- Paso 2: Tipo y Condiciones del Subcontrato (diseño de la clienta) -->
 			<div id="paso-2" class="p-4 sm:p-6 flex flex-col gap-4">
@@ -1201,6 +1439,17 @@
 		}
 		.p3-tres {
 			grid-template-columns: repeat(3, minmax(0, 1fr));
+		}
+	}
+	.p4-grid {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 1rem;
+		align-items: start;
+	}
+	@media (min-width: 1280px) {
+		.p4-grid {
+			grid-template-columns: minmax(0, 1fr) minmax(16rem, 20rem);
 		}
 	}
 	@media (min-width: 768px) {
