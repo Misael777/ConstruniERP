@@ -3,7 +3,8 @@
 	import { goto } from '$app/navigation';
 	import { getFechaLocalHoy } from '$lib/shared/dateUtils';
 	import { supabase } from '$lib/supabaseClient';
-	import { X, Loader2, ShieldCheck, ShieldOff, Lock, Pencil, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, CloudUpload, Info, Trash2, Plus, ListTree, FileText, RefreshCw, User, Eye, Paperclip } from '@lucide/svelte';
+	import { X, Loader2, ShieldCheck, ShieldOff, Lock, Pencil, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, CloudUpload, Info, Trash2, Plus, ListTree, FileText, RefreshCw, User, Eye, Paperclip, ArrowLeftRight, Wallet } from '@lucide/svelte';
+	import { getOrCrearCentroCostoParaEntidad, sincronizarTipoCentroCostoProveedor } from '$lib/modules/centro-costos/services/centroCostos.service';
 	import { toast } from '$lib/stores/toast';
 	import { conexion, verificarConexion } from '$lib/stores/conexion.svelte';
 	import { confirmar } from '$lib/stores/confirmDialog.svelte';
@@ -12,6 +13,7 @@
 	import { FIELDS_CONFIG, necesitaTipoCambio } from '$lib/modules/transacciones/config/transaccion.config';
 	import {
 		createTransaccion,
+		deleteTransaccion,
 		updateTransaccion,
 		aprobarTransaccion,
 		desaprobarTransaccion,
@@ -656,6 +658,10 @@
 			numeroReciboPagoProveedor = transaccion?.num_recibo_pago_proveedor ?? null;
 			limpiarCuentaVinculada();
 			vinculoQuitado = false;
+			reiniciarFinanciado();
+			idempotencyKeyInterna = crypto.randomUUID();
+			nuevaEntidadTipo = null;
+			ayudaAlcanceFija = false;
 			// Ticket #109 (Android, imagen compartida desde WhatsApp/Yape): el OCR se lanzaba DENTRO de este efecto y su
 			// parte síncrona lee y escribe estado reactivo (el aviso "Leyendo el comprobante…", el registro de
 			// diagnóstico) — Svelte lo tomaba como dependencia, el efecto se volvía a ejecutar y relanzaba el OCR cada
@@ -1525,8 +1531,20 @@
 		revalidate();
 	}
 
+	// A pedido de la clienta: la Descripción es obligatoria al crear Ingresos y Egresos externos.
+	const descripcionObligatoria = $derived(
+		mode === 'create' && formValues.tipo_alcance === 'externa' && (formValues.tipo === 'ingreso' || formValues.tipo === 'egreso')
+	);
+
 	function revalidate() {
-		fieldErrors = validatePayload(FIELDS_CONFIG, formValues);
+		const errores = validatePayload(FIELDS_CONFIG, formValues);
+		if (descripcionObligatoria && !String(formValues.descripcion ?? '').trim()) errores.descripcion = 'Descripción es obligatoria';
+		// Con las etiquetas en forma de pregunta (ver labelFor), el aviso genérico "Centro de costo origen es
+		// obligatorio" ya no coincide con lo que se ve en pantalla.
+		for (const campo of FIELDS_CONFIG) {
+			if (errores[campo.key] === campo.label + " es obligatorio" && labelFor(campo as (typeof formFields)[number]) !== campo.label) errores[campo.key] = 'Este campo es obligatorio';
+		}
+		fieldErrors = errores;
 	}
 
 	const hasErrors = $derived(Object.keys(fieldErrors).length > 0);
@@ -2102,7 +2120,14 @@
 		listasAbiertoAnterior = open;
 		if (abriendo) {
 			centroCostoClientesCargado = true;
-			Promise.all([
+			void cargarListasCentros();
+		}
+	});
+
+	/** Listas de centros de costo del formulario; también se recarga al registrar un cliente/proveedor nuevo desde aquí. */
+	function cargarListasCentros(): Promise<void> {
+		{
+			return Promise.all([
 				getCentroCostoOptionsClientes(supabase),
 				getCentroCostoClienteIdMap(supabase),
 				getCentroCostoOptionsProveedores(supabase),
@@ -2126,7 +2151,7 @@
 				})
 				.catch((err) => console.error('[TransaccionModal] No se pudo cargar la lista de clientes/proveedores/subcontratistas/empleados/proyectos:', err));
 		}
-	});
+	}
 
 	// "Clase" (Proveedores/Empleados/Cliente/Otro) — dropdown propio, SOLO en Egreso+Externa, entre
 	// Centro de Costo Origen y Destino (a pedido explícito del usuario): clasifica qué "Cuenta Interna"
@@ -2774,7 +2799,7 @@
 			// nunca recibió ningún Ingreso), cae de vuelta a TODAS las cuentas registradas, para no dejar
 			// el campo sin opciones.
 			if ((formValues.tipo === 'egreso' || bloqueadoPorInterna) && cuentasBancoIngresosOrigen.length > 0) {
-				const filtradas = todas.filter((o) => cuentasBancoIngresosOrigen.includes(o.value));
+				const filtradas = todas.filter((o) => cuentasBancoIngresosOrigen.includes(o.value) || o.value === cuentaFinanciada);
 				if (filtradas.length > 0) return filtradas;
 			}
 			return todas;
@@ -2804,6 +2829,8 @@
 		if (field.key === 'categoria' && esProyectoDeObra && formValues.tipo === 'egreso') return CATEGORIA_OBRA_EGRESO;
 		if (field.key === 'categoria' && esCorporativo && formValues.tipo === 'ingreso') return CATEGORIA_CORPORATIVO_INGRESO;
 		if (field.key === 'categoria' && esCorporativo && formValues.tipo === 'egreso') return CATEGORIA_CORPORATIVO_EGRESO;
+		// En Interna el Tipo se fija en "Transferencia" (bloqueado) — sin esta opción el campo se veía vacío.
+		if (field.key === 'tipo' && formValues.tipo_alcance === 'interna') return [{ value: 'transferencia', label: 'Transferencia' }];
 		if (field.optionsWhen) return field.optionsWhen(formValues);
 		return (field.optionsSource && dynamicOptions[field.key]) || field.options || [];
 	}
@@ -2943,11 +2970,25 @@
 			if (field.key === 'id_centro_costo_origen') return 'Prestamista';
 			if (field.key === 'id_centro_costo_destino') return 'Prestatario';
 		}
+		// A pedido de la clienta (capacitación 22/12/2026): los términos "centro de costo origen/destino"
+		// y "cuenta origen/destino" resultaban muy técnicos — se reemplazan por preguntas simples.
+		if (formValues.tipo_alcance === 'interna') {
+			if (field.key === 'id_centro_costo_origen') return '¿Quién entrega el dinero?';
+			if (field.key === 'id_centro_costo_destino') return '¿Quién recibe el dinero?';
+			if (field.key === 'cuente_origen') return '¿De qué cuenta sale?';
+			if (field.key === 'cuente_destino') return '¿A qué cuenta ingresa?';
+		}
 		if (formValues.tipo === 'ingreso' && formValues.tipo_alcance === 'externa') {
-			// A pedido explícito del usuario: ya no es necesariamente un cliente (el campo ahora ofrece
-			// TODOS los centros de costo, ver optionsFor), así que la etiqueta pasa a ser más genérica.
-			if (field.key === 'id_centro_costo_origen') return 'Persona/Empresa';
-			if (field.key === 'id_centro_costo_destino') return 'Proyecto';
+			if (field.key === 'id_centro_costo_origen') return '¿Quién realiza el pago?';
+			if (field.key === 'id_centro_costo_destino') return '¿A qué proyecto o área corresponde?';
+			if (field.key === 'cuente_destino') return '¿A qué cuenta ingresa el dinero?';
+			if (field.key === 'cuente_origen') return '¿Desde qué cuenta paga el cliente?';
+		}
+		if (formValues.tipo === 'egreso' && formValues.tipo_alcance === 'externa') {
+			if (field.key === 'id_centro_costo_origen') return '¿A qué proyecto o área corresponde el pago?';
+			if (field.key === 'id_centro_costo_destino') return '¿A quién se le paga?';
+			if (field.key === 'cuente_origen') return '¿Desde qué cuenta se paga?';
+			if (field.key === 'cuente_destino') return '¿A qué cuenta se le paga?';
 		}
 		return field.label;
 	}
@@ -2984,10 +3025,272 @@
 		}
 	}
 
+	// ── Egreso "¿Financiado por otro proyecto o área?" (pedido de la clienta, 22/12/2026) ──────────────
+	// Antes se registraba primero la Transacción Interna (préstamo/inyección) y después el Egreso, repitiendo
+	// fecha, monto, proyecto y cuenta. Con "Sí" el formulario pasa a un paso 1 (la interna); "Siguiente" vuelve
+	// al egreso con esos datos ya puestos y "Crear" registra las dos juntas. Nada se guarda antes de ese clic, y
+	// si el egreso falla, la interna recién creada se elimina (ver handleSubmit).
+	let financiado = $state<'no' | 'si'>('no');
+	let pasoFinanciado = $state<1 | 2>(2);
+	let borradorExterna = $state<Record<string, string> | null>(null);
+	let claseExternaGuardada = $state<ClaseDestino>('');
+	let borradorInterna = $state<Record<string, string> | null>(null);
+	let boucherFinanciado = $state<DatosComprobanteInterno | null>(null);
+	let idempotencyKeyInterna = $state('');
+	const enPasoInterna = $derived(financiado === 'si' && pasoFinanciado === 1);
+	const puedeFinanciar = $derived(
+		mode === 'create' &&
+			!onConfirm &&
+			!bloqueadaPorAprobacion &&
+			colaArchivos.length <= 1 &&
+			formValues.tipo_alcance === 'externa' &&
+			formValues.tipo === 'egreso' &&
+			!esPrestamoOtorgadoEgreso
+	);
+	/** Cuenta a la que llega la interna: se ofrece en "¿Desde qué cuenta se paga?" aunque todavía no tenga ingresos. */
+	const cuentaFinanciada = $derived(financiado === 'si' && pasoFinanciado === 2 ? String(borradorInterna?.cuente_destino ?? '') : '');
+
+	function reiniciarFinanciado() {
+		financiado = 'no';
+		pasoFinanciado = 2;
+		borradorExterna = null;
+		claseExternaGuardada = '';
+		borradorInterna = null;
+		boucherFinanciado = null;
+	}
+
+	/** Paso 1: guarda el egreso como borrador y muestra la interna (la primera vez, con fecha, monto y el
+	 * proyecto que recibe ya tomados del egreso). */
+	function irAPasoInterna() {
+		borradorExterna = { ...formValues };
+		claseExternaGuardada = claseDestino;
+		formValues = borradorInterna
+			? { ...borradorInterna }
+			: {
+					...formValues,
+					tipo_alcance: 'interna',
+					tipo: 'transferencia',
+					categoria: '',
+					id_centro_costo_origen: '',
+					id_centro_costo_destino: formValues.id_centro_costo_origen ?? '',
+					cuente_origen: '',
+					cuente_destino: '',
+					tipo_documento: '',
+					documento_pendiente: 'no',
+					descripcion: '',
+					num_operacion: comprobanteInternoNumero ? String(comprobanteInternoNumero).padStart(4, '0') : ''
+				};
+		financiado = 'si';
+		pasoFinanciado = 1;
+		fieldErrors = {};
+	}
+
+	/** "Siguiente": valida la interna y vuelve al egreso con el proyecto, la cuenta, la fecha y el monto ya puestos. */
+	async function siguienteFinanciado() {
+		revalidate();
+		if (hasErrors) {
+			toast.error('Completa los datos de la transferencia interna antes de continuar.');
+			return;
+		}
+		if (String(formValues.id_centro_costo_origen) === String(formValues.id_centro_costo_destino)) {
+			toast.error('Quién entrega y quién recibe el dinero no pueden ser el mismo proyecto o área.');
+			return;
+		}
+		try {
+			if (!comprobanteInternoNumero) comprobanteInternoNumero = await getSiguienteNumeroComprobanteInterno(supabase);
+		} catch {
+			toast.error('No se pudo reservar el N° del comprobante interno. Inténtalo de nuevo.');
+			return;
+		}
+		boucherFinanciado = construirDatosBoucherInterna(comprobanteInternoNumero!);
+		const interna = { ...formValues };
+		borradorInterna = interna;
+		const externa = borradorExterna ?? {};
+		formValues = {
+			...externa,
+			id_centro_costo_origen: interna.id_centro_costo_destino,
+			cuente_origen: interna.cuente_destino,
+			fecha: externa.fecha || interna.fecha,
+			monto_total: externa.monto_total || interna.monto_total,
+			tipo_moneda: interna.tipo_moneda || externa.tipo_moneda
+		};
+		claseDestino = claseExternaGuardada;
+		pasoFinanciado = 2;
+		revalidate();
+	}
+
+	/** "No": descarta la interna; si se estaba en el paso 1, recupera el egreso tal como estaba. */
+	function cancelarFinanciado() {
+		if (pasoFinanciado === 1 && borradorExterna) {
+			formValues = { ...borradorExterna };
+			claseDestino = claseExternaGuardada;
+		}
+		reiniciarFinanciado();
+		revalidate();
+	}
+
+	// Si en el paso 2 el formulario deja de ser un Egreso externo, el financiamiento ya no aplica.
+	$effect(() => {
+		if (financiado === 'si' && pasoFinanciado === 2 && !puedeFinanciar) {
+			untrack(() => {
+				reiniciarFinanciado();
+				toast.info('Se quitó el financiamiento: solo aplica a Egresos externos.');
+			});
+		}
+	});
+
+	/** Crea la Transacción Interna del paso 1, con su comprobante autogenerado. Devuelve su id, o null si falló. */
+	async function crearInternaFinanciada(descripcionEgreso: string): Promise<number | null> {
+		const interna = borradorInterna!;
+		const datos = boucherFinanciado!;
+		const base64 = await generarComprobanteTransferenciaInternaBase64(datos, true);
+		const archivo = new File([base64ToUint8Array(base64)], `RECIBO-TRANSFERENCIA-INTERNA-${String(datos.numero).padStart(4, '0')}.pdf`, { type: 'application/pdf' });
+		const subido = await subirArchivo(archivo, `comprobante-autogenerado-temp-${Date.now()}`);
+		const { data: userData } = await supabase.auth.getUser();
+		const payload = {
+			...interna,
+			descripcion: String(interna.descripcion ?? '').trim() || `Financia egreso: ${descripcionEgreso.trim()}`,
+			comprobante_url: null,
+			comprobante_autogenerado_url: subido.url,
+			num_comprobante_interno: datos.numero,
+			num_recibo_pago: null,
+			num_recibo_pago_no_efectivo: null,
+			num_recibo_pago_proveedor: null
+		};
+		const result = await createTransaccion(supabase, payload, userData?.user?.email ?? null, permisosState.userName || null, idempotencyKeyInterna);
+		if (!result.success) {
+			await borrarArchivo(subido.fileId).catch(() => {});
+			toast.error(`No se registró nada. Transferencia interna: ${result.message ?? 'error al guardar'}`);
+			return null;
+		}
+		const id = Number((result.data as any)?.id_transaccion ?? 0);
+		if (id) await renombrarArchivo(subido.fileId, `comprobante-autogenerado-${id}.pdf`).catch(() => {});
+		return id || null;
+	}
+
+	/** El egreso falló después de crear la interna: se elimina, para no dejar el proceso a medias. */
+	async function revertirInternaFinanciada(id: number) {
+		idempotencyKeyInterna = crypto.randomUUID();
+		const result = await deleteTransaccion(supabase, id, isAdmin());
+		if (!result.success) {
+			toast.error(`El egreso no se guardó y la transferencia interna N° ${id} no se pudo eliminar sola. Elimínala desde Transacciones. (${result.message})`);
+		}
+	}
+
+	// ── Registrar un cliente (Ingreso, solo nombre) o proveedor (Egreso, con RUC) sin salir del formulario ──
+	let nuevaEntidadTipo = $state<'cliente' | 'proveedor' | null>(null);
+	let nuevoNombre = $state('');
+	let nuevoRuc = $state('');
+	let nuevaEntidadError = $state('');
+	let guardandoEntidad = $state(false);
+	const puedeCrearCliente = $derived(
+		!bloqueadaPorAprobacion && !onConfirm && formValues.tipo_alcance === 'externa' && formValues.tipo === 'ingreso' && !lockedFields.includes('id_centro_costo_origen')
+	);
+	const puedeCrearProveedor = $derived(
+		!bloqueadaPorAprobacion && !onConfirm && formValues.tipo_alcance === 'externa' && formValues.tipo === 'egreso' && !lockedFields.includes('id_centro_costo_destino')
+	);
+
+	function abrirNuevaEntidad(tipo: 'cliente' | 'proveedor') {
+		nuevaEntidadTipo = tipo;
+		nuevoNombre = '';
+		nuevoRuc = '';
+		nuevaEntidadError = '';
+	}
+
+	async function guardarNuevaEntidad() {
+		const tipo = nuevaEntidadTipo;
+		if (!tipo || guardandoEntidad) return;
+		const nombre = nuevoNombre.trim().toUpperCase();
+		const ruc = nuevoRuc.replace(/\D/g, '');
+		if (!nombre) {
+			nuevaEntidadError = tipo === 'cliente' ? 'Escribe el nombre del cliente.' : 'Escribe la razón social del proveedor.';
+			return;
+		}
+		if (tipo === 'proveedor' && ruc.length !== 11) {
+			nuevaEntidadError = 'El RUC es obligatorio y debe tener 11 dígitos.';
+			return;
+		}
+		guardandoEntidad = true;
+		nuevaEntidadError = '';
+		try {
+			let idEntidad: number;
+			let yaExistia = false;
+			if (tipo === 'cliente') {
+				const { data: existente } = await supabase.from('cliente').select('id_cliente, estado').eq('nombre', nombre).limit(1).maybeSingle();
+				if (existente && existente.estado !== 'activo') throw new Error('Ese cliente ya existe pero está dado de baja. Restáuralo en Clientes.');
+				if (existente) {
+					idEntidad = existente.id_cliente;
+					yaExistia = true;
+				} else {
+					const { data, error } = await supabase.from('cliente').insert({ nombre }).select('id_cliente').single();
+					if (error) throw error;
+					idEntidad = data.id_cliente;
+				}
+			} else {
+				const { data: existente } = await supabase.from('proveedor').select('id_proveedor, estado').eq('ruc', ruc).limit(1).maybeSingle();
+				if (existente && existente.estado !== 'activo') throw new Error('Ese RUC ya está registrado pero dado de baja. Restáuralo en Proveedores.');
+				if (existente) {
+					idEntidad = existente.id_proveedor;
+					yaExistia = true;
+				} else {
+					const { data, error } = await supabase.from('proveedor').insert({ razon_social: nombre, ruc }).select('id_proveedor').single();
+					if (error) throw error;
+					idEntidad = data.id_proveedor;
+				}
+			}
+			const idCentro = await getOrCrearCentroCostoParaEntidad(supabase, tipo, idEntidad, nombre);
+			if (!idCentro) throw new Error('Se registró, pero no se pudo crear su centro de costo. Vuelve a intentarlo.');
+			if (tipo === 'proveedor' && !yaExistia) await sincronizarTipoCentroCostoProveedor(supabase, idEntidad, null);
+			await cargarListasCentros();
+			if (tipo === 'cliente') {
+				handleInput('id_centro_costo_origen', String(idCentro));
+			} else {
+				if (!claseDestino) handleClaseDestinoChange('proveedores');
+				handleInput('id_centro_costo_destino', String(idCentro));
+			}
+			toast.success(
+				yaExistia
+					? `${tipo === 'cliente' ? 'El cliente' : 'El proveedor'} ya estaba registrado: quedó seleccionado.`
+					: `${tipo === 'cliente' ? 'Cliente' : 'Proveedor'} registrado y seleccionado.`
+			);
+			nuevaEntidadTipo = null;
+		} catch (err: any) {
+			nuevaEntidadError = err?.message ?? 'No se pudo registrar.';
+		} finally {
+			guardandoEntidad = false;
+		}
+	}
+
+	function onNuevaEntidadKeydown(e: KeyboardEvent) {
+		// Enter no debe enviar el formulario de la transacción.
+		if (e.key === 'Enter') {
+			e.preventDefault();
+			void guardarNuevaEntidad();
+		}
+	}
+
+	// ── Ayuda emergente de "Alcance de la Transacción" (pedido de la clienta) ──
+	const AYUDA_ALCANCE = {
+		interna: { titulo: 'Transacción interna', texto: 'Movimiento de dinero entre centros de costo (préstamo o inyección de capital).' },
+		externa: { titulo: 'Transacción externa', texto: 'Ingreso o egreso propio de un centro de costo (obra, consultoría o corporativo).' }
+	} as const;
+	let ayudaAlcanceHover = $state<'interna' | 'externa' | null>(null);
+	let ayudaAlcanceFija = $state(false);
+	const ayudaAlcanceVisible = $derived<'interna' | 'externa' | null>(
+		ayudaAlcanceHover ?? (ayudaAlcanceFija ? (formValues.tipo_alcance === 'externa' ? 'externa' : 'interna') : null)
+	);
+	const alcanceBloqueado = $derived(bloqueadaPorAprobacion || alcanceForzadoExterna || financiado === 'si');
+	/** Ingreso externo: la cuenta del cliente (texto libre) pasa a "Otros campos", como en la maqueta de la clienta. */
+	const cuentaOrigenAOtros = $derived(formValues.tipo_alcance === 'externa' && formValues.tipo === 'ingreso' && !cuentaOrigenEsBancaria);
+
 	async function handleSubmit(event: SubmitEvent) {
 		event.preventDefault();
 		if (bloqueadaPorAprobacion) {
 			toast.error('No se puede modificar: el comprobante ya fue aprobado. Un administrador debe quitar la aprobación primero.');
+			return;
+		}
+		if (enPasoInterna) {
+			await siguienteFinanciado();
 			return;
 		}
 		if (sinCuentasSeraEfectivo && String(formValues.medio_pago ?? '') !== '1') {
@@ -3129,7 +3432,13 @@
 		}
 
 		submitting = true;
+		let idInternaFinanciada: number | null = null;
+		let externaGuardada = false;
 		try {
+			if (financiado === 'si' && borradorInterna && boucherFinanciado) {
+				idInternaFinanciada = await crearInternaFinanciada(String(formValues.descripcion ?? ''));
+				if (!idInternaFinanciada) return;
+			}
 			// El PDF de verdad (html2canvas/jsPDF) del comprobante autogenerado que aplique se arma acá,
 			// justo antes de guardar/actualizar, y SIN la marca de agua "BORRADOR" (esa solo va en la vista
 			// previa HTML, nunca en el archivo real). Devuelve null solo si ningún tipo de comprobante
@@ -3190,7 +3499,7 @@
 				...formValues,
 				comprobante_url: finalComprobanteUrl,
 				comprobante_autogenerado_url: finalComprobanteAutogeneradoUrl,
-				num_comprobante_interno: comprobanteInternoNumero,
+				num_comprobante_interno: financiado === 'si' ? null : comprobanteInternoNumero,
 				num_recibo_pago: numeroReciboPago,
 				num_recibo_pago_no_efectivo: numeroReciboPagoNoEfectivo,
 				num_recibo_pago_proveedor: numeroReciboPagoProveedor
@@ -3227,6 +3536,12 @@
 			}
 
 			if (result.success) {
+				externaGuardada = true;
+				if (idInternaFinanciada) {
+					toast.success(`Transferencia interna N° ${idInternaFinanciada} registrada junto con el egreso.`);
+					reiniciarFinanciado();
+					idempotencyKeyInterna = crypto.randomUUID();
+				}
 				// Categoría Detracción: relación con la transacción que la genera (fn_crear_transaccion inserta columnas fijas).
 				const idGuardada = Number((result.data as any)?.id_transaccion ?? transaccion?.id_transaccion ?? 0);
 				const origenNuevo = esDetraccion && idOrigenDetraccion ? Number(idOrigenDetraccion) : null;
@@ -3365,10 +3680,12 @@
 					}
 				}
 			} else {
+				if (idInternaFinanciada) await revertirInternaFinanciada(idInternaFinanciada);
 				toast.error(result.message ?? 'Ocurrió un error al guardar');
 				if (result.errors) fieldErrors = { ...fieldErrors, ...result.errors };
 			}
 		} catch (err: any) {
+			if (idInternaFinanciada && !externaGuardada) await revertirInternaFinanciada(idInternaFinanciada);
 			toast.error(err?.message ?? 'Ocurrió un error inesperado');
 		} finally {
 			submitting = false;
@@ -3376,6 +3693,22 @@
 	}
 </script>
 
+<!-- Descripción: arriba en Ingreso/Egreso, en "Otros campos" para las internas. -->
+{#snippet descripcionBloque(filas: number)}
+	<div>
+		<label for="tr-descripcion" class="block text-sm font-bold text-[#0f3b5e] mb-1">{descripcionField.label}{#if descripcionObligatoria}<span class="text-red-500"> *</span>{/if}</label>
+		<textarea
+			id="tr-descripcion"
+			rows={filas}
+			value={formValues.descripcion}
+			disabled={bloqueadaPorAprobacion}
+			oninput={(e) => handleInput('descripcion', (e.target as HTMLTextAreaElement).value)}
+			placeholder={descripcionField.placeholder}
+			class={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 disabled:opacity-60 disabled:bg-slate-50 resize-none ${fieldErrors.descripcion ? 'border-red-400 focus:ring-red-200' : 'border-slate-300 focus:ring-blue-200'}`}
+		></textarea>
+		{#if fieldErrors.descripcion}<p class="mt-1 text-xs text-red-600">{fieldErrors.descripcion}</p>{/if}
+	</div>
+{/snippet}
 <!-- "Vincular con Cuenta por Pagar/Cobrar" — rediseño 11/11/2026: va junto a Tipo (antes vivía escondido en
      "Otros campos"). Busca en todos los centros de costo mientras no haya uno elegido; al elegir una cuenta
      se fija su centro de costo (ver seleccionarCuentaVinculada). -->
@@ -3516,7 +3849,7 @@
 {:else if esCuentaPropiaBancaria && medioPagoEsEfectivo}
 			<p class="hidden sm:block mt-1 text-xs text-slate-400">Primero las cuentas de Efectivo; si eliges una cuenta bancaria, el Medio de pago pasa a "Transferencia bancaria".</p>
 		{:else if field.key === 'cuente_origen' && cuentaOrigenEsBancaria && (formValues.tipo === 'egreso' || bloqueadoPorInterna) && cuentasBancoIngresosOrigen.length > 0}
-			<p class="hidden sm:block mt-1 text-xs text-slate-400">Solo cuentas que recibieron dinero de este Centro de Costo Origen (Ingreso o Transacción Interna).</p>
+			<p class="hidden sm:block mt-1 text-xs text-slate-400">Solo cuentas que recibieron dinero del proyecto o área elegido (Ingreso o Transacción Interna).</p>
 		{:else if (field.key === 'cuente_destino' && cuentaDestinoEsBancaria) || (field.key === 'cuente_origen' && cuentaOrigenEsBancaria)}
 			<p class="hidden sm:block mt-1 text-xs text-slate-400">Se elige entre las cuentas bancarias registradas (Finanzas → Cuentas Bancarias).</p>
 		{:else if field.helpText}
@@ -3576,43 +3909,61 @@
 						{/if}
 					{/if}
 
-					<!-- Alcance de la Transacción -->
+					<!-- Alcance de la Transacción — con ayuda emergente (pedido de la clienta): al pasar el mouse por cada
+					     opción, o con el botón (i) en celular, se explica qué es una transacción interna y una externa. -->
 					<div>
 						<span class="flex items-center gap-1 text-xs sm:text-sm leading-tight font-bold text-[#0f3b5e] mb-1">
 							Alcance de la Transacción <span class="text-red-500">*</span>
+							<button
+								type="button"
+								onclick={() => (ayudaAlcanceFija = !ayudaAlcanceFija)}
+								class="ml-1 text-slate-500 hover:text-blue-600"
+								aria-label="¿Qué es una transacción interna y una externa?"
+								title="¿Qué es una transacción interna y una externa?"
+							>
+								<Info size={16} />
+							</button>
 						</span>
-						<div class="grid grid-cols-2 gap-2">
-							<label
-								class={`flex items-center gap-2 px-2.5 sm:px-3 py-2.5 rounded-lg border text-[13px] sm:text-sm leading-tight font-semibold transition-colors cursor-pointer ${bloqueadaPorAprobacion || alcanceForzadoExterna ? 'opacity-60 cursor-not-allowed' : ''} ${formValues.tipo_alcance === 'interna' ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-300 text-slate-600 hover:bg-slate-50'}`}
-							>
-								<input
-									type="radio"
-									name="tipo_alcance"
-									value="interna"
-									checked={formValues.tipo_alcance === 'interna'}
-									disabled={bloqueadaPorAprobacion || alcanceForzadoExterna}
-									onchange={() => handleInput('tipo_alcance', 'interna')}
-									class="accent-blue-600"
-								/>
-								Transacción Interna
-							</label>
-							<label
-								class={`flex items-center gap-2 px-2.5 sm:px-3 py-2.5 rounded-lg border text-[13px] sm:text-sm leading-tight font-semibold transition-colors cursor-pointer ${bloqueadaPorAprobacion || alcanceForzadoExterna ? 'opacity-60 cursor-not-allowed' : ''} ${formValues.tipo_alcance === 'externa' ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-300 text-slate-600 hover:bg-slate-50'}`}
-							>
-								<input
-									type="radio"
-									name="tipo_alcance"
-									value="externa"
-									checked={formValues.tipo_alcance === 'externa'}
-									disabled={bloqueadaPorAprobacion || alcanceForzadoExterna}
-									onchange={() => handleInput('tipo_alcance', 'externa')}
-									class="accent-blue-600"
-								/>
-								Transacción Externa
-								{#if alcanceForzadoExterna}<Lock size={12} class="text-slate-400" />{/if}
-							</label>
+						<div class="relative">
+							<div class="grid grid-cols-2 gap-2">
+								{#each ['interna', 'externa'] as const as alcance (alcance)}
+									<label
+										onmouseenter={() => (ayudaAlcanceHover = alcance)}
+										onmouseleave={() => (ayudaAlcanceHover = null)}
+										class={`flex items-center gap-2 px-2.5 sm:px-3 py-2.5 rounded-lg border text-[13px] sm:text-sm leading-tight font-semibold transition-colors cursor-pointer ${alcanceBloqueado ? 'opacity-60 cursor-not-allowed' : ''} ${formValues.tipo_alcance === alcance ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-300 text-slate-600 hover:bg-slate-50'}`}
+									>
+										<input
+											type="radio"
+											name="tipo_alcance"
+											value={alcance}
+											checked={formValues.tipo_alcance === alcance}
+											disabled={alcanceBloqueado}
+											onchange={() => handleInput('tipo_alcance', alcance)}
+											class="accent-blue-600"
+										/>
+										{alcance === 'interna' ? 'Transacción Interna' : 'Transacción Externa'}
+										{#if alcance === 'externa' && alcanceForzadoExterna}<Lock size={12} class="text-slate-400" />{/if}
+									</label>
+								{/each}
+							</div>
+							{#if ayudaAlcanceVisible}
+								<div
+									role="tooltip"
+									class={`absolute z-30 top-full mt-2 left-0 right-0 sm:w-[26rem] flex items-start gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-lg ${ayudaAlcanceVisible === 'externa' ? 'sm:left-auto' : 'sm:right-auto'}`}
+								>
+									<div class={`shrink-0 w-10 h-10 rounded-lg flex items-center justify-center ${ayudaAlcanceVisible === 'interna' ? 'bg-blue-50 text-blue-600' : 'bg-emerald-50 text-emerald-600'}`}>
+										{#if ayudaAlcanceVisible === 'interna'}<ArrowLeftRight size={20} />{:else}<Wallet size={20} />{/if}
+									</div>
+									<div class="text-sm leading-snug">
+										<p class="font-bold text-[#0f3b5e]">{AYUDA_ALCANCE[ayudaAlcanceVisible].titulo}</p>
+										<p class="text-slate-600">{AYUDA_ALCANCE[ayudaAlcanceVisible].texto}</p>
+									</div>
+								</div>
+							{/if}
 						</div>
-						{#if formValues.tipo_alcance === 'interna'}
+						{#if financiado === 'si'}
+							<p class="mt-1 text-xs text-slate-400">Se fija mientras registras un egreso financiado por otro proyecto o área.</p>
+						{:else if formValues.tipo_alcance === 'interna'}
 							<p class="mt-1 text-xs text-slate-400">Movimiento entre centros de costo propios — el Tipo se fija en "Transferencia".</p>
 						{:else if alcanceForzadoExterna}
 							<p class="mt-1 text-xs text-slate-400">Se fija en "Externa" porque esta transacción es de un Egreso — no se puede cambiar aquí.</p>
@@ -3645,6 +3996,77 @@
 								</span>
 							{/if}
 						</div>
+						{#if enPasoInterna}
+							<div class="mb-3 sm:mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs sm:text-sm text-slate-700">
+								<p>
+									<b>Paso 1 de 2 · Transferencia interna.</b> Indica qué proyecto o área presta o inyecta el dinero y presiona
+									«Siguiente» para completar el egreso. No se registra nada hasta terminar.
+								</p>
+								<button type="button" onclick={cancelarFinanciado} class="font-semibold text-blue-700 hover:underline">Cancelar financiamiento</button>
+							</div>
+						{/if}
+						{#snippet financiadoBloque()}
+							<div>
+								<span class="block text-xs sm:text-sm leading-tight font-bold text-[#0f3b5e] mb-1">
+									¿Financiado por otro proyecto o área?
+									<span class="block text-[11px] sm:text-xs font-normal text-slate-500">(Inyección o préstamo)</span>
+								</span>
+								<div class="inline-flex rounded-lg border border-slate-300 overflow-hidden" role="group" aria-label="¿Financiado por otro proyecto o área?">
+									<button
+										type="button"
+										aria-pressed={financiado === 'si'}
+										onclick={() => financiado !== 'si' && irAPasoInterna()}
+										class={`px-5 py-2 text-sm font-semibold ${financiado === 'si' ? 'bg-[#0f3b5e] text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>Sí</button
+									>
+									<button
+										type="button"
+										aria-pressed={financiado !== 'si'}
+										onclick={() => financiado === 'si' && cancelarFinanciado()}
+										class={`px-5 py-2 text-sm font-semibold border-l border-slate-300 ${financiado !== 'si' ? 'bg-[#0f3b5e] text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>No</button
+									>
+								</div>
+							</div>
+						{/snippet}
+						{#snippet nuevaEntidadBloque(tipo: 'cliente' | 'proveedor')}
+							{#if nuevaEntidadTipo === tipo}
+								<div class="mt-2 flex flex-col gap-2 rounded-lg border border-blue-200 bg-blue-50/60 p-2.5">
+									<p class="text-xs font-bold text-[#0f3b5e]">{tipo === 'cliente' ? 'Nuevo cliente' : 'Nuevo proveedor'}</p>
+									<input
+										type="text"
+										bind:value={nuevoNombre}
+										onkeydown={onNuevaEntidadKeydown}
+										disabled={guardandoEntidad}
+										placeholder={tipo === 'cliente' ? 'Nombre del cliente' : 'Razón social'}
+										aria-label={tipo === 'cliente' ? 'Nombre del cliente' : 'Razón social del proveedor'}
+										class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200"
+									/>
+									{#if tipo === 'proveedor'}
+										<input
+											type="text"
+											inputmode="numeric"
+											maxlength="11"
+											bind:value={nuevoRuc}
+											onkeydown={onNuevaEntidadKeydown}
+											disabled={guardandoEntidad}
+											placeholder="RUC (11 dígitos, obligatorio)"
+											aria-label="RUC del proveedor"
+											class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200"
+										/>
+									{/if}
+									{#if nuevaEntidadError}<p class="text-xs text-red-600">{nuevaEntidadError}</p>{/if}
+									<div class="flex justify-end gap-2">
+										<button type="button" onclick={() => (nuevaEntidadTipo = null)} disabled={guardandoEntidad} class="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-50">Cancelar</button>
+										<button type="button" onclick={guardarNuevaEntidad} disabled={guardandoEntidad} class="px-3 py-1.5 text-xs font-medium rounded-lg bg-[#0f3b5e] text-white hover:bg-[#0c2f4c] disabled:opacity-50">
+											{guardandoEntidad ? 'Guardando…' : tipo === 'cliente' ? 'Registrar cliente' : 'Registrar proveedor'}
+										</button>
+									</div>
+								</div>
+							{:else}
+								<button type="button" onclick={() => abrirNuevaEntidad(tipo)} class="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:underline">
+									<Plus size={12} /> {tipo === 'cliente' ? 'Nuevo cliente' : 'Nuevo proveedor'}
+								</button>
+							{/if}
+						{/snippet}
 						<!-- Rediseño 11/11/2026 (maqueta del cliente): en filas de dos columnas — Tipo | Vincular,
 						     Categoría | Clase, Ver comprobante | Adjuntar nuevo comprobante — y debajo los centros
 						     de costo. En celular todo baja a una columna (los dos botones siguen lado a lado). -->
@@ -3694,15 +4116,22 @@
 													onchange={(v) => (handleClaseDestinoChange(v))}
 												/>
 											</div>
-											<p class="hidden sm:block mt-1 text-xs text-slate-400">Clasifica qué muestra Centro de Costo Destino.</p>
+											<p class="hidden sm:block mt-1 text-xs text-slate-400">Clasifica a quién se le paga.</p>
 										</div>
 							{/snippet}
 							<div class="grid grid-cols-2 gap-x-3 gap-y-3 sm:gap-4 items-end sm:items-start">
 								{@render fieldBlock(tipoField)}
-								{#if formValues.tipo === 'egreso'}{@render claseBloque()}{:else}{@render categoriaBloque()}{/if}
+								{#if puedeFinanciar}{@render financiadoBloque()}{:else if formValues.tipo === 'egreso'}{@render claseBloque()}{:else}{@render categoriaBloque()}{/if}
 							</div>
+							{#if puedeFinanciar}
+								<!-- Maqueta de la clienta (22/12/2026): Tipo | ¿Financiado?, debajo Clase | Categoría y luego el vínculo. -->
+								<div class="grid grid-cols-2 gap-x-3 gap-y-3 sm:gap-4 items-end sm:items-start">
+									{@render claseBloque()}
+									{@render categoriaBloque()}
+								</div>
+							{/if}
 							<div class="grid grid-cols-2 gap-x-3 gap-y-3 sm:gap-4 items-end sm:items-start">
-								{#if formValues.tipo === 'egreso'}{@render categoriaBloque()}{/if}
+								{#if formValues.tipo === 'egreso' && !puedeFinanciar}{@render categoriaBloque()}{/if}
 								{#if muestraVinculo}{@render vinculoBlock()}{/if}
 								{#if muestraVinculo && formValues.tipo !== 'egreso'}
 									<!-- Ticket #156 (rechazo 14/12/2026): nota pedida por la clienta junto al vínculo de un Ingreso. -->
@@ -3712,6 +4141,16 @@
 									</div>
 								{/if}
 							</div>
+								{#if financiado === 'si' && pasoFinanciado === 2 && boucherFinanciado}
+									<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs sm:text-sm text-slate-700">
+										<p>
+											<b>Paso 2 de 2 · Egreso.</b> Al crear se registra también la transferencia interna
+											({borradorInterna?.categoria || 'Préstamo'}) de <b>{boucherFinanciado.origenNombre || boucherFinanciado.origenCodigo}</b> a
+											<b>{boucherFinanciado.destinoNombre || boucherFinanciado.destinoCodigo}</b> por <b>{formatCurrency(boucherFinanciado.monto)}</b>.
+										</p>
+										<button type="button" onclick={irAPasoInterna} disabled={submitting} class="font-semibold text-blue-700 hover:underline disabled:opacity-50">Editar transferencia</button>
+									</div>
+								{/if}
 								{#if esDetraccion}
 									<div>
 										<label for="tr-origen-detraccion" class="text-sm font-bold text-[#0f3b5e] mb-1 block">Transacción que la genera <span class="text-red-500">*</span></label>
@@ -3732,7 +4171,7 @@
 										</p>
 									</div>
 								{/if}
-							<div>
+							<div class:hidden={enPasoInterna}>
 								<p class="block text-xs sm:text-sm leading-tight font-bold text-[#0f3b5e] mb-1">
 									Comprobante de pago
 									{#if formValues.tipo_alcance !== 'interna' && !mostrarBotonReciboPago && !mostrarBotonReciboPagoProveedor}<span class="text-red-500">*</span>{/if}
@@ -3796,16 +4235,22 @@
 								     columnas dejaba un hueco vacío a la derecha, ver pedido del usuario. -->
 								<!-- Rediseño 11/11/2026 (maqueta del cliente): Centro de costo origen y destino a lo ancho,
 								     uno debajo del otro; "Clase" pasó junto a Categoría, arriba. -->
-								<div class="grid grid-cols-1 gap-3 sm:gap-4">
-									{@render fieldBlock(origenField)}
-									{@render fieldBlock(destinoField)}
+								<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+									<div class="min-w-0">
+										{@render fieldBlock(origenField)}
+										{#if puedeCrearCliente}{@render nuevaEntidadBloque('cliente')}{/if}
+									</div>
+									<div class="min-w-0">
+										{@render fieldBlock(destinoField)}
+										{#if puedeCrearProveedor}{@render nuevaEntidadBloque('proveedor')}{/if}
+									</div>
 								</div>
 
 								<!-- 11/11/2026 (maqueta del cliente): cuando Cuenta destino es texto libre (la cuenta/CCI del
 								     tercero, ej. un Egreso a proveedor) va en "Otros campos (opcionales)". Si es una cuenta
 								     bancaria propia (Ingreso, Transferencia interna) se queda acá: mueve el saldo del banco. -->
-								<div class={`grid grid-cols-1 ${cuentaDestinoEsBancaria ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-3 sm:gap-4`}>
-									{@render fieldBlock(cuentaOrigenField)}
+								<div class={`grid grid-cols-1 ${cuentaDestinoEsBancaria && !cuentaOrigenAOtros ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-3 sm:gap-4`}>
+									{#if !cuentaOrigenAOtros}{@render fieldBlock(cuentaOrigenField)}{/if}
 									{#if cuentaDestinoEsBancaria}{@render fieldBlock(cuentaDestinoField)}{/if}
 									<!-- "Tipo de Moneda" movido acá arriba (a pedido explícito del usuario) — siempre
 									     visible (Soles por defecto); "Tipo de Cambio"/"Monto Convertido" siguen más
@@ -4019,7 +4464,7 @@
 								     esos 2 campos ya no caben en la misma fila y bajan a una fila propia debajo. -->
 								{#if formValues.tipo === 'ingreso' || formValues.tipo === 'egreso'}
 									<div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-										<div>
+										<div class={mostrarComprobanteErp && formValues.documento_pendiente !== 'si' ? 'order-last' : ''}>
 											<label for="tr-documento-pendiente" class="text-sm font-bold text-[#0f3b5e] mb-1 block">Documento pendiente</label>
 											<div class="relative">
 												<SelectConSaldo
@@ -4062,6 +4507,8 @@
 													<p class="mt-1 text-xs text-red-600">{fieldErrors.fecha_vencimiento_documento}</p>
 												{/if}
 											</div>
+										{:else if formValues.tipo === 'egreso'}
+											<div class="sm:col-span-2">{@render descripcionBloque(2)}</div>
 										{:else if mostrarComprobanteErp}
 											<div>
 												<label for="tr-tipo-comprobante-erp" class="text-sm font-bold text-[#0f3b5e] mb-1 block whitespace-nowrap">Tipo de Comprobante</label>
@@ -4075,8 +4522,8 @@
 													/>
 												</div>
 											</div>
-											<div>
-												<label for="tr-generar-comprobante-erp" class="text-sm font-bold text-[#0f3b5e] mb-1 block whitespace-nowrap">Generar Comprobante</label>
+											<div class="order-first">
+												<label for="tr-generar-comprobante-erp" class="text-sm font-bold text-[#0f3b5e] mb-1 block whitespace-nowrap">¿Generar comprobante?</label>
 												<div class="relative">
 													<SelectConSaldo
 														id="tr-generar-comprobante-erp"
@@ -4090,6 +4537,10 @@
 											</div>
 										{/if}
 									</div>
+									{#if formValues.tipo === 'ingreso' || formValues.documento_pendiente === 'si'}
+										<!-- Ingreso: la Descripción va debajo (maqueta de la clienta); Egreso con documento pendiente: baja a su propia fila. -->
+										{@render descripcionBloque(2)}
+									{/if}
 									{#if formValues.documento_pendiente === 'si' && mostrarComprobanteErp}
 										<div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
 											<div>
@@ -4105,7 +4556,7 @@
 												</div>
 											</div>
 											<div>
-												<label for="tr-generar-comprobante-erp-2" class="text-sm font-bold text-[#0f3b5e] mb-1 block whitespace-nowrap">Generar Comprobante</label>
+												<label for="tr-generar-comprobante-erp-2" class="text-sm font-bold text-[#0f3b5e] mb-1 block whitespace-nowrap">¿Generar comprobante?</label>
 												<div class="relative">
 													<SelectConSaldo
 														id="tr-generar-comprobante-erp-2"
@@ -4315,6 +4766,7 @@
 									{@render fieldBlock(formaPagoField)}
 									{@render fieldBlock(medioPagoField)}
 									{#if !cuentaDestinoEsBancaria}{@render fieldBlock(cuentaDestinoField)}{/if}
+									{#if cuentaOrigenAOtros}{@render fieldBlock(cuentaOrigenField)}{/if}
 								</div>
 								<!-- Para Consultoría + Egreso, el desglose "Tipo de Gasto" (7 dropdowns) fue
 								     REEMPLAZADO por Categoría en cascada (ver el bloque de Categoría más arriba,
@@ -4338,19 +4790,8 @@
 								     Documento/Monto) vive en la 4ta sección "Comprobantes", más abajo. Descripción/
 								     Estado quedan en 2 columnas (ya no 3, para no dejar un hueco vacío). -->
 								<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-									<div>
-										<label for="tr-descripcion" class="block text-sm font-bold text-[#0f3b5e] mb-1">{descripcionField.label}</label>
-										<textarea
-											id="tr-descripcion"
-											rows="3"
-											value={formValues.descripcion}
-											disabled={bloqueadaPorAprobacion}
-											oninput={(e) => handleInput('descripcion', (e.target as HTMLTextAreaElement).value)}
-											placeholder={descripcionField.placeholder}
-											class="w-full h-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:opacity-60 disabled:bg-slate-50 resize-none"
-										></textarea>
-										{#if fieldErrors.descripcion}<p class="mt-1 text-xs text-red-600">{fieldErrors.descripcion}</p>{/if}
-									</div>
+									<!-- En Ingreso/Egreso la Descripción va arriba, junto a "Documento pendiente" (maqueta de la clienta). -->
+									{#if formValues.tipo !== 'ingreso' && formValues.tipo !== 'egreso'}{@render descripcionBloque(3)}{/if}
 									<div>
 										<span class="block text-sm font-bold text-[#0f3b5e] mb-1">Estado</span>
 										{#if estadoActual === 'anulado'}
@@ -4777,6 +5218,8 @@
 								Sin conexión…
 							{:else if submitting}
 								{uploadingComprobante || uploadingComprobantesPago ? 'Subiendo archivos…' : 'Guardando…'}
+							{:else if enPasoInterna}
+								Siguiente
 							{:else if colaArchivos.length > 1 && colaIndex < colaArchivos.length - 1}
 								Guardar y continuar
 							{:else if esPrestamoCorporativoIngreso}
