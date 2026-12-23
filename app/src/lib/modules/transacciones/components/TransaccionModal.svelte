@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import TransaccionModal from './TransaccionModal.svelte';
+	import { crearSolicitud } from '$lib/modules/aprobaciones/services/aprobaciones.service';
 	import { goto } from '$app/navigation';
 	import { getFechaLocalHoy } from '$lib/shared/dateUtils';
 	import { supabase } from '$lib/supabaseClient';
@@ -660,6 +662,7 @@
 			vinculoQuitado = false;
 			reiniciarFinanciado();
 			idempotencyKeyInterna = crypto.randomUUID();
+			void cargarVinculoFinanciado(mode === 'edit' ? transaccion : null);
 			nuevaEntidadTipo = null;
 			ayudaAlcanceFija = false;
 			// Ticket #109 (Android, imagen compartida desde WhatsApp/Yape): el OCR se lanzaba DENTRO de este efecto y su
@@ -3140,7 +3143,7 @@
 	});
 
 	/** Crea la Transacción Interna del paso 1, con su comprobante autogenerado. Devuelve su id, o null si falló. */
-	async function crearInternaFinanciada(descripcionEgreso: string): Promise<number | null> {
+	async function crearInternaFinanciada(externa: Record<string, any>): Promise<number | null> {
 		const interna = borradorInterna!;
 		const datos = boucherFinanciado!;
 		const base64 = await generarComprobanteTransferenciaInternaBase64(datos, true);
@@ -3149,7 +3152,7 @@
 		const { data: userData } = await supabase.auth.getUser();
 		const payload = {
 			...interna,
-			descripcion: String(interna.descripcion ?? '').trim() || `Financia egreso: ${descripcionEgreso.trim()}`,
+			descripcion: descripcionInternaFinanciada(externa, null),
 			comprobante_url: null,
 			comprobante_autogenerado_url: subido.url,
 			num_comprobante_interno: datos.numero,
@@ -3175,6 +3178,44 @@
 		if (!result.success) {
 			toast.error(`El egreso no se guardó y la transferencia interna N° ${id} no se pudo eliminar sola. Elimínala desde Transacciones. (${result.message})`);
 		}
+	}
+
+	/** Descripción de la interna que financia un egreso (pedido de Romina, 22/12/2026): "Transferencia interna para
+	 * pagar a PORRAS S.A.C., el 22/12/2026 (Transacción externa N° 914), por suministro de acero del proyecto Breña 1."
+	 * El N° del egreso recién se conoce al guardarlo: antes de eso el texto va sin él. */
+	function descripcionInternaFinanciada(externa: Record<string, any>, idExterna: number | null): string {
+		const proveedor = soloNombreCentro(centroCostoOptionsTodos).find((o) => String(o.value) === String(externa.id_centro_costo_destino ?? ''))?.label ?? '';
+		const [a, m, d] = String(externa.fecha ?? '').slice(0, 10).split('-');
+		const fecha = a && m && d ? `${d}/${m}/${a}` : '';
+		let detalle = String(externa.descripcion ?? '').trim().replace(/[.\s]+$/, '');
+		if (/^[A-ZÁÉÍÓÚÑ][a-záéíóúñ]/.test(detalle)) detalle = detalle[0].toLowerCase() + detalle.slice(1);
+		return `Transferencia interna para pagar a ${proveedor || '…'}, el ${fecha || '…'}${idExterna ? ` (Transacción externa N° ${idExterna})` : ''}, por ${detalle || '…'}.`;
+	}
+
+	/** Consulta/edición: la interna muestra el egreso que financia; el egreso, la interna que lo financió. */
+	let idEgresoFinanciado = $state<number | null>(null);
+	let idInternaQueFinancia = $state<number | null>(null);
+	let transaccionVinculadaConsulta = $state<Transaccion | null>(null);
+	async function cargarVinculoFinanciado(t: Transaccion | null) {
+		idEgresoFinanciado = Number((t as any)?.id_transaccion_egreso_financiado ?? 0) || null;
+		idInternaQueFinancia = null;
+		transaccionVinculadaConsulta = null;
+		if (!t || t.tipo !== 'egreso') return;
+		const { data } = await supabase
+			.from('transaccion')
+			.select('id_transaccion')
+			.eq('id_transaccion_egreso_financiado', t.id_transaccion)
+			.eq('estado', 'activo')
+			.limit(1);
+		if (transaccion?.id_transaccion === t.id_transaccion) idInternaQueFinancia = Number(data?.[0]?.id_transaccion ?? 0) || null;
+	}
+	async function consultarTransaccionVinculada(id: number) {
+		const { data, error } = await supabase.from('transaccion').select('*').eq('id_transaccion', id).maybeSingle();
+		if (error || !data) {
+			toast.error(`No se pudo abrir la transacción N° ${id}.`);
+			return;
+		}
+		transaccionVinculadaConsulta = data as Transaccion;
 	}
 
 	// ── Registrar un cliente (Ingreso, solo nombre) o proveedor (Egreso, con RUC) sin salir del formulario ──
@@ -3241,6 +3282,17 @@
 			const idCentro = await getOrCrearCentroCostoParaEntidad(supabase, tipo, idEntidad, nombre);
 			if (!idCentro) throw new Error('Se registró, pero no se pudo crear su centro de costo. Vuelve a intentarlo.');
 			if (tipo === 'proveedor' && !yaExistia) await sincronizarTipoCentroCostoProveedor(supabase, idEntidad, null);
+			// Pedido de la clienta (22/12/2026): si no lo registró un administrador, les llega un aviso para revisarlo.
+			if (!yaExistia && !isAdmin()) {
+				const aviso = await crearSolicitud(supabase, {
+					tipoEntidad: tipo,
+					idEntidad,
+					tipoAccion: 'crear',
+					descripcionEntidad: nombre,
+					payloadCambios: tipo === 'proveedor' ? { ruc } : null
+				});
+				if (!aviso.success) console.warn('[TransaccionModal] No se pudo avisar a los administradores del alta:', aviso.message);
+			}
 			await cargarListasCentros();
 			if (tipo === 'cliente') {
 				handleInput('id_centro_costo_origen', String(idCentro));
@@ -3436,7 +3488,7 @@
 		let externaGuardada = false;
 		try {
 			if (financiado === 'si' && borradorInterna && boucherFinanciado) {
-				idInternaFinanciada = await crearInternaFinanciada(String(formValues.descripcion ?? ''));
+				idInternaFinanciada = await crearInternaFinanciada(formValues);
 				if (!idInternaFinanciada) return;
 			}
 			// El PDF de verdad (html2canvas/jsPDF) del comprobante autogenerado que aplique se arma acá,
@@ -3538,6 +3590,12 @@
 			if (result.success) {
 				externaGuardada = true;
 				if (idInternaFinanciada) {
+					const idEgreso = Number((result.data as any)?.id_transaccion ?? 0) || null;
+					const { error: errVinculo } = await supabase
+						.from('transaccion')
+						.update({ descripcion: descripcionInternaFinanciada(formValues, idEgreso), id_transaccion_egreso_financiado: idEgreso })
+						.eq('id_transaccion', idInternaFinanciada);
+					if (errVinculo) console.warn('[TransaccionModal] No se pudo vincular la interna con su egreso:', errVinculo);
 					toast.success(`Transferencia interna N° ${idInternaFinanciada} registrada junto con el egreso.`);
 					reiniciarFinanciado();
 					idempotencyKeyInterna = crypto.randomUUID();
@@ -4270,6 +4328,44 @@
 									</div>
 								</div>
 
+								{#if enPasoInterna || (formValues.tipo_alcance === 'interna' && idEgresoFinanciado)}
+									<div class="rounded-xl bg-blue-50/70 border border-blue-100 p-3">
+										<div class="flex items-center justify-between gap-2 mb-1.5">
+											<label for="tr-descripcion-financiada" class="text-sm font-bold text-[#0f3b5e]">Descripción</label>
+											<span class="text-xs text-slate-500">Generada automáticamente</span>
+										</div>
+										<textarea
+											id="tr-descripcion-financiada"
+											rows="2"
+											readonly
+											value={enPasoInterna ? descripcionInternaFinanciada(borradorExterna ?? {}, null) : formValues.descripcion}
+											class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 resize-none focus:outline-none"
+										></textarea>
+										{#if enPasoInterna}
+											<p class="mt-1 text-xs text-slate-500">Se arma con los datos del egreso; al guardar se le agrega su N° de transacción.</p>
+										{:else if idEgresoFinanciado}
+											<div class="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+												<span class="text-slate-500">Información obtenida de la transacción externa vinculada.</span>
+												<span class="text-blue-700">
+													Transacción externa vinculada: N° {idEgresoFinanciado}
+													<span class="text-slate-300 mx-1">|</span>
+													<button type="button" onclick={() => consultarTransaccionVinculada(idEgresoFinanciado!)} class="font-semibold underline hover:text-blue-900">Consultar</button>
+												</span>
+											</div>
+										{/if}
+									</div>
+								{/if}
+								{#if idInternaQueFinancia && formValues.tipo === 'egreso'}
+									<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-100 bg-blue-50/70 px-3 py-2 text-xs text-slate-600">
+										<span>Este egreso se financió con una transferencia interna.</span>
+										<span class="text-blue-700">
+											Transferencia interna vinculada: N° {idInternaQueFinancia}
+											<span class="text-slate-300 mx-1">|</span>
+											<button type="button" onclick={() => consultarTransaccionVinculada(idInternaQueFinancia!)} class="font-semibold underline hover:text-blue-900">Consultar</button>
+										</span>
+									</div>
+								{/if}
+
 								<div class="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
 									<div>
 										<label for="tr-fecha" class="flex items-center gap-1 text-sm font-bold text-[#0f3b5e] mb-1">
@@ -4791,7 +4887,7 @@
 								     Estado quedan en 2 columnas (ya no 3, para no dejar un hueco vacío). -->
 								<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
 									<!-- En Ingreso/Egreso la Descripción va arriba, junto a "Documento pendiente" (maqueta de la clienta). -->
-									{#if formValues.tipo !== 'ingreso' && formValues.tipo !== 'egreso'}{@render descripcionBloque(3)}{/if}
+									{#if formValues.tipo !== 'ingreso' && formValues.tipo !== 'egreso' && !enPasoInterna && !idEgresoFinanciado}{@render descripcionBloque(3)}{/if}
 									<div>
 										<span class="block text-sm font-bold text-[#0f3b5e] mb-1">Estado</span>
 										{#if estadoActual === 'anulado'}
@@ -5305,3 +5401,15 @@
 	</div>
 {/if}
 
+<!-- "Consultar" la transacción vinculada (egreso financiado / su transferencia interna), en modo de consulta. -->
+{#if transaccionVinculadaConsulta}
+	<TransaccionModal
+		open={true}
+		mode="edit"
+		transaccion={transaccionVinculadaConsulta}
+		{dynamicOptions}
+		forceReadOnly={true}
+		onClose={() => (transaccionVinculadaConsulta = null)}
+		onSaved={() => {}}
+	/>
+{/if}

@@ -4,7 +4,7 @@
 	import { goto } from '$app/navigation';
 	import { supabase } from '$lib/supabaseClient';
 	import { hasPermiso } from '$lib/stores/permisos.svelte';
-	import { ArrowLeft, Wallet, CreditCard, Search, Download, X, Banknote, Landmark, Building2, Smartphone, RotateCcw, TrendingUp, Scale, HandCoins, Eye, ChevronDown, Briefcase, HardHat, Ellipsis, DollarSign, ArrowUpNarrowWide, ArrowDownWideNarrow } from '@lucide/svelte';
+	import { ArrowLeft, Wallet, CreditCard, Search, Download, X, Banknote, Landmark, Building2, Smartphone, RotateCcw, TrendingUp, Scale, HandCoins, Eye, Briefcase, HardHat, Ellipsis, DollarSign, ArrowUpNarrowWide, ArrowDownWideNarrow } from '@lucide/svelte';
 	import { toast } from '$lib/stores/toast';
 	import { formatCurrency, emptyColumnFilters, isColumnFilterActive, type FieldConfig, type FieldOption, type ColumnFilters } from '$lib/shared/fieldConfig';
 	import { getCentroCostoOptions, getCentroCostoTipoMap, labelPorCodigoMedioPago } from '$lib/modules/transacciones/services/transacciones.service';
@@ -12,6 +12,7 @@
 	import type { Transaccion } from '$lib/modules/transacciones/services/transacciones.service';
 	import { getMovimientosCaja, type FilaMovimiento, type TipoMovimiento } from '$lib/modules/transacciones/services/movimientosCaja.service';
 	import { getCuentaBancoOptions } from '$lib/modules/cuentas-bancarias/services/cuentaBanco.service';
+	import { getResumenPagosDashboard } from '$lib/modules/cuentas-pagar/services/cuentasPagar.service';
 	import TransaccionModal from '$lib/modules/transacciones/components/TransaccionModal.svelte';
 	import ResponsiveDataView from '$lib/shared/components/ResponsiveDataView.svelte';
 	import ColumnFilterBar from '$lib/shared/components/ColumnFilterBar.svelte';
@@ -24,10 +25,11 @@
 	// muestra y la filtra. Mismo criterio del resto del ERP: la BD no tiene RLS real, isAdmin() es solo
 	// un guard de UI.
 
-	const TIPO_MOVIMIENTO_LABEL: Record<string, string> = { ingreso: 'Ingreso', egreso: 'Egreso', financiamiento: 'Financiamiento' };
+	const TIPO_MOVIMIENTO_LABEL: Record<string, string> = { ingreso: 'Ingreso', egreso: 'Egreso', transferencia: 'Transferencia interna', financiamiento: 'Financiamiento' };
 	const TIPO_MOVIMIENTO_BADGE: Record<string, string> = {
 		ingreso: 'bg-emerald-100 text-emerald-700',
 		egreso: 'bg-red-100 text-red-700',
+		transferencia: 'bg-violet-100 text-violet-700',
 		financiamiento: 'bg-amber-100 text-amber-700'
 	};
 
@@ -49,12 +51,12 @@
 	// de Pago" (ver REPORT_FIELDS más abajo) — sin duplicar el catálogo a mano.
 	const MEDIO_PAGO_FIELD = TRANSACCION_FIELDS_CONFIG.find((f) => f.key === 'medio_pago');
 
-	let ingresosTotal = $state(0);
-	let ingresosCount = $state(0);
-	let egresosTotal = $state(0);
-	let financiamientoTotal = $state(0);
-	let financiamientoCount = $state(0);
 	let saldoActual = $state(0);
+	// "Pendiente de pago" sale de Cuentas por Pagar (lo que falta pagar, incluidas las cuotas por vencer) — las
+	// transacciones solo registran lo ya ocurrido (pedido de la clienta, 23/12/2026).
+	let pendientePagoSoles = $state(0);
+	let pendientePagoDolares = $state(0);
+	let cuentasPendientesCount = $state(0);
 	/** Saldo Actual, pero solo de transacciones en Dólares (ver saldoActualDolares en
 	 * movimientosCaja.service.ts) — a pedido explícito del usuario, cuadro aparte, nunca mezclado con
 	 * el saldo en Soles de arriba. */
@@ -114,6 +116,14 @@
 	async function fetchMovimientos() {
 		loading = true;
 		try {
+			// Mismo criterio que Cuentas por Pagar: "Otros" también incluye las cuentas sin centro de costo.
+			const idsCentroCostoCxP = idCentroCosto ? [Number(idCentroCosto)] : tipoFilterCC ? idsParaTipoFiltroCC(tipoFilterCC) : undefined;
+			const pendientesPromesa = getResumenPagosDashboard(supabase, {
+				idsCentroCosto: idsCentroCostoCxP,
+				incluirSinCentroCosto: !idCentroCosto && tipoFilterCC === 'otro',
+				desde: desde || undefined,
+				hasta: hasta || undefined
+			});
 			const resultado = await getMovimientosCaja(supabase, {
 				desde: desde || '1970-01-01',
 				hasta: hasta || new Date().toISOString().slice(0, 10),
@@ -125,13 +135,13 @@
 				documentoPendiente: documentoPendienteFiltro || undefined,
 				search: search || undefined
 			});
-			ingresosTotal = resultado.ingresosTotal;
-			ingresosCount = resultado.ingresosCount;
-			egresosTotal = resultado.egresosTotal;
-			financiamientoTotal = resultado.financiamientosTotal;
-			financiamientoCount = resultado.financiamientosCount;
 			saldoActual = resultado.saldoActual;
+			const pendientes = (await pendientesPromesa).filas.filter((c) => Number(c.saldo_pendiente ?? 0) > 0);
+			pendientePagoSoles = pendientes.filter((c) => c.moneda !== 'USD').reduce((t, c) => t + Number(c.saldo_pendiente ?? 0), 0);
+			pendientePagoDolares = pendientes.filter((c) => c.moneda === 'USD').reduce((t, c) => t + Number(c.saldo_pendiente ?? 0), 0);
+			cuentasPendientesCount = pendientes.length;
 			saldoActualDolares = resultado.saldoActualDolares;
+			hayFiltroAmbito = !!(idCentroCosto || tipoFilterCC || numeroCuentaBanco);
 			movimientosFilas = resultado.filas.filter((f) => !f.esSaldoInicial).reverse();
 			loadError = '';
 			pageNum = 1;
@@ -142,10 +152,9 @@
 			loading = false;
 		}
 	}
-	const pendienteDePago = $derived(ingresosTotal - egresosTotal);
 
 	function montoMovimiento(fila: FilaMovimiento): number {
-		return fila.ingreso ?? fila.egreso ?? fila.financiamiento ?? 0;
+		return fila.monto;
 	}
 	function medioPagoDe(fila: FilaMovimiento): string | null {
 		return fila.raw?.medio_pago ? labelPorCodigoMedioPago(fila.raw.medio_pago) : null;
@@ -245,6 +254,40 @@
 		const filtradas = movimientosFilas.filter(cumpleColumnFilters);
 		return orden === 'desc' ? filtradas.slice().reverse() : filtradas;
 	});
+	/** Hay filtro de centro de costo o cuenta: los paneles muestran lo que ENTRA y SALE de eso. Sin filtro,
+	 * una transferencia interna no cambia el total de la empresa (solo mueve dinero entre centros propios).
+	 * Se fija al cargar (fetchMovimientos), para que siempre corresponda a las filas que se muestran. */
+	let hayFiltroAmbito = $state(false);
+	/** Paneles de Ingresos / Pagado / Préstamos: suman las filas que se ven en la tabla (todos los filtros,
+	 * incluidos los de columna), solo en Soles, con el mismo efecto (+/−) que mueve el Saldo Acumulado —
+	 * así los paneles siempre cuadran con la tabla. */
+	const kpis = $derived.by(() => {
+		const k = { ingresos: 0, ingresosN: 0, egresos: 0, egresosN: 0, recibido: 0, recibidoN: 0, entregado: 0, entregadoN: 0, internas: 0, internasN: 0 };
+		for (const f of movimientosFiltrados) {
+			if (f.moneda === 'dolares') continue;
+			if (f.tipo === 'ingreso') {
+				if (f.efecto > 0) {
+					k.ingresos += f.efecto;
+					k.ingresosN++;
+				}
+			} else if (f.tipo === 'egreso') {
+				if (f.efecto < 0) {
+					k.egresos -= f.efecto;
+					k.egresosN++;
+				}
+			} else if (!hayFiltroAmbito) {
+				k.internas += f.monto;
+				k.internasN++;
+			} else if (f.efecto > 0) {
+				k.recibido += f.efecto;
+				k.recibidoN++;
+			} else if (f.efecto < 0) {
+				k.entregado -= f.efecto;
+				k.entregadoN++;
+			}
+		}
+		return k;
+	});
 	function alternarOrden() {
 		orden = orden === 'asc' ? 'desc' : 'asc';
 		pageNum = 1;
@@ -275,15 +318,6 @@
 	let search = $state('');
 	let searchInput = $state('');
 	let debounceTimer: ReturnType<typeof setTimeout>;
-
-	/** "Titular - N° cuenta" (ver getCuentaBancoOptions) partido en dos líneas para el selector
-	 * prominente del encabezado (título en negrita + N° de cuenta en verde debajo, a pedido explícito
-	 * del usuario) — mismo criterio de split que centroCostoNombre en tranzacciones/+page.svelte. */
-	const cuentaBancoSeleccionada = $derived(cuentaBancoOptions.find((o) => o.value === numeroCuentaBanco) ?? null);
-	function tituloCuentaBanco(opt: FieldOption): string {
-		const idx = opt.label.indexOf(' - ');
-		return idx === -1 ? opt.label : opt.label.slice(0, idx);
-	}
 
 	// Modal de "Ver" (ojito) — abre CUALQUIER transacción en modo de consulta (forceReadOnly, ver
 	// TransaccionModal.svelte), sin exponer Editar/Guardar. dynamicOptions reutiliza las listas COMPLETAS
@@ -420,7 +454,7 @@
 					f.centroCostoOrigenLabel,
 					f.centroCostoDestinoLabel,
 					medioPagoDe(f) ?? '',
-					montoMovimiento(f),
+					f.efecto < 0 ? -montoMovimiento(f) : montoMovimiento(f),
 					f.moneda === 'dolares' ? 'Dólares' : 'Soles',
 					f.saldoAcumulado,
 					f.aprobado ? 'Aprobado' : 'Pendiente',
@@ -444,30 +478,16 @@
 			<Wallet class="text-[#0f3b5e]" size={26} />
 			<div>
 				<h1 class="text-xl font-bold text-[#0f3b5e]">Movimientos de Caja y Financiamiento</h1>
-				<p class="text-sm text-slate-500">Ingresos, egresos y financiamiento reales, sobre las transacciones registradas</p>
+				<p class="text-sm text-slate-500">Ingresos, egresos y transferencias internas reales, sobre las transacciones registradas</p>
 			</div>
 		</div>
 
-		<!-- Selector de Cuenta Bancaria prominente — a pedido explícito del usuario, además del filtro
-		     "Cuenta Bancaria" de la barra de abajo (mismo estado, numeroCuentaBanco, siempre sincronizados).
-		     El <select> real queda invisible (opacity-0) pero ENCIMA de toda la tarjeta (mismo truco que un
-		     <input type="file"> oculto): mantiene el picker nativo/teclado/accesibilidad de un <select> de
-		     verdad, mientras la tarjeta de abajo (título + N° de cuenta en verde, a dos líneas) es la que
-		     se ve — un <select> normal no puede mostrar dos líneas de texto en su propio valor elegido. -->
-		<div class="relative w-full sm:w-auto sm:min-w-[240px]">
-			<div class="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 shadow-sm">
-				<Landmark size={18} class="shrink-0 text-[#0f3b5e]" />
-				<div class="min-w-0 flex-1 leading-tight">
-					<p class="text-sm font-semibold text-slate-800 truncate">
-						{cuentaBancoSeleccionada ? tituloCuentaBanco(cuentaBancoSeleccionada) : 'Todas las cuentas'}
-					</p>
-					{#if cuentaBancoSeleccionada}
-						<p class="text-[11px] font-medium text-emerald-600 truncate">{cuentaBancoSeleccionada.value}</p>
-					{/if}
-				</div>
-				<ChevronDown size={16} class="shrink-0 text-slate-400" />
-			</div>
+		<!-- Cuenta bancaria: un solo selector (antes había una tarjeta decorativa encima que se veía como un
+		     segundo "Todas las cuentas"). Filtra movimientos donde la cuenta sea origen o destino. -->
+		<div class="w-full sm:w-auto sm:min-w-[260px]">
+			<label for="mc-cuenta" class="flex items-center gap-1.5 text-xs font-medium text-slate-500 mb-1"><Landmark size={14} class="text-[#0f3b5e]" /> Cuenta bancaria</label>
 			<SelectConSaldo
+				id="mc-cuenta"
 				value={numeroCuentaBanco}
 				options={[{ value: '', label: 'Todas las cuentas' }, ...cuentaBancoOptions.map((opt) => ({ value: String(opt.value), label: opt.label }))]}
 				placeholder="Todas las cuentas"
@@ -526,45 +546,57 @@
 		</button>
 	</div>
 
-	<!-- KPIs — 100% sobre `transaccion`, sin ningún dato de cuentas_pagar/cobrar. Ticket #114: los montos se
-	     cortaban ("S/ 96,…") con 6 columnas; ahora 3 por fila (2 filas) y el monto nunca se trunca. -->
+	<!-- KPIs (23/12/2026, coherentes con los filtros):
+	     - Ingresos / Pagado / Préstamos: suman las filas visibles de la tabla (ver kpis).
+	     - Pendiente de pago: Cuentas por Pagar del mismo centro/tipo y vencimiento en el período.
+	     - Saldo Actual: todo lo del centro/cuenta filtrado hasta "Fecha fin"; no cambia con Tipo, Estado,
+	       Documento, Búsqueda ni filtros de columna (esos solo ocultan filas).
+	     Ticket #114: 3 por fila y el monto nunca se trunca. -->
 	<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
 		<div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex items-center gap-3">
 			<div class="w-11 h-11 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center shrink-0"><TrendingUp size={22} /></div>
 			<div class="min-w-0">
 				<p class="text-xs font-medium text-slate-500 leading-tight">Total Ingresos</p>
-				<p class="text-2xl font-bold text-slate-800 whitespace-nowrap tabular-nums">{loading ? '…' : formatCurrency(ingresosTotal)}</p>
-				<p class="text-[11px] text-slate-400 leading-tight">{ingresosCount} transacci{ingresosCount === 1 ? 'ón' : 'ones'}</p>
+				<p class="text-2xl font-bold text-slate-800 whitespace-nowrap tabular-nums">{loading ? '…' : formatCurrency(kpis.ingresos)}</p>
+				<p class="text-[11px] text-slate-400 leading-tight">{kpis.ingresosN} ingreso{kpis.ingresosN === 1 ? '' : 's'} recibido{kpis.ingresosN === 1 ? '' : 's'}</p>
 			</div>
 		</div>
 		<div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex items-center gap-3">
 			<div class="w-11 h-11 rounded-2xl bg-red-100 text-red-600 flex items-center justify-center shrink-0"><CreditCard size={22} /></div>
 			<div class="min-w-0">
 				<p class="text-xs font-medium text-slate-500 leading-tight">Pagado (Egresos)</p>
-				<p class="text-2xl font-bold text-slate-800 whitespace-nowrap tabular-nums">{loading ? '…' : formatCurrency(egresosTotal)}</p>
-				<p class="text-[11px] text-slate-400 leading-tight">Egresos de Transacciones</p>
+				<p class="text-2xl font-bold text-slate-800 whitespace-nowrap tabular-nums">{loading ? '…' : formatCurrency(kpis.egresos)}</p>
+				<p class="text-[11px] text-slate-400 leading-tight">{kpis.egresosN} pago{kpis.egresosN === 1 ? '' : 's'} realizado{kpis.egresosN === 1 ? '' : 's'}</p>
 			</div>
 		</div>
 		<div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex items-center gap-3">
-			<div class={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${pendienteDePago >= 0 ? 'bg-emerald-100 text-emerald-600' : 'bg-red-100 text-red-600'}`}><Scale size={22} /></div>
+			<div class="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 bg-orange-100 text-orange-600"><Scale size={22} /></div>
 			<div class="min-w-0">
 				<p class="text-xs font-medium text-slate-500 leading-tight">Pendiente de pago</p>
-				<p class={`text-2xl font-bold whitespace-nowrap tabular-nums ${pendienteDePago >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>{formatCurrency(pendienteDePago)}</p>
-				<p class="text-[11px] text-slate-400 leading-tight">Total Ingresos − Pagado</p>
+				<p class="text-2xl font-bold whitespace-nowrap tabular-nums text-orange-700">{loading ? '…' : formatCurrency(pendientePagoSoles)}</p>
+				<p class="text-[11px] text-slate-400 leading-tight">
+					Saldo de {cuentasPendientesCount} cuenta{cuentasPendientesCount === 1 ? '' : 's'} por pagar{desde || hasta ? ' con vencimiento en el período' : ''}{numeroCuentaBanco ? ' (no depende de la cuenta bancaria)' : ''}{#if pendientePagoDolares > 0}{' '}· US$ {new Intl.NumberFormat('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(pendientePagoDolares)}{/if}
+				</p>
 			</div>
 		</div>
 		<div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex items-center gap-3">
 			<div class="w-11 h-11 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center shrink-0"><HandCoins size={22} /></div>
 			<div class="min-w-0">
-				<p class="text-xs font-medium text-slate-500 leading-tight">Total Financiamiento</p>
-				<p class="text-2xl font-bold text-slate-800 whitespace-nowrap tabular-nums">{loading ? '…' : formatCurrency(financiamientoTotal)}</p>
-				<p class="text-[11px] text-slate-400 leading-tight">{financiamientoCount} transacci{financiamientoCount === 1 ? 'ón' : 'ones'}</p>
+				{#if hayFiltroAmbito}
+					<p class="text-xs font-medium text-slate-500 leading-tight">Préstamos e inyecciones recibidos</p>
+					<p class="text-2xl font-bold text-slate-800 whitespace-nowrap tabular-nums">{loading ? '…' : formatCurrency(kpis.recibido)}</p>
+					<p class="text-[11px] text-slate-400 leading-tight">{kpis.recibidoN} recibido{kpis.recibidoN === 1 ? '' : 's'} · Entregado a otros: {formatCurrency(kpis.entregado)}</p>
+				{:else}
+					<p class="text-xs font-medium text-slate-500 leading-tight">Préstamos e inyecciones internas</p>
+					<p class="text-2xl font-bold text-slate-800 whitespace-nowrap tabular-nums">{loading ? '…' : formatCurrency(kpis.internas)}</p>
+					<p class="text-[11px] text-slate-400 leading-tight">{kpis.internasN} transferencia{kpis.internasN === 1 ? '' : 's'} entre centros (no cambian el saldo total)</p>
+				{/if}
 			</div>
 		</div>
 		<div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex items-center gap-3">
 			<div class={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${saldoActual >= 0 ? 'bg-blue-100 text-blue-600' : 'bg-red-100 text-red-600'}`}><Wallet size={22} /></div>
 			<div class="min-w-0">
-				<p class="text-xs font-medium text-slate-500 leading-tight">Saldo Actual</p>
+				<p class="text-xs font-medium text-slate-500 leading-tight" title="Todo lo del proyecto/cuenta filtrado hasta la fecha fin. No cambia con Tipo, Estado, Documento ni Búsqueda.">Saldo Actual</p>
 				<p class={`text-2xl font-bold whitespace-nowrap tabular-nums ${saldoActual >= 0 ? 'text-slate-800' : 'text-red-700'}`}>{loading ? '…' : formatCurrency(saldoActual)}</p>
 				<p class="text-[11px] text-slate-400 leading-tight">Al {formatDate(hasta || new Date().toISOString().slice(0, 10))}</p>
 			</div>
@@ -601,7 +633,7 @@
 				<SelectConSaldo
 					id="mc-tipo"
 					value={tipoFiltro}
-					options={[{ value: '', label: 'Todos' }, { value: 'ingreso', label: 'Ingreso' }, { value: 'egreso', label: 'Egreso' }, { value: 'financiamiento', label: 'Financiamiento' }]}
+					options={[{ value: '', label: 'Todos' }, { value: 'ingreso', label: 'Ingreso' }, { value: 'egreso', label: 'Egreso' }, { value: 'transferencia', label: 'Transferencia interna' }]}
 					placeholder="Todos"
 					onchange={(v) => (tipoFiltro = v as typeof tipoFiltro)}
 				/>
@@ -730,12 +762,12 @@
 						{/if}
 					</td>
 					<td class="px-3 py-3.5 text-right whitespace-nowrap font-semibold">
-						{#if fila.tipo === 'egreso'}
+						{#if fila.efecto < 0}
 							<span class="text-red-700">-{formatMontoFila(montoMovimiento(fila), fila)}</span>
-						{:else if fila.tipo === 'ingreso'}
+						{:else if fila.efecto > 0}
 							<span class="text-emerald-700">+{formatMontoFila(montoMovimiento(fila), fila)}</span>
 						{:else}
-							<span class="text-amber-700">+{formatMontoFila(montoMovimiento(fila), fila)}</span>
+							<span class="text-slate-500" title="No cambia el saldo de lo filtrado">{formatMontoFila(montoMovimiento(fila), fila)}</span>
 						{/if}
 					</td>
 					<td class={`px-3 py-3.5 text-right whitespace-nowrap ${fila.saldoAcumulado >= 0 ? 'text-slate-700' : 'text-red-700'}`}>{formatMontoFila(fila.saldoAcumulado, fila)}</td>
@@ -768,12 +800,12 @@
 							<div class="text-[11px] text-slate-400 truncate">{fila.concepto}</div>
 						</div>
 						<div class="text-right shrink-0">
-							{#if fila.tipo === 'egreso'}
+							{#if fila.efecto < 0}
 								<div class="font-bold text-red-700">-{formatMontoFila(montoMovimiento(fila), fila)}</div>
-							{:else if fila.tipo === 'ingreso'}
+							{:else if fila.efecto > 0}
 								<div class="font-bold text-emerald-700">+{formatMontoFila(montoMovimiento(fila), fila)}</div>
 							{:else}
-								<div class="font-bold text-amber-700">+{formatMontoFila(montoMovimiento(fila), fila)}</div>
+								<div class="font-bold text-slate-500">{formatMontoFila(montoMovimiento(fila), fila)}</div>
 							{/if}
 							<div class="text-[11px] text-slate-400">{formatDate(fila.fecha)}</div>
 						</div>

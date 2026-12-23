@@ -245,6 +245,7 @@
 		if (tipo === 'cerrar_venta') return 'Cerrar venta';
 		if (tipo === 'exportar') return 'Exportar';
 		if (tipo === 'quitar_aprobacion') return 'Quitar aprobación';
+		if (tipo === 'crear') return 'Nuevo';
 		return 'Editar';
 	}
 
@@ -252,6 +253,7 @@
 		if (tipo === 'cliente') return 'Cliente';
 		if (tipo === 'exportacion') return 'Exportación';
 		if (tipo === 'transaccion') return 'Transacción';
+		if (tipo === 'proveedor') return 'Proveedor';
 		return 'Venta';
 	}
 
@@ -292,6 +294,10 @@
 		const entidad = etiquetaEntidad(s.tipo_entidad).toLowerCase();
 		const accion = etiquetaAccion(s.tipo_accion).toLowerCase();
 		const nombre = s.descripcion_entidad || `#${s.id_entidad}`;
+		if (s.tipo_accion === 'crear') {
+			if (paraAdmin) return `${solicitante} registró el ${entidad} "${nombre}" desde Transacciones. Revísalo.`;
+			return `El ${entidad} "${nombre}" que registraste fue ${s.estado === 'pendiente' ? 'enviado a revisión' : s.estado === 'aprobado' ? 'aprobado' : 'rechazado y dado de baja'}.`;
+		}
 		if (paraAdmin) return `${solicitante} solicita ${accion} ${entidad} "${nombre}".`;
 		return `Tu solicitud para ${accion} ${entidad} "${nombre}" fue ${resultadoTexto(s.estado)}.`;
 	}
@@ -306,6 +312,10 @@
 	 * del usuario — antes solo se veían los badges de tipo/acción, sin una frase clara). */
 	function descripcionAccion(s: SolicitudAprobacion): string {
 		if (s.tipo_accion === 'exportar') return `${s.descripcion_entidad || 'Exportación de datos'} a un archivo Excel descargable.`;
+		if (s.tipo_accion === 'crear') {
+			const ruc = (s.payload_cambios as any)?.ruc;
+			return `Registrado desde Transacciones${ruc ? ` (RUC ${ruc})` : ''}. Apruébalo si los datos son correctos; si lo rechazas, se da de baja.`;
+		}
 		const entidad = etiquetaEntidad(s.tipo_entidad).toLowerCase();
 		const accion = etiquetaAccion(s.tipo_accion).toLowerCase();
 		const nombre = s.descripcion_entidad || `#${s.id_entidad}`;
@@ -561,7 +571,11 @@
 	}
 
 	async function handleRechazar(s: SolicitudAprobacion) {
-		if (!(await confirmar({ title: 'Rechazar solicitud', message: '¿Rechazar esta solicitud? El registro original no se modifica.', confirmLabel: 'Rechazar' }))) return;
+		const mensaje =
+			s.tipo_accion === 'crear'
+				? `¿Rechazar? El ${etiquetaEntidad(s.tipo_entidad).toLowerCase()} "${s.descripcion_entidad ?? ''}" se dará de baja y dejará de aparecer en las listas. Las transacciones que ya lo usan no cambian.`
+				: '¿Rechazar esta solicitud? El registro original no se modifica.';
+		if (!(await confirmar({ title: 'Rechazar solicitud', message: mensaje, confirmLabel: 'Rechazar' }))) return;
 		processingId = s.id_solicitud;
 		errorMsg = '';
 		try {
