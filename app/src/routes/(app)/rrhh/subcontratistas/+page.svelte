@@ -64,6 +64,9 @@
 		sumarPorMoneda,
 		textoMontos,
 		valorizacionEditable,
+		areaDeContrato,
+		AREAS_SUB,
+		type AreaSub,
 		type CentroSub,
 		type DatosSubcontratistas,
 		type DocumentoSub,
@@ -140,18 +143,22 @@
 		return { label: `Val. N° ${v.numero} · ${c ? etiquetaContrato(c).label : ''}`, detalle: `${fmt(v.monto_neto, monedaDe(v))} · ${ESTADOS_VALORIZACION[v.estado].texto}` };
 	};
 
-	// ── Tarjetas ──
-	const valsActivas = $derived(datos.valorizaciones.filter((v) => idsContratosActivos.has(v.id_subcontrato)));
+	/** Ticket #181: área del centro del contrato (botones arriba de las tarjetas; no lo borra "Limpiar filtros"). */
+	let fArea = $state<'' | AreaSub>('');
+	// ── Tarjetas (respetan el área elegida, ticket #181) ──
+	const contratosDelArea = $derived(fArea ? contratosActivos.filter((c) => areaDeContrato(c) === fArea) : contratosActivos);
+	const idsContratosDelArea = $derived(new Set(contratosDelArea.map((c) => c.id_subcontrato)));
+	const valsActivas = $derived(datos.valorizaciones.filter((v) => idsContratosDelArea.has(v.id_subcontrato)));
 	/** Por pagar = aprobadas; las pendientes aún no se pueden pagar. */
 	const porPagar = $derived(valsActivas.filter((v) => v.estado === 'aprobada'));
 	const kpis = $derived.by(() => {
-		const vigentes = contratosActivos.filter((c) => contratoVigente(c, hoy));
+		const vigentes = contratosDelArea.filter((c) => contratoVigente(c, hoy));
 		return {
-			total: subsActivos.length,
+			total: fArea ? new Set(contratosDelArea.map((c) => c.id_subcontratista)).size : subsActivos.length,
 			conContrato: new Set(vigentes.map((c) => c.id_subcontratista)).size,
 			activos: vigentes.length,
-			porVencer: contratosActivos.filter((c) => contratoPorVencer(c, hoy)).length,
-			vencidos: contratosActivos.filter((c) => estadoVisible(c, hoy) === 'vencido').length,
+			porVencer: contratosDelArea.filter((c) => contratoPorVencer(c, hoy)).length,
+			vencidos: contratosDelArea.filter((c) => estadoVisible(c, hoy) === 'vencido').length,
 			porPagar: montos(porPagar),
 			porAprobar: valsActivas.filter((v) => v.estado === 'pendiente').length,
 			pagosMes: montos(valsActivas.filter((v) => v.estado === 'pagada' && v.fecha_pago?.startsWith(mesActual)))
@@ -197,17 +204,18 @@
 	];
 	const opcionesObra = $derived([
 		{ value: '', label: 'Todas' },
-		...[...new Map(contratosActivos.filter((c) => c.centro).map((c) => [String(c.id_centro_costo), c.centro!.nombre])).entries()].sort((a, b) => a[1].localeCompare(b[1], 'es')).map(([value, label]) => ({ value, label }))
+		...[...new Map(contratosActivos.filter((c) => c.centro && (!fArea || areaDeContrato(c) === fArea)).map((c) => [String(c.id_centro_costo), c.centro!.nombre])).entries()].sort((a, b) => a[1].localeCompare(b[1], 'es')).map(([value, label]) => ({ value, label }))
 	]);
 	const opcionesEspecialidad = $derived([{ value: '', label: 'Todas' }, ...[...new Set([...ESPECIALIDADES_SUB, ...subsActivos.map((s) => s.especialidad)])].map((e) => ({ value: e, label: e }))]);
 	const incidenciasAbiertasPorContrato = $derived(new Set(datos.incidencias.filter((i) => i.estado === 'abierta').map((i) => i.id_subcontrato)));
 
 	const textoSub = (s: Subcontratista) => sinTildes(`${nombreSub(s)} ${s.proveedor?.ruc ?? ''} ${s.proveedor?.contacto ?? ''} ${s.representante ?? ''} ${s.especialidad}`);
-	const hayFiltroContrato = $derived(!!(fTipo || fModalidad || fObra || fDesde || fHasta || fMoneda || fIncidencias || (fEstado && fEstado !== 'sin_contrato')));
+	const hayFiltroContrato = $derived(!!(fArea || fTipo || fModalidad || fObra || fDesde || fHasta || fMoneda || fIncidencias || (fEstado && fEstado !== 'sin_contrato')));
 	/** ¿El contrato pasa los filtros propios de contrato? */
 	function contratoPasa(c: Subcontrato): boolean {
 		const est = estadoVisible(c, hoy);
 		return (
+			(!fArea || areaDeContrato(c) === fArea) &&
 			(!fTipo || c.tipo_contrato === fTipo) &&
 			(!fModalidad || c.modalidad_pago === fModalidad) &&
 			(!fObra || String(c.id_centro_costo) === fObra) &&
@@ -367,7 +375,8 @@
 	let mEval = $state<{ open: boolean; ev: EvaluacionSub | null; idSub: number | null }>({ open: false, ev: null, idSub: null });
 	let mInc = $state<{ open: boolean; inc: Incidencia | null }>({ open: false, inc: null });
 	let mDoc = $state<{ open: boolean; doc: DocumentoSub | null; idSub: number | null }>({ open: false, doc: null, idSub: null });
-	const ocupados = $derived(new Set(datos.subcontratistas.map((s) => s.id_proveedor)));
+	/** Los dados de baja se pueden volver a registrar: se restaura su ficha (ticket #178). */
+	const ocupados = $derived(new Set(subsActivos.map((s) => s.id_proveedor)));
 	function guardado(cerrar: () => void) {
 		cerrar();
 		void cargar();
@@ -648,6 +657,15 @@
 		</div>
 	{:else}
 		<div class="p-4 sm:p-6 flex flex-col gap-4">
+			<!-- Ticket #181: área del contrato; filtra tarjetas y todas las pestañas. -->
+			<div class="flex flex-wrap items-center gap-2">
+				<div class="inline-flex gap-1 p-1 rounded-xl bg-slate-100" role="group" aria-label="Área">
+					{#each [{ v: '', t: 'Todas' }, ...AREAS_SUB.map((a) => ({ v: a, t: a === 'Obra' ? 'Obras' : a }))] as op (op.v)}
+						<button type="button" aria-pressed={fArea === op.v} onclick={() => { fArea = op.v as '' | AreaSub; fObra = ''; }} class={`h-8 px-3 rounded-lg text-xs font-semibold transition-colors ${fArea === op.v ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-600 hover:bg-white'}`}>{op.t}</button>
+					{/each}
+				</div>
+				{#if fArea}<span class="text-xs text-slate-500">Solo contratos de {fArea === 'Obra' ? 'obras' : fArea.toLowerCase()}.</span>{/if}
+			</div>
 			<!-- Tarjetas -->
 			<div class="grid grid-cols-2 md:grid-cols-3 2xl:grid-cols-6 gap-3">
 				{@render tarjeta('fa-users', 'bg-blue-50 text-blue-600', 'Total Subcontratistas', String(kpis.total), `Con contrato vigente: ${kpis.conContrato}`)}

@@ -114,7 +114,8 @@
 	const pct = (n: number, d: number) => (d ? Math.round((n / d) * 1000) / 10 : 0);
 	const TIPOS: Record<TipoPersonal, { texto: string; clase: string }> = {
 		obra: { texto: 'Obra', clase: 'bg-blue-50 text-blue-700 border-blue-200' },
-		consultoria: { texto: 'Consultoría', clase: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
+		consultoria: { texto: 'Consultoría', clase: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+		corporativo: { texto: 'Corporativo', clase: 'bg-violet-50 text-violet-700 border-violet-200' }
 	};
 
 	// ── Filas enriquecidas ──
@@ -457,8 +458,8 @@
 				<div class="filtros-fila">
 					<div class="flex flex-col gap-1 min-w-0 f-tipo">
 						<span class="text-xs font-semibold text-slate-600 truncate">Tipo de Personal</span>
-						<div class="grid grid-cols-3 rounded-xl border border-slate-200 overflow-hidden h-10 bg-white">
-							{#each [{ v: '', t: 'Todos' }, { v: 'obra', t: 'Obra' }, { v: 'consultoria', t: 'Consultoría' }] as op}
+						<div class="grid grid-cols-4 rounded-xl border border-slate-200 overflow-hidden h-10 bg-white">
+							{#each [{ v: '', t: 'Todos' }, { v: 'obra', t: 'Obra' }, { v: 'consultoria', t: 'Consultoría' }, { v: 'corporativo', t: 'Corporativo' }] as op}
 								<button type="button" onclick={() => (tipo = op.v as '' | TipoPersonal)} class={`px-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${tipo === op.v ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-50'}`}>{op.t}</button>
 							{/each}
 						</div>

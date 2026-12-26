@@ -90,7 +90,24 @@
 	 * spinner de carga pegado para siempre (ver bug en el bloque de protección de rutas abajo). */
 	let noAccess = $state(false);
 	let userRole = $state<string | null>(null);
-	let sidebarCollapsed = $state(false);
+	// Ticket #176: cómo quedó el menú (fijo, solo íconos o desfijado) se recuerda en este equipo.
+	const CLAVE_MENU = 'construni.menu';
+	const menuGuardado = (() => {
+		try {
+			return JSON.parse(localStorage.getItem(CLAVE_MENU) ?? '{}') as { colapsado?: boolean; desfijado?: boolean };
+		} catch {
+			return {};
+		}
+	})();
+	let sidebarCollapsed = $state(!!menuGuardado.colapsado);
+	let sidebarAuto = $state(!!menuGuardado.desfijado);
+	$effect(() => {
+		try {
+			localStorage.setItem(CLAVE_MENU, JSON.stringify({ colapsado: sidebarCollapsed, desfijado: sidebarAuto }));
+		} catch {
+			/* sin almacenamiento: solo no se recuerda */
+		}
+	});
 	// El sidebar de escritorio (franja fija, hidden md:flex) no se ve en pantallas angostas — en
 	// vez de quedar sin forma de navegar, este estado controla el drawer móvil del Sidebar
 	// (ver mobileOpen en Sidebar.svelte) que se abre con el botón flotante de abajo.
@@ -273,7 +290,7 @@
 	     elementos fixed salen del flujo normal); sacarlos de aquí evita el mismo riesgo de recorte
 	     de WebView en Android descrito abajo, ahora también para el drawer en sí, no solo el botón
 	     que lo abre. -->
-	<Sidebar bind:collapsed={sidebarCollapsed} bind:mobileOpen={mobileMenuOpen} />
+	<Sidebar bind:collapsed={sidebarCollapsed} bind:mobileOpen={mobileMenuOpen} bind:autoOcultar={sidebarAuto} />
 	<!-- Cierre de sesión tras 10 minutos de inactividad, con aviso para continuar (ver InactividadGuard). -->
 	<InactividadGuard />
 	<DiagnosticoPanel />
@@ -282,7 +299,7 @@
 
 	<div class="flex h-screen bg-brand-gray overflow-hidden">
 		<!-- Main Content -->
-		<main class={`flex-1 overflow-y-auto transition-all duration-200 ${sidebarCollapsed ? 'md:ml-[76px]' : 'md:ml-[280px]'}`}>
+		<main class={`flex-1 overflow-y-auto transition-all duration-200 ${sidebarAuto ? 'md:ml-0' : sidebarCollapsed ? 'md:ml-[76px]' : 'md:ml-[280px]'}`}>
 			<!-- Placeholder Topbar para Layout General -->
 			<!-- Ticket #135: en el celular la fila se compacta (menos margen y separación) para que entren todos los íconos,
 			     incluido el ⚠ de Alertas de tareas. -->

@@ -7,7 +7,28 @@
 	import { getInfoVersionApp } from '$lib/shared/appVersion';
 	import { toDriveThumbnailUrl } from '$lib/shared/drivePreview';
 
-	let { collapsed = $bindable(false), mobileOpen = $bindable(false) } = $props();
+	/**
+	 * Escritorio (ticket #176):
+	 *  - fijo (autoOcultar=false): franja fija completa o solo íconos (`collapsed`); el contenido se corre a su lado.
+	 *  - desfijado (autoOcultar=true): oculto; aparece encima del contenido al llevar el cursor al borde izquierdo
+	 *    y se oculta al salir de él. El contenido usa todo el ancho.
+	 */
+	let { collapsed = $bindable(false), mobileOpen = $bindable(false), autoOcultar = $bindable(false) } = $props();
+	let asomado = $state(false);
+	let salida: ReturnType<typeof setTimeout> | undefined;
+	function asomar() {
+		clearTimeout(salida);
+		asomado = true;
+	}
+	function esconder() {
+		clearTimeout(salida);
+		salida = setTimeout(() => (asomado = false), 250);
+	}
+	function fijar(valor: boolean) {
+		autoOcultar = !valor;
+		asomado = false;
+		if (valor) collapsed = false;
+	}
 
 	let versionApp = $state('');
 	getInfoVersionApp().then((info) => (versionApp = info.version));
@@ -16,7 +37,7 @@
 	// ese estado es solo para la franja fija de desktop, en un overlay temporal no tiene sentido
 	// mostrar solo íconos. El resto del template usa esto en vez de `collapsed` directo (salvo el
 	// botón de colapsar en sí, que ya está oculto en móvil — ver <aside> más abajo).
-	const effectiveCollapsed = $derived(collapsed && !mobileOpen);
+	const effectiveCollapsed = $derived(collapsed && !mobileOpen && !autoOcultar);
 
 	// Filter modules based on permissions with verbose logging
 	let visibleModules = $derived.by(() => {
@@ -86,10 +107,19 @@
      se muestra como drawer flotante cuando `mobileOpen` es true (controlado por el botón flotante
      del layout), siempre a ancho completo (280px) sin importar `collapsed`, que en un overlay
      temporal no tiene sentido. -->
+<!-- Desfijado: franja invisible en el borde izquierdo que hace aparecer el menú, con una marca para saber que está ahí. -->
+{#if autoOcultar && !mobileOpen}
+	<div class="hidden md:block fixed top-0 left-0 bottom-0 w-2.5 z-40" onmouseenter={asomar} role="presentation">
+		<div class="absolute top-1/2 left-0 -translate-y-1/2 h-16 w-1 rounded-r bg-blue-500/60"></div>
+	</div>
+{/if}
+
 <aside
+	onmouseenter={() => autoOcultar && asomar()}
+	onmouseleave={() => autoOcultar && esconder()}
 	class={`bg-[#1a233a] text-slate-300 fixed top-0 left-0 bottom-0 z-40 flex-col transition-all duration-200 w-[280px] ${
 		mobileOpen ? 'flex' : 'hidden'
-	} md:flex ${collapsed ? 'md:w-[76px]' : 'md:w-[280px]'}`}
+	} md:flex ${effectiveCollapsed ? 'md:w-[76px]' : 'md:w-[280px]'} ${autoOcultar && !mobileOpen ? (asomado ? 'md:translate-x-0 md:shadow-2xl' : 'md:-translate-x-full') : ''}`}
 >
 	<!-- Logo -->
 	<div class="p-4 border-b border-white/5 mb-4 flex items-center gap-3 bg-white flex-shrink-0">
@@ -102,22 +132,38 @@
 				<img src="/logo.png" alt="Construni ERP" class="w-full h-full object-cover" />
 			</div>
 		</div>
-		{#if !collapsed || mobileOpen}
+		{#if !effectiveCollapsed}
 			<div class="flex flex-col text-brand-marine min-w-0">
 				<h1 class="font-bold text-xl leading-tight">CONSTRUNI</h1>
 				<span class="text-[10px] font-bold text-brand-orange uppercase tracking-widest">ERP</span>
 			</div>
 		{/if}
-		<!-- Colapsar a íconos: solo tiene sentido en la franja fija de desktop -->
-		<button
-			type="button"
-			onclick={() => (collapsed = !collapsed)}
-			class="ml-auto hidden md:flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600 transition hover:bg-slate-100 hover:text-brand-marine"
-			title={collapsed ? 'Expandir menú' : 'Colapsar menú'}
-			aria-label={collapsed ? 'Expandir menú' : 'Colapsar menú'}
-		>
-			<i class={`fas fa-chevron-${collapsed ? 'right' : 'left'} text-sm`}></i>
-		</button>
+		<!-- Escritorio: fijar / desfijar (ticket #176) y, fijo, colapsar a íconos. -->
+		<div class="ml-auto hidden md:flex items-center gap-1.5 shrink-0">
+			{#if !effectiveCollapsed}
+				<button
+					type="button"
+					onclick={() => fijar(autoOcultar)}
+					class={`flex h-8 w-8 items-center justify-center rounded-lg border transition ${autoOcultar ? 'border-slate-200 bg-slate-50 text-slate-500 hover:text-brand-marine' : 'border-blue-200 bg-blue-50 text-blue-600 hover:bg-blue-100'}`}
+					title={autoOcultar ? 'Fijar menú' : 'Desfijar menú: se muestra al pasar el cursor por el borde izquierdo'}
+					aria-label={autoOcultar ? 'Fijar menú' : 'Desfijar menú'}
+					aria-pressed={!autoOcultar}
+				>
+					<i class={`fas fa-thumbtack text-xs ${autoOcultar ? 'rotate-45' : ''}`}></i>
+				</button>
+			{/if}
+			{#if !autoOcultar}
+				<button
+					type="button"
+					onclick={() => (collapsed = !collapsed)}
+					class="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600 transition hover:bg-slate-100 hover:text-brand-marine"
+					title={collapsed ? 'Expandir menú' : 'Ocultar a solo íconos'}
+					aria-label={collapsed ? 'Expandir menú' : 'Ocultar a solo íconos'}
+				>
+					<i class={`fas fa-chevron-${collapsed ? 'right' : 'left'} text-sm`}></i>
+				</button>
+			{/if}
+		</div>
 		<!-- Cerrar drawer: solo en el overlay móvil -->
 		<button
 			type="button"

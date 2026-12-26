@@ -20,6 +20,7 @@ import { porcentajeDetraccion } from '$lib/shared/detraccion';
 import { generarVentasXLSX } from '$lib/modules/ventas/services/ventasExport.service';
 import { generarClientesXLSX } from '$lib/modules/clientes/services/clientesExport.service';
 import { describeError } from '$lib/shared/describeError';
+import { darDeBajaProveedor } from '$lib/modules/proveedores/services/proveedores.service';
 
 // 'exportacion' (tipo_entidad) / 'exportar' (tipo_accion): a diferencia de editar/eliminar/cerrar_venta,
 // una exportación no apunta a una fila puntual — id_entidad queda null para este caso (ver migración
@@ -27,8 +28,11 @@ import { describeError } from '$lib/shared/describeError';
 // 'transaccion' (tipo_entidad) / 'quitar_aprobacion' (tipo_accion): a pedido explícito del usuario,
 // reemplaza el botón instantáneo "Quitar aprobación" de TransaccionModal.svelte para quien no es
 // administrador — solo pide el desbloqueo (sin payload_cambios), ver el dispatch en aprobarSolicitud.
-export type TipoEntidadSolicitud = 'cliente' | 'proyecto' | 'exportacion' | 'transaccion';
-export type TipoAccionSolicitud = 'editar' | 'eliminar' | 'cerrar_venta' | 'exportar' | 'quitar_aprobacion';
+// 'crear' (con tipo_entidad 'proveedor' o 'cliente'): alta hecha desde el formulario de Transacciones por alguien
+// que no es administrador (pedido de la clienta, 22/12/2026). Ya está creado: Aprobar lo deja como está y
+// Rechazar lo da de baja (ver aprobarSolicitud/rechazarSolicitud).
+export type TipoEntidadSolicitud = 'cliente' | 'proyecto' | 'exportacion' | 'transaccion' | 'proveedor';
+export type TipoAccionSolicitud = 'editar' | 'eliminar' | 'cerrar_venta' | 'exportar' | 'quitar_aprobacion' | 'crear';
 export type EstadoSolicitud = 'pendiente' | 'aprobado' | 'rechazado';
 
 export interface SolicitudAprobacion {
@@ -63,8 +67,8 @@ export const CATEGORIAS_SOLICITUD: { id: CategoriaSolicitud; label: string }[] =
 	{ id: 'proyectos', label: 'Proyectos' },
 	{ id: 'comercial', label: 'Comercial' }
 ];
-export function categoriaSolicitud(s: Pick<SolicitudAprobacion, 'tipo_entidad' | 'descripcion_entidad'>): CategoriaSolicitud {
-	if (s.tipo_entidad === 'transaccion') return 'finanzas';
+export function categoriaSolicitud(s: Pick<SolicitudAprobacion, 'tipo_entidad' | 'descripcion_entidad'> & { tipo_accion?: TipoAccionSolicitud }): CategoriaSolicitud {
+	if (s.tipo_entidad === 'transaccion' || s.tipo_entidad === 'proveedor' || s.tipo_accion === 'crear') return 'finanzas';
 	if (s.tipo_entidad === 'cliente') return 'comercial';
 	if (s.tipo_entidad === 'exportacion') return /cliente/i.test(s.descripcion_entidad ?? '') ? 'comercial' : 'ventas';
 	return 'ventas'; // 'proyecto' = una venta
@@ -849,6 +853,9 @@ export async function aprobarSolicitud(client: SupabaseClient, idSolicitud: numb
 		} else {
 			result = { success: false, message: generado.message };
 		}
+	} else if (solicitud.tipo_accion === 'crear') {
+		// Alta ya hecha desde Transacciones: aprobar solo la da por revisada.
+		result = { success: true };
 	} else if (solicitud.tipo_accion === 'quitar_aprobacion') {
 		// Mismo efecto que el botón "Quitar aprobación" que hoy usa un Admin directo en
 		// TransaccionModal.svelte — acá lo corre el admin que resuelve la solicitud, no quien la pidió.
@@ -880,6 +887,16 @@ export async function aprobarSolicitud(client: SupabaseClient, idSolicitud: numb
 }
 
 export async function rechazarSolicitud(client: SupabaseClient, idSolicitud: number, resueltoPor: string | null): Promise<ServiceResult> {
+	// Alta de proveedor/cliente hecha desde Transacciones: rechazarla la da de baja (las transacciones que ya la
+	// usan no cambian). Si no se puede dar de baja, la solicitud sigue pendiente.
+	const { data: solicitud } = await client.from(TABLE_NAME).select('tipo_accion, tipo_entidad, id_entidad').eq('id_solicitud', idSolicitud).maybeSingle();
+	if (solicitud?.tipo_accion === 'crear' && solicitud.id_entidad) {
+		const baja =
+			solicitud.tipo_entidad === 'proveedor'
+				? await darDeBajaProveedor(client, solicitud.id_entidad)
+				: await darDeBajaCliente(client, solicitud.id_entidad);
+		if (!baja.success) return baja;
+	}
 	const { error } = await client
 		.from(TABLE_NAME)
 		.update({ estado: 'rechazado', resuelto_por: resueltoPor, resuelto_en: new Date().toISOString() })

@@ -9,6 +9,7 @@ import {
 	siguienteNumeroValorizacion,
 	validarContrato,
 	totalesSubcontrato,
+	costoUnitarioFila,
 	faltantesContrato,
 	calcularFechaFin,
 	textoPlazo,
@@ -28,7 +29,7 @@ const completo: DatosContrato = {
 	id_subcontratista: 1, id_centro_costo: 7, numero: 'SC-1', tipo_contrato: 'servicio', modalidad_pago: 'partidas', fecha_inicio: '2026-01-01',
 	fecha_fin: '2026-06-30', moneda: 'PEN', monto: 118, incluye_igv: true, adelanto_pct: 0, retencion_pct: 5, penalidad_diaria: 0,
 	supervisor: null, alcance: null, observacion: null, archivo_url: null, fecha_contrato: null, igv_pct: 18, forma_pago: null, garantia_pct: 0,
-	valor_referencial: 100, partidas: [{ codigo: '', descripcion: 'Muro', unidad: 'm2', metrado: 1, precio_unitario: 100 }], planilla: [], duracion_meses: null,
+	valor_referencial: 100, partidas: [{ codigo: '', descripcion: 'Muro', unidad: 'm2', metrado: 1, precio_unitario: 100 }], planilla: [], equipos: [], duracion_meses: null,
 	clase_contrato: 'ejecucion', plazo_ejecucion: 181, plazo_unidad: 'dias_calendario', jornada: 'diurno', horario_inicio: null, horario_fin: null,
 	lugar_ejecucion: null, periodicidad_pago: null, penalidad_unidad: 'pct_diario', otras_penalidades: null, clausulas_especiales: null, objetivo: null,
 	actividades: [], entregables: [], exclusiones: [], responsabilidades: [], normas: [], observacion_alcance: null,
@@ -62,11 +63,15 @@ describe('subcontratistas: aprobación, monedas y restauración', () => {
 
 	it('las filas vacías de la modalidad que no se usa no bloquean el registro', () => {
 		const vacia = { codigo: '', descripcion: '', unidad: '', metrado: 0, precio_unitario: 0 };
-		const persona = { cargo: 'Capataz', cantidad: 1, categoria: 'Capataz', sueldo: 100, beneficios: 0 };
+		const persona = { cargo: 'Capataz', periodicidad: 'mensual' as const, sueldo: 100, beneficios: 0 };
 		expect(faltantesContrato({ ...completo, partidas: [vacia] }, 118)).toEqual(['Descripción de todas las partidas']);
 		expect(faltantesContrato({ ...completo, modalidad_pago: 'planilla', partidas: [vacia], planilla: [persona], duracion_meses: 1 }, 118)).toEqual([]);
 		expect(faltantesContrato({ ...completo, planilla: [{ ...persona, cargo: '' }] }, 118)).toEqual([]);
 		expect(faltantesContrato({ ...completo, modalidad_pago: 'mixto', duracion_meses: 1, planilla: [{ ...persona, cargo: '' }] }, 118)).toEqual(['Cargo de todo el personal']);
+		// Ticket #180: equipos sin nombre bloquean solo si se usan costos de personal y equipos.
+		const sinNombre = { nombre: ' ', unidad: 'dia' as const, tarifa: 50 };
+		expect(faltantesContrato({ ...completo, equipos: [sinNombre] }, 118)).toEqual([]);
+		expect(faltantesContrato({ ...completo, modalidad_pago: 'planilla', equipos: [sinNombre] }, 118)).toEqual(['Nombre de todos los equipos y herramientas']);
 	});
 
 	it('un contrato se restaura como estaba', () => {
@@ -123,7 +128,7 @@ describe('subcontratistas', () => {
 			id_subcontratista: 1, id_centro_costo: null, numero: 'SC-1', tipo_contrato: 'servicio', modalidad_pago: 'partidas', fecha_inicio: '2026-01-01',
 			fecha_fin: '2026-06-30', moneda: 'PEN', monto: 1000, incluye_igv: true, adelanto_pct: 10, retencion_pct: 5, penalidad_diaria: 0,
 			supervisor: null, alcance: null, observacion: null, archivo_url: null, fecha_contrato: null, igv_pct: 18, forma_pago: null, garantia_pct: 0,
-			valor_referencial: 0, partidas: [], planilla: [], duracion_meses: null, clase_contrato: 'ejecucion', plazo_ejecucion: 181,
+			valor_referencial: 0, partidas: [], planilla: [], equipos: [], duracion_meses: null, clase_contrato: 'ejecucion', plazo_ejecucion: 181,
 			plazo_unidad: 'dias_calendario', jornada: 'diurno', horario_inicio: null, horario_fin: null, lugar_ejecucion: null, periodicidad_pago: null,
 			penalidad_unidad: 'pct_diario', otras_penalidades: null, clausulas_especiales: null, objetivo: null, actividades: [], entregables: [],
 			exclusiones: [], responsabilidades: [], normas: [], observacion_alcance: null,
@@ -141,30 +146,29 @@ describe('subcontratistas', () => {
 	});
 
 	it('totales: partidas, planilla, mixto y valor manual', () => {
-		const base = { igv_pct: 18, adelanto_pct: 10, retencion_pct: 5, garantia_pct: 10, valor_referencial: 999, duracion_meses: 2 };
+		const base = { igv_pct: 18, adelanto_pct: 10, retencion_pct: 5, garantia_pct: 10, valor_referencial: 999 };
 		const partidas = [{ codigo: '', descripcion: 'Tarrajeo', unidad: 'm2', metrado: 100, precio_unitario: 25 }, { codigo: '', descripcion: 'Pintura', unidad: 'm2', metrado: 50, precio_unitario: 10 }];
-		const planilla = [{ cargo: 'Operario', cantidad: 2, categoria: 'Operario', sueldo: 2000, beneficios: 500 }];
-		const p = totalesSubcontrato({ ...base, modalidad_pago: 'partidas', partidas, planilla });
+		const p = totalesSubcontrato({ ...base, modalidad_pago: 'partidas', partidas });
 		expect(p.subtotalPartidas).toBe(3000);
-		expect(p.costoPlanilla).toBe(0); // la planilla no cuenta en "por partidas"
 		expect(p.referencial).toBe(3000);
 		expect(p.igv).toBe(540);
 		expect(p.total).toBe(3540);
 		expect(p.adelanto).toBe(354);
 		expect(p.retencion).toBe(177);
-		const pl = totalesSubcontrato({ ...base, modalidad_pago: 'planilla', partidas, planilla });
-		expect(pl.costoMensual).toBe(5000);
-		expect(pl.costoPlanilla).toBe(10000);
-		expect(pl.referencial).toBe(10000);
-		expect(totalesSubcontrato({ ...base, modalidad_pago: 'mixto', partidas, planilla }).referencial).toBe(13000);
-		const manual = totalesSubcontrato({ ...base, modalidad_pago: 'partidas', partidas: [], planilla: [] });
+		// Ticket #180: personal y equipos son tarifas referenciales; "por planilla" usa el valor referencial ingresado.
+		const pl = totalesSubcontrato({ ...base, modalidad_pago: 'planilla', partidas });
+		expect(pl.conDetalle).toBe(false);
+		expect(pl.referencial).toBe(999);
+		expect(totalesSubcontrato({ ...base, modalidad_pago: 'mixto', partidas }).referencial).toBe(3000);
+		expect(costoUnitarioFila({ cargo: 'Operario', periodicidad: 'mensual', sueldo: 2500, beneficios: 1000 })).toBe(3500);
+		const manual = totalesSubcontrato({ ...base, modalidad_pago: 'partidas', partidas: [] });
 		expect(manual.conDetalle).toBe(false);
 		expect(manual.total).toBe(1178.82);
 	});
 
 	it('faltantes para registrar', () => {
 		const c = { id_subcontratista: 0, id_centro_costo: null, fecha_inicio: '', fecha_fin: '', modalidad_pago: 'planilla', planilla: [{ cargo: '', cantidad: 1, categoria: '', sueldo: 1, beneficios: 0 }], partidas: [], duracion_meses: null } as unknown as DatosContrato;
-		expect(faltantesContrato(c, 0)).toEqual(['Subcontratista', 'Obra / Proyecto', 'Fechas de inicio y fin', 'Valor del contrato (partidas, planilla o valor referencial)', 'Duración estimada (meses)', 'Cargo de todo el personal']);
+		expect(faltantesContrato(c, 0)).toEqual(['Subcontratista', 'Obra / Proyecto', 'Fechas de inicio y fin', 'Valor del contrato (partidas o valor referencial)', 'Cargo de todo el personal']);
 	});
 
 	it('fecha de fin según el plazo', () => {

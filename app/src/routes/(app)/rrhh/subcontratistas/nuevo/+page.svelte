@@ -19,8 +19,8 @@
 	import { getUnidades } from '$lib/modules/catalogo/services/catalogo.service';
 	import { subirArchivoSub } from '$lib/modules/rrhh/services/subcontratistasArchivos';
 	import SubcontratistaModal from '$lib/modules/rrhh/components/subcontratistas/SubcontratistaModal.svelte';
+	import CostosPersonalEquipos from '$lib/modules/rrhh/components/subcontratistas/CostosPersonalEquipos.svelte';
 	import {
-		CATEGORIAS_PLANILLA,
 		CLASES_CONTRATO,
 		COMPROBANTES_PAGO,
 		ESQUEMAS_PAGO,
@@ -45,7 +45,6 @@
 		ESPECIALIDADES_SUB,
 		MODALIDADES,
 		TIPOS_CONTRATO,
-		costoMensualFila,
 		diasEntre,
 		faltantesContrato,
 		getContrato,
@@ -59,7 +58,6 @@
 		nombreSub,
 		parcialPartida,
 		partidaVacia,
-		planillaVacia,
 		sincronizarDocumentosContrato,
 		totalesSubcontrato,
 		usaPartidas as contratoUsaPartidas,
@@ -102,6 +100,7 @@
 		valor_referencial: 0,
 		partidas: [],
 		planilla: [],
+		equipos: [],
 		duracion_meses: null,
 		clase_contrato: 'ejecucion',
 		plazo_ejecucion: null,
@@ -252,8 +251,8 @@
 	const esBorrador = $derived(!idContrato || d.estado === 'borrador');
 
 	const opcionesSub = $derived(subs.map((s) => ({ value: String(s.id_subcontratista), label: nombreSub(s), detalle: `${s.especialidad}${s.proveedor?.ruc ? ` · RUC ${s.proveedor.ruc}` : ''}` })));
-	const opcionesObra = $derived(obras.map((o) => ({ value: String(o.id_centro_costo), label: o.nombre, detalle: o.codigo })));
 	const opcionesCatalogo = $derived(catalogo.map((p, i) => ({ value: String(i), label: `${p.codigo} ${p.nombre}`, detalle: `${p.unidad} · S/ ${p.precio_referencia.toFixed(2)}` })));
+	const opcionesObra = $derived(obras.map((o) => ({ value: String(o.id_centro_costo), label: o.nombre, detalle: o.codigo })));
 
 	function elegirSub(v: string) {
 		d.id_subcontratista = Number(v);
@@ -327,7 +326,7 @@
 		void tick().then(() => el.focus());
 	}
 
-	// ── Partidas y planilla ──
+	// ── Partidas y costos de personal (paso 4) ──
 	function agregarDeCatalogo(v: string) {
 		const p = catalogo[Number(v)];
 		if (p) d.partidas = [...d.partidas, { codigo: p.codigo, descripcion: p.nombre, unidad: p.unidad, metrado: 0, precio_unitario: p.precio_referencia }];
@@ -362,10 +361,10 @@
 	const origenMonto = $derived.by(() => {
 		const partes: string[] = [];
 		if (usaPartidas && d.partidas.length) partes.push(d.partidas.length === 1 ? 'la partida' : `las ${d.partidas.length} partidas`);
-		if (usaPlanilla && d.planilla.length) partes.push(`la planilla (${plural(d.planilla.length, 'cargo', 'cargos')} × ${Number(d.duracion_meses) || 0} meses)`);
+		const costos = usaPlanilla && (d.planilla.length || d.equipos.length) ? ' Los costos de personal y equipos son referenciales y no se suman.' : '';
 		return partes.length
-			? `Calculado automáticamente a partir de ${partes.join(' y ')} del contrato.`
-			: 'Sin partidas ni planilla: se usa el valor referencial ingresado en Información General (paso 1). Agrega partidas para calcularlo.';
+			? `Calculado automáticamente a partir de ${partes.join(' y ')} del contrato.${costos}`
+			: `Sin partidas: se usa el valor referencial ingresado en Información General (paso 1).${usaPartidas ? ' Agrega o importa partidas para calcularlo.' : ''}${costos}`;
 	});
 	const textoEsquema = $derived.by(() => {
 		if (d.esquema_pago === 'hitos')
@@ -412,7 +411,8 @@
 			...d,
 			// De la modalidad que no se usa se conservan las filas con datos, pero no las vacías.
 			partidas: d.partidas.filter((p) => usaPartidas || p.descripcion.trim()).map((p) => ({ codigo: p.codigo.trim(), descripcion: p.descripcion.trim(), unidad: p.unidad.trim(), metrado: n(p.metrado), precio_unitario: n(p.precio_unitario) })),
-			planilla: d.planilla.filter((f) => usaPlanilla || f.cargo.trim()).map((f) => ({ cargo: f.cargo.trim(), cantidad: n(f.cantidad), categoria: f.categoria, sueldo: n(f.sueldo), beneficios: n(f.beneficios) })),
+			planilla: d.planilla.filter((f) => usaPlanilla || f.cargo.trim()).map((f) => ({ cargo: f.cargo.trim(), periodicidad: f.periodicidad ?? 'mensual', sueldo: n(f.sueldo), beneficios: n(f.beneficios) })),
+			equipos: d.equipos.filter((e) => usaPlanilla || e.nombre.trim()).map((e) => ({ nombre: e.nombre.trim(), unidad: e.unidad, tarifa: n(e.tarifa) })),
 			adelanto_pct: n(d.adelanto_pct),
 			retencion_pct: n(d.retencion_pct),
 			garantia_pct: n(d.garantia_pct),
@@ -501,8 +501,7 @@
 	<div class="h-10 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 flex items-center text-sm text-slate-700 truncate" title={valor}>{valor || '—'}</div>
 {/snippet}
 {#snippet detallePrecios()}
-			<!-- Fila 6: 6A | 6B (siempre lado a lado desde 1024 px) -->
-			<div class={usaPartidas && usaPlanilla ? 'nsc-fila6' : 'flex flex-col gap-4'}>
+			<div class="flex flex-col gap-4">
 				{#if usaPartidas}
 				<section class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0 flex flex-col">
 					<div class="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -544,46 +543,7 @@
 					</fieldset>
 				</section>
 				{/if}
-
-				{#if usaPlanilla}
-				<section class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0 flex flex-col">
-					<div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-						<h3 class="text-sm font-bold text-slate-800">6B. Costo por Planilla <span class="font-normal text-slate-400">(Solo si es Por Planilla)</span></h3>
-						<button type="button" disabled={!usaPlanilla} onclick={() => (d.planilla = [...d.planilla, planillaVacia()])} class="h-8 px-3 rounded-lg border border-blue-200 text-xs font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-40 whitespace-nowrap"><i class="fas fa-plus mr-1"></i>Agregar Personal</button>
-					</div>
-					{#if !usaPlanilla && d.planilla.length}<p class="mb-2 text-[11px] text-slate-500"><i class="fas fa-circle-info mr-1 text-blue-500"></i>Este personal no se usa ni se suma con la modalidad "Por Partidas". Se conserva por si vuelves a cambiarla.</p>{/if}
-					<fieldset disabled={!usaPlanilla} class={`flex-1 flex flex-col min-w-0 ${usaPlanilla ? '' : 'opacity-50'}`}>
-						<div class="overflow-x-auto">
-							<table class="w-full text-xs">
-								<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-1.5 [&_th]:whitespace-nowrap"><th class="w-7">N°</th><th>Cargo</th><th class="w-16 text-right">Cant.</th><th class="w-28">Categoría</th><th class="w-24 text-right">Sueldo Mensual</th><th class="w-20 text-right">Beneficios</th><th class="w-24 text-right">Costo Mensual</th><th class="w-9 text-center">Acc.</th></tr></thead>
-								<tbody>
-									{#each d.planilla as f, i}
-										<tr class="border-t border-slate-100 [&_td]:px-1.5 [&_td]:py-1.5">
-											<td class="text-slate-500">{i + 1}</td>
-											<td><InputConLista class="h-8 w-full min-w-[8rem] rounded-lg border border-slate-200 px-2" bind:value={f.cargo} opciones={cargosPlanilla} maxlength={80} disabled={!usaPlanilla} placeholder="Elige el cargo" ariaLabel="Cargo" /></td>
-											<td><input class="h-8 w-full min-w-[3.75rem] rounded-lg border border-slate-200 px-1 text-right tabular-nums" type="number" min="1" step="1" bind:value={f.cantidad} /></td>
-											<td><SelectConSaldo options={CATEGORIAS_PLANILLA} value={f.categoria} onchange={(v) => (f.categoria = v)} disabled={!usaPlanilla} claseBoton="h-8 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs flex items-center gap-1 text-left" /></td>
-											<td><input class="h-8 w-full rounded-lg border border-slate-200 px-2 text-right tabular-nums" type="number" min="0" step="0.01" bind:value={f.sueldo} /></td>
-											<td><input class="h-8 w-full rounded-lg border border-slate-200 px-2 text-right tabular-nums" type="number" min="0" step="0.01" bind:value={f.beneficios} /></td>
-											<td class="text-right tabular-nums font-semibold text-slate-700 whitespace-nowrap">{costoMensualFila(f).toLocaleString('es-PE', { minimumFractionDigits: 2 })}</td>
-											<td class="text-center"><button type="button" onclick={() => (d.planilla = quitar(d.planilla, i))} class="w-7 h-7 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50" aria-label="Quitar personal"><i class="fas fa-trash-can"></i></button></td>
-										</tr>
-									{:else}
-										<tr><td colspan="8" class="py-6 text-center text-slate-400">{usaPlanilla ? 'Sin personal. Use "Agregar Personal".' : 'No aplica a "Por Partidas".'}</td></tr>
-									{/each}
-								</tbody>
-							</table>
-						</div>
-						<div class="flex flex-wrap items-end justify-between gap-3 mt-auto pt-3">
-							<label class={`${LB} w-40`}>Duración Estimada (meses)<input class={IN} type="number" min="0.5" step="0.5" bind:value={d.duracion_meses} /></label>
-							<div class="w-64 text-xs">
-								<div class="flex justify-between py-1"><span class="font-semibold text-slate-500">Costo Mensual Total ({sim})</span><span class="tabular-nums">{fmt(t.costoMensual)}</span></div>
-								<div class="flex justify-between py-1.5 border-t border-slate-200 text-sm font-bold text-slate-800"><span>Costo Total Estimado ({sim})</span><span class="tabular-nums">{fmt(t.costoPlanilla)}</span></div>
-							</div>
-						</div>
-					</fieldset>
-				</section>
-				{/if}
+				{#if usaPlanilla}<CostosPersonalEquipos bind:planilla={d.planilla} bind:equipos={d.equipos} {sim} cargos={cargosPlanilla} idCentro={d.id_centro_costo} {idContrato} />{/if}
 			</div>
 {/snippet}
 {#snippet calculado(valor: string, fuerte = false)}
@@ -809,12 +769,12 @@
 								<div class="flex-1 min-w-[13rem] text-[11px] text-slate-500 leading-snug">
 									{origenMonto}
 									<button type="button" onclick={() => (verPrecios = !verPrecios)} class="mt-1 flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:underline">
-										<i class={`fas ${verPrecios ? 'fa-eye-slash' : 'fa-eye'}`}></i>{verPrecios ? 'Ocultar partidas y precios' : 'Ver partidas y precios'}
+										<i class={`fas ${verPrecios ? 'fa-eye-slash' : 'fa-eye'}`}></i>{verPrecios ? 'Ocultar partidas y precios' : usaPartidas ? 'Ver partidas y precios' : 'Ver costos de personal y equipos'}
 									</button>
 								</div>
 								<div class="rounded-xl border border-blue-100 bg-blue-50/60 px-3 py-2 text-[11px] text-blue-900 w-full sm:w-auto sm:max-w-[15rem] flex gap-2">
 									<i class="fas fa-lock text-blue-600 mt-0.5"></i>
-									<span><b class="block text-blue-700">Solo lectura</b>Se calcula de las partidas y precios (o la planilla). Para cambiarlo, edítalos en «Ver partidas y precios».</span>
+									<span><b class="block text-blue-700">Solo lectura</b>{#if t.conDetalle}Se calcula de las partidas y precios. Para cambiarlo, edítalos en «Ver partidas y precios».{:else}Sale del valor referencial de Información General (paso 1).{/if}</span>
 								</div>
 							</div>
 						</section>
@@ -1039,7 +999,7 @@
 									<label class={LB}>IGV (%)<input class={IN} type="number" min="0" max="100" step="0.01" bind:value={d.igv_pct} /></label>
 									<div class={LB}><span>Valor Total ({sim})</span>{@render calculado(t.total.toLocaleString('es-PE', { minimumFractionDigits: 2 }), true)}</div>
 								</div>
-								{#if t.conDetalle}<span class="text-[10px] text-slate-400 -mt-2">El valor sale de las partidas / planilla del paso 4.</span>{/if}
+								{#if t.conDetalle}<span class="text-[10px] text-slate-400 -mt-2">El valor sale de las partidas del paso 4.</span>{/if}
 								<div class={LB}><span>Forma de Pago</span><SelectConSaldo options={opcionesFormaPago} value={d.forma_pago ?? ''} onchange={(v) => (d.forma_pago = v)} placeholder="Seleccione forma de pago" /></div>
 								<div class={LB}><span>Periodicidad de Pago</span><SelectConSaldo options={opcionesPeriodicidad} value={d.periodicidad_pago ?? ''} onchange={(v) => (d.periodicidad_pago = v)} placeholder="Seleccione periodicidad" /></div>
 								<div class="grid grid-cols-2 gap-2">
@@ -1374,7 +1334,6 @@
 	   Desde 1024 px: fila 1 = [1][2][3+4 ancha], 6A|6B lado a lado, documentos (6 en fila) | resumen.
 	   Más angosto (celular / tableta): una columna. */
 	.nsc-fila1,
-	.nsc-fila6,
 	.nsc-fila7 {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
@@ -1472,10 +1431,6 @@
 	@media (min-width: 1024px) {
 		.nsc-fila1 {
 			grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr);
-		}
-		.nsc-fila6 {
-			grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-			align-items: stretch;
 		}
 		.nsc-fila7 {
 			grid-template-columns: minmax(0, 3fr) minmax(16rem, 1fr);
