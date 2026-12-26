@@ -3,7 +3,8 @@
  * que vence pronto o ya venció en todo el ERP, para no tener que revisar módulo por módulo (p. ej. renovar el SCTR).
  *
  * No hay una tabla de "tareas": cada alerta se deriva de los datos de su módulo.
- *  - Recursos Humanos: SCTR (7 días antes) y examen médico (30 días antes), mismas reglas que Personal.
+ *  - Recursos Humanos: SCTR (7 días antes) y examen médico (30 días antes), mismas reglas que Personal; y evaluaciones
+ *    de desempeño según las alertas de Desempeño → Pesos y competencias (pedido 25/12/2026).
  *  - Proyectos: actividades del cronograma que terminan en ≤ 7 días (o ya debían terminar) y no están al 100 %.
  *  - Finanzas: cuotas por cobrar y pagos por pagar programados que vencen en ≤ 7 días o ya vencieron — UNA alerta
  *    por cuenta (no por cuota), para que la deuda antigua no infle el contador.
@@ -63,7 +64,7 @@ const s2 = (n: number) => `S/ ${n.toLocaleString('es-PE', { minimumFractionDigit
 export async function getAlertasTareas(client: SupabaseClient, modulos: Record<ModuloAlerta, boolean>): Promise<AlertaTarea[]> {
 	const hoy = hoyLima();
 	const tareas: Promise<AlertaTarea[]>[] = [];
-	if (modulos.rrhh) tareas.push(alertasPersonal(client, hoy));
+	if (modulos.rrhh) tareas.push(alertasPersonal(client, hoy), alertasDesempeno(client, hoy));
 	if (modulos.proyectos) tareas.push(alertasCronograma(client, hoy));
 	if (modulos.finanzas) tareas.push(alertasCobros(client, hoy), alertasPagos(client, hoy));
 	// Un módulo que falla no tumba a los demás (el panel muestra lo que sí cargó).
@@ -192,6 +193,46 @@ async function alertasPersonal(client: SupabaseClient, hoy: string): Promise<Ale
 		}
 	}
 	return out;
+}
+
+/**
+ * Evaluaciones de desempeño por hacer: según las alertas de cada grupo (desempeno_alerta), contando desde la última
+ * evaluación cerrada (o el ingreso). Sin la migración 20261226100000 o sin permiso de Desempeño: ninguna.
+ */
+async function alertasDesempeno(client: SupabaseClient, hoy: string): Promise<AlertaTarea[]> {
+	const { data: alertas, error } = await client.from('desempeno_alerta').select('id_alerta, grupo, periodicidad, tipo, dias_aviso');
+	if (error || !alertas?.length) return [];
+	const { avisosDesempeno, grupoDe, periodicidadDe } = await import('$lib/modules/rrhh/services/desempeno.service');
+	const [{ data: personas, error: e1 }, { data: evals, error: e2 }] = await Promise.all([
+		client.from('personal').select('id_personal, nombres, apellidos, nombre, fecha_ingreso, cargo, regimen, categoria, grupo_desempeno').neq('estado', 'baja'),
+		client.from('desempeno_evaluacion').select('id_personal, fin').eq('estado', 'cerrada')
+	]);
+	if (e1) throw e1;
+	if (e2) throw e2;
+	const ultima = new Map<number, string>();
+	for (const ev of (evals ?? []) as { id_personal: number; fin: string }[]) if ((ultima.get(ev.id_personal) ?? '') < ev.fin) ultima.set(ev.id_personal, ev.fin);
+	const trabajadores = ((personas ?? []) as any[]).map((p) => ({
+		id_personal: p.id_personal,
+		nombre: [p.nombres, p.apellidos].filter(Boolean).join(' ').trim() || p.nombre || `Trabajador #${p.id_personal}`,
+		grupo: grupoDe(p),
+		ultima: ultima.get(p.id_personal) ?? null,
+		fecha_ingreso: p.fecha_ingreso ?? null
+	}));
+	return avisosDesempeno(trabajadores, alertas as any, hoy).map((a) => {
+		const dias = diasHasta(a.vence, hoy);
+		const plazo = periodicidadDe(a.periodicidad).label;
+		return {
+			id: `rrhh-desempeno-${a.id_personal}-${a.periodicidad}`,
+			modulo: 'rrhh' as const,
+			titulo: `Evaluación de desempeño · ${a.nombre}`,
+			detalle: `${a.tipo === 'secundaria' ? 'Recordatorio' : 'Primer aviso'} · ${plazo} desde ${a.desde === 'evaluacion' ? 'su última evaluación' : 'su ingreso'}${dias < 0 ? ' · ya venció' : ''}`,
+			fecha: a.vence,
+			prioridad: a.tipo === 'secundaria' || dias <= 3 ? 'alta' : 'media',
+			responsable: null,
+			registradoPor: null,
+			href: '/rrhh/desempeno-obra'
+		};
+	});
 }
 
 async function alertasCronograma(client: SupabaseClient, hoy: string): Promise<AlertaTarea[]> {

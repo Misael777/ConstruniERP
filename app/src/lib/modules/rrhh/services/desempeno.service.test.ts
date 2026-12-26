@@ -55,3 +55,40 @@ it('datos por completar', () => {
 	expect(faltantesDe(p(null, { id_horario: null }), [])).toEqual(['cargo', 'horario', 'jefe']);
 	expect(faltantesDe(p('Operario', { id_horario: 1 }), [7])).toEqual([]);
 });
+
+import { avisosDesempeno, validarAlertas, venceDesde, type AlertaDesempeno } from './desempeno.service';
+
+describe('Alertas para evaluar', () => {
+	const al = (o: Partial<AlertaDesempeno>): AlertaDesempeno => ({ id_alerta: null, grupo: 'obrero', periodicidad: 'mes', tipo: 'principal', dias_aviso: 7, ...o });
+	it('venceDesde suma el plazo (fin de mes ajustado) y Sin fecha no vence', () => {
+		expect(venceDesde('2026-08-31', 'mes')).toBe('2026-09-30');
+		expect(venceDesde('2026-06-30', 'semestre')).toBe('2026-12-30');
+		expect(venceDesde('2026-11-30', 'trimestre')).toBe('2027-02-28');
+		expect(venceDesde('2026-12-29', 'semana')).toBe('2027-01-05');
+		expect(venceDesde('2026-12-01', 'sin_fecha')).toBeNull();
+	});
+	it('validarAlertas: repetidas, rango de días y secundaria después de la principal', () => {
+		expect(validarAlertas([al({}), al({ tipo: 'secundaria', dias_aviso: 2 })])).toBeNull();
+		expect(validarAlertas([al({}), al({})])).toMatch(/repetida/);
+		expect(validarAlertas([al({ periodicidad: 'semana', dias_aviso: 7 })])).toMatch(/de 0 a 6/);
+		expect(validarAlertas([al({ dias_aviso: 28 })])).toMatch(/de 0 a 27/);
+		expect(validarAlertas([al({ dias_aviso: 1.5 })])).toMatch(/de 0 a 27/);
+		expect(validarAlertas([al({}), al({ tipo: 'secundaria', dias_aviso: 7 })])).toMatch(/después de la principal/);
+		expect(validarAlertas([al({ periodicidad: 'sin_fecha', dias_aviso: 99 })])).toBeNull();
+	});
+	it('avisosDesempeno: principal, luego secundaria, vencida y sin base', () => {
+		const t = (o: object) => ({ id_personal: 1, nombre: 'Ana', grupo: 'obrero' as const, ultima: '2026-11-30', fecha_ingreso: '2020-01-01', ...o });
+		const alertas = [al({}), al({ tipo: 'secundaria', dias_aviso: 2 }), al({ grupo: 'jefatura', periodicidad: 'semestre', dias_aviso: 14 }), al({ periodicidad: 'sin_fecha', dias_aviso: 0 })];
+		// Vence el 30/12: principal desde el 23/12, secundaria desde el 28/12.
+		expect(avisosDesempeno([t({})], alertas, '2026-12-22')).toEqual([]);
+		expect(avisosDesempeno([t({})], alertas, '2026-12-23')).toEqual([{ id_personal: 1, nombre: 'Ana', periodicidad: 'mes', tipo: 'principal', vence: '2026-12-30', desde: 'evaluacion' }]);
+		expect(avisosDesempeno([t({})], alertas, '2026-12-28')[0].tipo).toBe('secundaria');
+		expect(avisosDesempeno([t({})], alertas, '2027-01-15')[0].vence).toBe('2026-12-30');
+		// Sin evaluación: desde el ingreso; sin ingreso ni evaluación: no avisa.
+		expect(avisosDesempeno([t({ ultima: null, fecha_ingreso: '2026-12-01' })], alertas, '2026-12-25')[0]).toMatchObject({ vence: '2027-01-01', desde: 'ingreso' });
+		expect(avisosDesempeno([t({ ultima: null, fecha_ingreso: null })], alertas, '2027-06-01')).toEqual([]);
+		// Otro grupo usa sus propias alertas.
+		expect(avisosDesempeno([t({ grupo: 'jefatura', ultima: '2026-06-30' })], alertas, '2026-12-16')).toMatchObject([{ periodicidad: 'semestre', vence: '2026-12-30' }]);
+		expect(avisosDesempeno([t({ grupo: 'oficina' })], alertas, '2027-06-01')).toEqual([]);
+	});
+});

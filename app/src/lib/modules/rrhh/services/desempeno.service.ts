@@ -265,6 +265,135 @@ export async function eliminarDesempeno(client: SupabaseClient, id: number): Pro
 	if (!data?.length) throw new Error('No se eliminó: la evaluación ya cambió de estado o no tienes permiso.');
 }
 
+// ───────────── Alertas para evaluar (migración 20261226100000) ─────────────
+export type Periodicidad = 'sin_fecha' | 'semana' | 'mes' | 'trimestre' | 'semestre';
+export type TipoAlerta = 'principal' | 'secundaria';
+/** Plazo desde la última evaluación cerrada, días de aviso sugeridos y máximo permitido (igual que la base). */
+export const PERIODICIDADES: { value: Periodicidad; label: string; detalle: string; sugerido: number; max: number; dias: number; meses: number }[] = [
+	{ value: 'sin_fecha', label: 'Sin fecha', detalle: 'No avisa', sugerido: 0, max: 0, dias: 0, meses: 0 },
+	{ value: 'semestre', label: '6 meses', detalle: 'Aviso sugerido: 2 semanas antes', sugerido: 14, max: 90, dias: 0, meses: 6 },
+	{ value: 'trimestre', label: '3 meses', detalle: 'Aviso sugerido: 2 semanas antes', sugerido: 14, max: 90, dias: 0, meses: 3 },
+	{ value: 'mes', label: '1 mes', detalle: 'Aviso sugerido: 1 semana antes', sugerido: 7, max: 27, dias: 0, meses: 1 },
+	{ value: 'semana', label: '1 semana', detalle: 'Aviso sugerido: 2 días antes', sugerido: 2, max: 6, dias: 7, meses: 0 }
+];
+export const periodicidadDe = (p: Periodicidad) => PERIODICIDADES.find((x) => x.value === p)!;
+export const TIPOS_ALERTA: { value: TipoAlerta; label: string; detalle: string }[] = [
+	{ value: 'principal', label: 'Principal', detalle: 'Primer aviso' },
+	{ value: 'secundaria', label: 'Secundaria', detalle: 'Recordatorio más cercano' }
+];
+export interface AlertaDesempeno {
+	id_alerta: number | null;
+	grupo: Grupo;
+	periodicidad: Periodicidad;
+	tipo: TipoAlerta;
+	dias_aviso: number;
+}
+
+/** Fecha en que vence la evaluación: el plazo contado desde `base` ('AAAA-MM-DD'); null si es «Sin fecha». Pura. */
+export function venceDesde(base: string, p: Periodicidad): string | null {
+	const per = periodicidadDe(p);
+	if (!per.dias && !per.meses) return null;
+	const [a, m, d] = base.split('-').map(Number);
+	if (per.dias) return new Date(Date.UTC(a, m - 1, d + per.dias)).toISOString().slice(0, 10);
+	// Fin de mes: del 31 de agosto a 1 mes es el 30 de setiembre, no el 1 de octubre.
+	const ultimo = new Date(Date.UTC(a, m - 1 + per.meses + 1, 0)).getUTCDate();
+	return new Date(Date.UTC(a, m - 1 + per.meses, Math.min(d, ultimo))).toISOString().slice(0, 10);
+}
+const restarDias = (fecha: string, dias: number) => {
+	const [a, m, d] = fecha.split('-').map(Number);
+	return new Date(Date.UTC(a, m - 1, d - dias)).toISOString().slice(0, 10);
+};
+
+/** Qué falla en la lista (mensaje para el usuario) o null. Pura. */
+export function validarAlertas(lista: AlertaDesempeno[]): string | null {
+	const vistas = new Set<string>();
+	for (const a of lista) {
+		const per = periodicidadDe(a.periodicidad);
+		const nombre = `${GRUPOS[a.grupo]} · ${per.label} · ${a.tipo === 'principal' ? 'Principal' : 'Secundaria'}`;
+		const k = `${a.grupo}:${a.periodicidad}:${a.tipo}`;
+		if (vistas.has(k)) return `${nombre}: está repetida.`;
+		vistas.add(k);
+		if (a.periodicidad === 'sin_fecha') continue;
+		if (!Number.isInteger(a.dias_aviso) || a.dias_aviso < 0 || a.dias_aviso > per.max) return `${nombre}: los días de aviso van de 0 a ${per.max}.`;
+	}
+	for (const a of lista.filter((x) => x.tipo === 'secundaria' && x.periodicidad !== 'sin_fecha')) {
+		const p = lista.find((x) => x.tipo === 'principal' && x.grupo === a.grupo && x.periodicidad === a.periodicidad);
+		if (p && a.dias_aviso >= p.dias_aviso) return `${GRUPOS[a.grupo]} · ${periodicidadDe(a.periodicidad).label}: la secundaria debe avisar después de la principal (menos días antes).`;
+	}
+	return null;
+}
+
+export interface TrabajadorAlerta {
+	id_personal: number;
+	nombre: string;
+	grupo: Grupo;
+	/** Fin del periodo de su última evaluación cerrada, o null. */
+	ultima: string | null;
+	fecha_ingreso: string | null;
+}
+export interface AvisoDesempeno {
+	id_personal: number;
+	nombre: string;
+	periodicidad: Periodicidad;
+	/** El aviso que ya corresponde: la secundaria si ya llegó, si no la principal. */
+	tipo: TipoAlerta;
+	vence: string;
+	desde: 'evaluacion' | 'ingreso';
+}
+/**
+ * Avisos que ya tocan hoy: por trabajador y periodicidad de su grupo, vence = última evaluación cerrada (o ingreso) + plazo;
+ * avisa desde «vence − días de aviso» hasta que lo evalúen (también vencido). Sin evaluación ni ingreso, no avisa. Pura.
+ */
+export function avisosDesempeno(trabajadores: TrabajadorAlerta[], alertas: AlertaDesempeno[], hoy: string): AvisoDesempeno[] {
+	const out: AvisoDesempeno[] = [];
+	for (const t of trabajadores) {
+		const base = t.ultima ?? t.fecha_ingreso;
+		if (!base) continue;
+		const porPeriodo = new Map<Periodicidad, AlertaDesempeno[]>();
+		for (const a of alertas) if (a.grupo === t.grupo && a.periodicidad !== 'sin_fecha') porPeriodo.set(a.periodicidad, [...(porPeriodo.get(a.periodicidad) ?? []), a]);
+		for (const [periodicidad, lista] of porPeriodo) {
+			const vence = venceDesde(base, periodicidad)!;
+			const activas = lista.filter((a) => restarDias(vence, a.dias_aviso) <= hoy);
+			if (!activas.length) continue;
+			const tipo = activas.some((a) => a.tipo === 'secundaria') ? 'secundaria' : 'principal';
+			out.push({ id_personal: t.id_personal, nombre: t.nombre, periodicidad, tipo, vence, desde: t.ultima ? 'evaluacion' : 'ingreso' });
+		}
+	}
+	return out.sort((a, b) => a.vence.localeCompare(b.vence));
+}
+
+export async function getAlertasDesempeno(client: SupabaseClient): Promise<AlertaDesempeno[]> {
+	const { data, error } = await client.from('desempeno_alerta').select('id_alerta, grupo, periodicidad, tipo, dias_aviso').order('id_alerta');
+	if (error?.code === '42P01' || error?.code === 'PGRST205') throw new Error('Falta actualizar la base de datos de Desempeño (migración «Alertas de evaluación»). Pide al administrador del sistema que la aplique.');
+	if (error) throw error;
+	return (data ?? []) as AlertaDesempeno[];
+}
+/** Guarda la lista completa: borra las quitadas, actualiza las que cambiaron y crea las nuevas. */
+export async function guardarAlertasDesempeno(client: SupabaseClient, lista: AlertaDesempeno[], antes: AlertaDesempeno[]): Promise<void> {
+	const error = validarAlertas(lista);
+	if (error) throw new Error(error);
+	const fila = (a: AlertaDesempeno) => ({ grupo: a.grupo, periodicidad: a.periodicidad, tipo: a.tipo, dias_aviso: a.periodicidad === 'sin_fecha' ? 0 : a.dias_aviso, updated_at: new Date().toISOString() });
+	const quedan = new Set<number | null>(lista.map((a) => a.id_alerta));
+	const quitar = antes.filter((a) => !quedan.has(a.id_alerta)).map((a) => a.id_alerta!);
+	// Primero se quitan (libera la combinación única si se reemplaza una alerta por otra igual).
+	if (quitar.length) {
+		const { error: e } = await client.from('desempeno_alerta').delete().in('id_alerta', quitar);
+		if (e) throw e;
+	}
+	for (const a of lista.filter((x) => x.id_alerta != null)) {
+		const previa = antes.find((x) => x.id_alerta === a.id_alerta);
+		if (previa && JSON.stringify([previa.grupo, previa.periodicidad, previa.tipo, previa.dias_aviso]) === JSON.stringify([a.grupo, a.periodicidad, a.tipo, a.dias_aviso])) continue;
+		const { data, error: e } = await client.from('desempeno_alerta').update(fila(a)).eq('id_alerta', a.id_alerta!).select('id_alerta');
+		if (e) throw e.code === '23505' ? new Error('Hay dos alertas iguales (mismo grupo, periodicidad y tipo).') : e;
+		if (!data?.length) throw new Error('No tienes permiso para cambiar las alertas.');
+	}
+	const nuevas = lista.filter((x) => x.id_alerta == null).map(fila);
+	if (nuevas.length) {
+		const { error: e } = await client.from('desempeno_alerta').insert(nuevas);
+		if (e) throw e.code === '23505' ? new Error('Hay dos alertas iguales (mismo grupo, periodicidad y tipo).') : e.code === '42501' ? new Error('No tienes permiso para cambiar las alertas.') : e;
+	}
+}
+
 /** Excel de la lista. Se genera en el dispositivo: igual en navegador, Windows y Android. */
 export async function exportarDesempenoXLSX(filas: { nombre: string; documento: string; cargo: string; area: string; grupo: Grupo; ev: Desempeno | null }[], periodo: string, archivo: string): Promise<void> {
 	const { tabla, guardar, XLSX_MIME } = await import('./formacionExportar');
