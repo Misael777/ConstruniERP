@@ -83,6 +83,10 @@ export interface MovimientosCajaResult {
 	/** Mismo saldo, pero solo de transacciones en Dólares — corre por separado del saldo en Soles, nunca
 	 * mezclados. */
 	saldoActualDolares: number;
+	/** Cómo se llega al Saldo Actual en Soles (período completo, sin los filtros de presentación):
+	 * saldoActual = saldoInicial + ingresos − egresos + recibido − entregado. "recibido"/"entregado" son las
+	 * transferencias internas y préstamos que entran o salen del centro/cuenta filtrado. */
+	desglose: { ingresos: number; egresos: number; recibido: number; entregado: number };
 	filas: FilaMovimiento[]; // incluye la fila sintética de Saldo Inicial como primera fila
 }
 
@@ -239,12 +243,19 @@ export async function getMovimientosCaja(client: SupabaseClient, params: Movimie
 		}
 	];
 
+	const desglose = { ingresos: 0, egresos: 0, recibido: 0, entregado: 0 };
 	for (const t of (rows ?? []) as any[]) {
 		const monto = Number(t.monto_total);
 		const esDolares = t.tipo_moneda === 'dolares';
 		const efecto = efectoMonto(t, monto, ctx);
 		if (esDolares) acumuladoDolares += efecto;
-		else acumulado += efecto;
+		else {
+			acumulado += efecto;
+			if (t.tipo === 'ingreso') desglose.ingresos += efecto;
+			else if (t.tipo === 'egreso') desglose.egresos -= efecto;
+			else if (efecto > 0) desglose.recibido += efecto;
+			else desglose.entregado -= efecto;
+		}
 
 		if (!cumpleFiltrosPresentacion(t, params)) continue;
 
@@ -274,6 +285,7 @@ export async function getMovimientosCaja(client: SupabaseClient, params: Movimie
 		saldoInicial,
 		saldoActual: acumulado,
 		saldoActualDolares: acumuladoDolares,
+		desglose,
 		filas
 	};
 }

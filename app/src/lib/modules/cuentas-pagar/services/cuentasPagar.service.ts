@@ -439,6 +439,30 @@ export async function getResumenPagosDashboard(client: SupabaseClient, filtros: 
 }
 
 /**
+ * Parte "estimada" de cada planilla de personal: la cuota programada "Proyección de planilla" que el sistema
+ * calcula con el sueldo del personal asignado mientras todavía no se envía el tareo (ver
+ * 20261106120000_tareo_planilla.sql). Movimientos de Caja la descuenta de "Pendiente de pago": la planilla
+ * cuenta recién cuando se envía el tareo (pedido de la clienta, 26/12/2026). Devuelve id_cuenta_pagar → monto.
+ */
+export async function getProyeccionPlanillaPorCuenta(client: SupabaseClient, idsCuentaPagar: number[]): Promise<Record<number, number>> {
+	const result: Record<number, number> = {};
+	for (let i = 0; i < idsCuentaPagar.length; i += 100) {
+		const { data, error } = await client
+			.from(PAGO_TABLE)
+			.select(`${PARENT_FK_COLUMN}, monto`)
+			.in(PARENT_FK_COLUMN, idsCuentaPagar.slice(i, i + 100))
+			.eq('estado_pago', 'programado')
+			.eq('referencia', 'Proyección de planilla');
+		if (error) throw error;
+		for (const row of (data ?? []) as any[]) {
+			const id = row[PARENT_FK_COLUMN] as number;
+			result[id] = (result[id] ?? 0) + Number(row.monto ?? 0);
+		}
+	}
+	return result;
+}
+
+/**
  * "Método de Pago" por cuenta (Efectivo/Transferencia bancaria/Depósito bancario/Yape o Plin) para el
  * panel de pagos — no vive en `cuentas_pagar` (que solo tiene `fotma_pago`, un TÉRMINO de pago —
  * Contado/Crédito —, no un medio), vive en `pagos.medio_pago` (ver pago.config.ts). Se resuelve solo
