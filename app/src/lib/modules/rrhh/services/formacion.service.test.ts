@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { Personal } from '$lib/modules/personal/services/personal.service';
 import {
 	armarFilasAsignacion, avancePorRuta, bloqueadaPor, certificadosPorVencer, cumplePublico, cursoVacio, estadoAsignacion, etapaActual, filtrarAsignaciones, inicioPeriodo, kpisCursos, kpisSeguimiento,
-	moverEtapa, porcentaje, reordenar, rutaVacia, siguienteCodigo, situacionEnRuta, textoRecordatorio, validarCurso, validarRuta, type Asignacion, type Avance, type Curso, type Etapa
+	moverEtapa, porcentaje, reordenar, rutaVacia, siguienteCodigo, situacionEnRuta, textoRecordatorio, validarCurso, validarRuta, type Asignacion, type Avance, type Curso, type Etapa,
+	PERSONAJES_BASE, leccionVacia, nivelNuevo, personajeDe, validarNiveles, xpCurso, xpNivel, type Nivel
 } from './formacion.service';
 
 const HOY = '2026-12-19';
@@ -106,5 +107,28 @@ describe('formación', () => {
 		expect([...situacionEnRuta([as(), as({ id_personal: 2, completada_at: HOY }), as({ id_personal: 3, estado: 'baja' }), as({ id_personal: 4, id_ruta: 2 })], 1)]).toEqual([[1, 'en_curso'], [2, 'completada']]);
 		expect(textoRecordatorio(0, 3)).toMatch(/No se envió/);
 		expect(textoRecordatorio(1, 3)).toMatch(/1 de 3/);
+	});
+
+	it('niveles y lecciones: XP, personaje y validación (diseño «Editar curso», 22/12/2026)', () => {
+		const L = (tipo: 'video' | 'practica' | 'quiz', titulo: string, xp: number) => ({ ...leccionVacia(tipo), titulo, xp });
+		const n1: Nivel = { titulo: 'Fundamentos Lean', descripcion: null, personaje: '/snoopy-casco.webp', personaje_nombre: 'Snoopy constructor', lecciones: [L('video', 'Qué es Lean', 30), L('practica', 'Mapa de valor', 40), L('quiz', 'Repaso', 30)] };
+		const n2: Nivel = { titulo: 'Last Planner System', descripcion: null, personaje: 'https://drive.google.com/file/d/abc/view', personaje_nombre: 'Ingeniero', lecciones: [L('video', 'Planificación semanal', 30), L('practica', 'Identificar restricciones', 70), L('quiz', 'Verifica lo aprendido', 50)] };
+		expect(xpNivel(n1)).toBe(100);
+		expect(xpNivel(n2)).toBe(150);
+		expect(xpCurso([n1, n2])).toBe(250);
+		expect(leccionVacia('quiz').xp).toBe(50);
+		// Con «cambiar de personaje» cada nivel muestra el suyo; sin él, todos el del primer nivel.
+		expect(personajeDe([n1, n2], 1, true).nombre).toBe('Ingeniero');
+		expect(personajeDe([n1, n2], 1, false).nombre).toBe('Snoopy constructor');
+		expect(personajeDe([], 0, true)).toEqual(PERSONAJES_BASE[0]);
+		expect(nivelNuevo([n1, n2]).personaje_nombre).toBe('Ingeniero');
+		expect(validarNiveles([n1, n2])).toBeNull();
+		expect(validarNiveles([{ ...n1, titulo: ' ' }])).toMatch(/nivel 1/);
+		expect(validarNiveles([{ ...n1, lecciones: [L('video', '', 10)] }])).toMatch(/lección 1 del nivel «Fundamentos Lean»/);
+		expect(validarNiveles([{ ...n1, lecciones: [L('video', 'A', 1001)] }])).toMatch(/0 a 1000/);
+		expect(validarNiveles([{ ...n1, lecciones: [L('video', 'A', 5.5)] }])).toMatch(/entero/);
+		expect(validarNiveles([{ ...n1, lecciones: [{ ...L('video', 'A', 5), enlace: 'drive/archivo' }] }])).toMatch(/http/);
+		expect(validarNiveles([{ ...n1, lecciones: [{ ...L('video', 'A', 5), duracion_min: 0 }] }])).toMatch(/1 a 600/);
+		expect(validarNiveles(Array.from({ length: 21 }, () => n1))).toMatch(/20 niveles/);
 	});
 });

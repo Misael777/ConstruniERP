@@ -3,33 +3,40 @@
 	import type { Snippet } from 'svelte';
 	import { page } from '$app/state';
 	import Encabezado from '$lib/modules/evaluaciones/components/Encabezado.svelte';
+	import { hasPermiso } from '$lib/stores/permisos.svelte';
 	import { BTN } from './estilos';
-	const FORMACION = [
-		{ href: '/rrhh/formacion', texto: 'Catálogo de cursos', tambien: '/rrhh/formacion/curso' },
-		{ href: '/rrhh/formacion/rutas', texto: 'Rutas de capacitación', tambien: '/rrhh/formacion/rutas/editar' },
-		{ href: '/rrhh/formacion/asignaciones', texto: 'Asignaciones', tambien: '' },
-		{ href: '/rrhh/formacion/seguimiento', texto: 'Seguimiento', tambien: '/rrhh/formacion/seguimiento/avance' }
+	// 22/12/2026 (diseño «Formación y Desarrollo»): Mis cursos y Mis actividades son de cada trabajador; el resto, de RR. HH.
+	const FORMACION: { href: string; texto: string; tambien: string; permiso?: string }[] = [
+		{ href: '/rrhh/formacion/resumen', texto: 'Resumen', tambien: '' },
+		{ href: '/rrhh/formacion/mis-cursos', texto: 'Mis cursos', tambien: '' },
+		{ href: '/rrhh/formacion/mis-actividades', texto: 'Mis actividades', tambien: '' },
+		{ href: '/rrhh/formacion', texto: 'Biblioteca', tambien: '/rrhh/formacion/curso', permiso: 'ver_rrhh_formacion' },
+		{ href: '/rrhh/formacion/seguimiento', texto: 'Seguimiento', tambien: '/rrhh/formacion/seguimiento/avance', permiso: 'ver_rrhh_formacion' },
+		{ href: '/rrhh/formacion/rutas', texto: 'Rutas de capacitación', tambien: '/rrhh/formacion/rutas/editar', permiso: 'ver_rrhh_formacion' },
+		{ href: '/rrhh/formacion/asignaciones', texto: 'Asignaciones', tambien: '', permiso: 'ver_rrhh_formacion' }
 	];
 	let {
 		titulo,
 		subtitulo,
 		modulo = 'Formación',
+		icono,
 		pestanas = FORMACION,
 		cargando = false,
 		fallo = '',
 		onReintentar,
 		acciones,
 		children
-	}: { titulo: string; subtitulo: string; modulo?: string; pestanas?: typeof FORMACION; cargando?: boolean; fallo?: string; onReintentar?: () => void; acciones?: Snippet; children: Snippet } = $props();
+	}: { titulo: string; subtitulo: string; modulo?: string; icono?: string; pestanas?: typeof FORMACION; cargando?: boolean; fallo?: string; onReintentar?: () => void; acciones?: Snippet; children: Snippet } = $props();
 	const ruta = $derived(page.url.pathname.replace(/\/$/, ''));
 </script>
 
 <svelte:head><title>{titulo} | {modulo} - Construni ERP</title></svelte:head>
 
 <div class="flex flex-col min-h-[calc(100vh-80px)] bg-slate-50/50">
-	<Encabezado {titulo} subtitulo={`RRHH / ${modulo} · ${subtitulo}`} {acciones} />
+	<!-- Con ícono (diseño «Formación y Desarrollo»), el subtítulo va sin migas. -->
+	<Encabezado {titulo} {icono} subtitulo={icono ? subtitulo : `RRHH / ${modulo} · ${subtitulo}`} {acciones} />
 	<nav class="bg-white border-b border-slate-100 px-4 sm:px-6 flex gap-5 overflow-x-auto" aria-label={`Secciones de ${modulo}`}>
-		{#each pestanas as t}
+		{#each pestanas.filter((t) => !t.permiso || hasPermiso(t.permiso)) as t}
 			{@const activa = ruta === t.href || ruta === t.tambien}
 			<a href={t.href} aria-current={activa ? 'page' : undefined} class={`py-3 text-sm font-semibold whitespace-nowrap border-b-2 ${activa ? 'border-blue-600 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>{t.texto}</a>
 		{/each}

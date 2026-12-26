@@ -1,7 +1,10 @@
 <script lang="ts">
-	/** Recursos Humanos → Formación → Catálogo de cursos. */
+	/** Recursos Humanos → Formación → Biblioteca (catálogo de cursos). ?curso=ID|nuevo abre «Editar curso» (&seccion=niveles|evaluacion). */
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import EditarCursoModal, { type PestanaCurso } from '$lib/modules/rrhh/components/formacion/EditarCursoModal.svelte';
+	import ImagenPersonaje from '$lib/modules/rrhh/components/formacion/ImagenPersonaje.svelte';
 	import { supabase } from '$lib/supabaseClient';
 	import { toast } from '$lib/stores/toast';
 	import { describeError } from '$lib/shared/describeError';
@@ -72,6 +75,20 @@
 		}
 	}
 
+	// ── Editar curso (ventana) ──
+	const pedido = page.url.searchParams.get('curso');
+	const pedidaSeccion = page.url.searchParams.get('seccion');
+	let editor = $state<{ id: number | null; seccion: PestanaCurso } | null>(
+		pedido ? { id: pedido === 'nuevo' ? null : Number(pedido) || null, seccion: pedidaSeccion === 'niveles' || pedidaSeccion === 'evaluacion' ? pedidaSeccion : 'datos' } : null
+	);
+	function abrir(id: number | null) {
+		editor = { id, seccion: 'datos' };
+	}
+	function cerrarEditor() {
+		editor = null;
+		if (page.url.searchParams.has('curso')) void goto('/rrhh/formacion', { replaceState: true, noScroll: true, keepFocus: true });
+	}
+
 	let accion = $state.raw<AccionBaja | null>(null);
 	const rotulo = (c: Curso) => `el curso «${c.codigo} · ${c.nombre}»`;
 	function darDeBaja(c: Curso) {
@@ -81,12 +98,12 @@
 	}
 </script>
 
-<Marco titulo={verEliminados ? 'Cursos eliminados' : 'Catálogo de cursos'} subtitulo={verEliminados ? 'Solo administradores: restaurar o eliminar permanentemente' : 'Cursos internos y externos disponibles para las rutas'} {cargando} {fallo} onReintentar={cargar}>
+<Marco titulo={verEliminados ? 'Cursos eliminados' : 'Biblioteca de cursos'} subtitulo={verEliminados ? 'Solo administradores: restaurar o eliminar permanentemente' : 'Cursos internos y externos disponibles para las rutas'} {cargando} {fallo} onReintentar={cargar}>
 	{#snippet acciones()}
 		<BotonEliminados bind:ver={verEliminados} />
 		{#if !verEliminados}
 			<button type="button" onclick={exportar} disabled={exportando || !lista.length} class={BTN}><i class={`fas ${exportando ? 'fa-spinner fa-spin' : 'fa-download'}`}></i> Exportar</button>
-			<button type="button" onclick={() => goto('/rrhh/formacion/curso')} class={BTN_AZUL}><i class="fas fa-plus"></i> Nuevo curso</button>
+			<button type="button" onclick={() => abrir(null)} class={BTN_AZUL}><i class="fas fa-plus"></i> Nuevo curso</button>
 		{/if}
 	{/snippet}
 
@@ -111,7 +128,14 @@
 					{#each visibles as c (c.id_curso)}
 						<tr class={TR}>
 							<td class="text-slate-500 whitespace-nowrap tabular-nums">{c.codigo}</td>
-							<td class="font-semibold text-slate-800">{c.nombre}</td>
+							<td class="font-semibold text-slate-800">
+									<div class="flex items-center gap-3">
+										<span class="w-12 h-9 shrink-0 rounded-lg overflow-hidden bg-gradient-to-br from-blue-50 to-sky-100 flex items-center justify-center">
+											{#if c.imagen}<ImagenPersonaje url={c.imagen} nombre="" clase="w-full h-full object-cover" />{:else}<i class="fas fa-graduation-cap text-blue-300"></i>{/if}
+										</span>
+										{c.nombre}
+									</div>
+								</td>
 							<td class="text-slate-600 whitespace-nowrap">{c.categoria}</td>
 							<td class="text-slate-600 whitespace-nowrap">{etiquetaDe(MODALIDADES_CURSO, c.modalidad)}</td>
 							<td class="text-slate-600 whitespace-nowrap tabular-nums">{horasTexto(c.horas)}</td>
@@ -122,7 +146,7 @@
 									<button type="button" onclick={() => (accion = { tipo: 'restaurar', rotulo: rotulo(c), ejecutar: () => restaurarCurso(supabase, c) })} class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-semibold hover:bg-emerald-100">Restaurar</button>
 									<button type="button" onclick={() => (accion = { tipo: 'eliminar', rotulo: rotulo(c), ejecutar: () => eliminarPermanente(supabase, 'formacion_curso', c.id_curso) })} class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 text-xs font-semibold hover:bg-rose-100 ml-1">Eliminar permanentemente</button>
 								{:else}
-									<button type="button" onclick={() => goto(`/rrhh/formacion/curso?id=${c.id_curso}`)} class={ICONO} title="Editar" aria-label={`Editar ${c.nombre}`}><i class="fas fa-pen"></i></button>
+									<button type="button" onclick={() => abrir(c.id_curso)} class={ICONO} title="Editar" aria-label={`Editar ${c.nombre}`}><i class="fas fa-pen"></i></button>
 									<button type="button" onclick={() => darDeBaja(c)} class={`${ICONO} hover:bg-rose-50 hover:text-rose-600`} title="Dar de baja" aria-label={`Dar de baja ${c.nombre}`}><i class="fas fa-trash-can"></i></button>
 								{/if}
 							</td>
@@ -151,3 +175,9 @@
 </Marco>
 
 <BajaModales bind:accion onListo={cargar} />
+
+{#if editor}
+	{#key editor}
+		<EditarCursoModal idCurso={editor.id} seccion={editor.seccion} onClose={cerrarEditor} onGuardado={() => void cargar()} />
+	{/key}
+{/if}

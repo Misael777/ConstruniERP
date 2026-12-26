@@ -152,10 +152,14 @@ export const MODULE_REGISTRY: ModuleItem[] = [
         label: 'Formación',
         icon: 'fas fa-graduation-cap',
         children: [
-          { path: '/rrhh/formacion', label: 'Catálogo de cursos', permiso: 'ver_rrhh_formacion' },
+          // 22/12/2026: Mis cursos y Mis actividades, para cada trabajador (solo ve los suyos); Biblioteca = catálogo.
+          { path: '/rrhh/formacion/resumen', label: 'Resumen' },
+          { path: '/rrhh/formacion/mis-cursos', label: 'Mis cursos' },
+          { path: '/rrhh/formacion/mis-actividades', label: 'Mis actividades' },
+          { path: '/rrhh/formacion', label: 'Biblioteca', permiso: 'ver_rrhh_formacion' },
+          { path: '/rrhh/formacion/seguimiento', label: 'Seguimiento', permiso: 'ver_rrhh_formacion' },
           { path: '/rrhh/formacion/rutas', label: 'Rutas de capacitación', permiso: 'ver_rrhh_formacion' },
-          { path: '/rrhh/formacion/asignaciones', label: 'Asignaciones', permiso: 'ver_rrhh_formacion' },
-          { path: '/rrhh/formacion/seguimiento', label: 'Seguimiento', permiso: 'ver_rrhh_formacion' }
+          { path: '/rrhh/formacion/asignaciones', label: 'Asignaciones', permiso: 'ver_rrhh_formacion' }
         ]
       },
       {
@@ -193,14 +197,12 @@ export const MODULE_REGISTRY: ModuleItem[] = [
 export function getRequiredPermiso(pathname: string): string | null {
   for (const mod of MODULE_REGISTRY) {
     if (pathname.startsWith(mod.path)) {
-      if (mod.subItems) {
-        for (const sub of subItemsPlanos(mod.subItems)) {
-          if (pathname.startsWith(sub.path) && sub.permiso) {
-            return sub.permiso;
-          }
-        }
-      }
-      return mod.permiso;
+      // 22/12/2026: gana el submódulo más específico (el de ruta más larga). Así /rrhh/formacion/mis-cursos (sin
+      // permiso propio: solo el del módulo) no hereda el permiso de /rrhh/formacion (Biblioteca).
+      const sub = subItemsPlanos(mod.subItems)
+        .filter((s) => pathname === s.path || pathname.startsWith(`${s.path}/`))
+        .sort((a, b) => b.path.length - a.path.length)[0];
+      return sub?.permiso ?? mod.permiso;
     }
   }
   return null;

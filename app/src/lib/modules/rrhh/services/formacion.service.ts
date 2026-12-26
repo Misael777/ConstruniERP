@@ -68,6 +68,12 @@ export interface DatosCurso {
 	materiales: MaterialCurso[];
 	enlace: string | null;
 	estado: EstadoCurso;
+	/** Niveles y lecciones (migración 20261224100000): false = el mismo personaje en todos los niveles. */
+	cambiar_personaje: boolean;
+	/** Personajes subidos para este curso, para volver a elegirlos. */
+	personajes: Personaje[];
+	/** Foto del curso para las tarjetas de «Mis cursos» (migración 20261225100000). */
+	imagen: string | null;
 }
 export interface Curso extends DatosCurso {
 	id_curso: number;
@@ -92,7 +98,7 @@ export function siguienteCodigo(cursos: Pick<Curso, 'codigo'>[]): string {
 export const cursoVacio = (codigo: string): DatosCurso => ({
 	codigo, nombre: '', categoria: '', nivel: 'basico', descripcion: null, objetivos: null, modalidad: 'presencial', horas: 1, tipo: 'interno', responsable: null,
 	costo: 0, capacidad: null, lugar: null, requiere_evaluacion: true, nota_minima: 14, asistencia_minima: 80, intentos: 2, emite_certificado: true,
-	vigencia_meses: 12, al_vencer: 'asignar', materiales: [], enlace: null, estado: 'borrador'
+	vigencia_meses: 12, al_vencer: 'asignar', materiales: [], enlace: null, estado: 'borrador', cambiar_personaje: true, personajes: [], imagen: null
 });
 export function kpisCursos(cursos: Curso[]) {
 	const a = cursos.filter((c) => c.estado === 'activo');
@@ -115,6 +121,74 @@ export function validarCurso(d: DatosCurso): string | null {
 	if (d.requiere_evaluacion && d.intentos != null && (d.intentos < 1 || d.intentos > 20 || !Number.isInteger(d.intentos))) return 'Los intentos permitidos deben ser entre 1 y 20.';
 	if (d.emite_certificado && d.vigencia_meses != null && (d.vigencia_meses < 1 || d.vigencia_meses > 120 || !Number.isInteger(d.vigencia_meses))) return 'La vigencia del certificado debe ser de 1 a 120 meses (vacía = no vence).';
 	if (d.enlace?.trim() && !esEnlace(d.enlace)) return 'El enlace externo debe empezar con http:// o https://.';
+	return null;
+}
+
+// ───────────── Niveles y lecciones del curso ─────────────
+export interface Personaje {
+	nombre: string;
+	url: string;
+}
+/** Personajes que trae la app (carpeta static). Los demás se suben con «Subir personaje». */
+export const PERSONAJES_BASE: Personaje[] = [
+	{ nombre: 'Snoopy constructor', url: '/snoopy-casco.webp' },
+	{ nombre: 'Snoopy en acción', url: '/snoopy-salto.webp' }
+];
+export type TipoLeccion = 'video' | 'lectura' | 'practica' | 'quiz';
+export const TIPOS_LECCION: Record<TipoLeccion, { texto: string; icono: string; clase: string }> = {
+	video: { texto: 'Video', icono: 'fa-circle-play', clase: 'bg-blue-50 text-blue-600' },
+	lectura: { texto: 'Lectura', icono: 'fa-book-open', clase: 'bg-sky-50 text-sky-600' },
+	practica: { texto: 'Práctica', icono: 'fa-clipboard-list', clase: 'bg-amber-50 text-amber-600' },
+	quiz: { texto: 'Quiz', icono: 'fa-circle-question', clase: 'bg-violet-50 text-violet-600' }
+};
+export const OPCIONES_LECCION = (Object.keys(TIPOS_LECCION) as TipoLeccion[]).map((v) => ({ value: v, label: TIPOS_LECCION[v].texto }));
+export interface Leccion {
+	/** Lección ya guardada: se conserva su id para no perder el avance de quienes llevan el curso. */
+	id_leccion?: number;
+	tipo: TipoLeccion;
+	titulo: string;
+	xp: number | null;
+	duracion_min: number | null;
+	enlace: string | null;
+	descripcion: string | null;
+}
+export interface Nivel {
+	id_nivel?: number;
+	titulo: string;
+	descripcion: string | null;
+	personaje: string | null;
+	personaje_nombre: string | null;
+	lecciones: Leccion[];
+}
+export const MAX_NIVELES = 20;
+export const MAX_LECCIONES = 30;
+export const leccionVacia = (tipo: TipoLeccion = 'video'): Leccion => ({ tipo, titulo: '', xp: tipo === 'quiz' ? 50 : 30, duracion_min: null, enlace: null, descripcion: null });
+export const xpNivel = (n: Pick<Nivel, 'lecciones'>) => n.lecciones.reduce((s, l) => s + (Number(l.xp) || 0), 0);
+export const xpCurso = (niveles: Pick<Nivel, 'lecciones'>[]) => niveles.reduce((s, n) => s + xpNivel(n), 0);
+export const textoLecciones = (n: number) => `${n} ${n === 1 ? 'lección' : 'lecciones'}`;
+/** Personaje que se ve en un nivel: el suyo; si el curso no cambia de personaje, el del primer nivel. */
+export function personajeDe(niveles: Nivel[], i: number, cambiar: boolean): Personaje {
+	const n = cambiar ? niveles[i] : niveles[0];
+	return n?.personaje ? { url: n.personaje, nombre: n.personaje_nombre || 'Personaje' } : PERSONAJES_BASE[0];
+}
+/** Nivel nuevo: sigue con el personaje del anterior (el usuario lo cambia si quiere). */
+export function nivelNuevo(niveles: Nivel[]): Nivel {
+	const p = personajeDe(niveles, niveles.length - 1, true);
+	return { titulo: '', descripcion: null, personaje: p.url, personaje_nombre: p.nombre, lecciones: [] };
+}
+export function validarNiveles(niveles: Nivel[]): string | null {
+	if (niveles.length > MAX_NIVELES) return `Un curso admite como máximo ${MAX_NIVELES} niveles.`;
+	for (const [i, n] of niveles.entries()) {
+		if (!n.titulo.trim()) return `Ponle nombre al nivel ${i + 1}.`;
+		if (n.lecciones.length > MAX_LECCIONES) return `El nivel «${n.titulo.trim()}» tiene más de ${MAX_LECCIONES} lecciones.`;
+		for (const [j, l] of n.lecciones.entries()) {
+			const donde = `la lección ${j + 1} del nivel «${n.titulo.trim()}»`;
+			if (!l.titulo.trim()) return `Ponle nombre a ${donde}.`;
+			if (l.xp == null || !Number.isInteger(l.xp) || l.xp < 0 || l.xp > 1000) return `Los XP de ${donde} deben ser un número entero de 0 a 1000.`;
+			if (l.duracion_min != null && (!Number.isInteger(l.duracion_min) || l.duracion_min < 1 || l.duracion_min > 600)) return `La duración de ${donde} debe ser de 1 a 600 minutos.`;
+			if (l.enlace?.trim() && !esEnlace(l.enlace)) return `El enlace de ${donde} debe empezar con http:// o https://.`;
+		}
+	}
 	return null;
 }
 
@@ -404,7 +478,7 @@ export async function getEventos(client: SupabaseClient, idAsignacion: number): 
 }
 
 const t = (s: string | null) => s?.trim() || null;
-export async function guardarCurso(client: SupabaseClient, d: DatosCurso, id: number | null, usuario: string | null): Promise<void> {
+export async function guardarCurso(client: SupabaseClient, d: DatosCurso, id: number | null, usuario: string | null): Promise<number> {
 	const e = validarCurso(d);
 	if (e) throw new Error(e);
 	const fila = {
@@ -412,7 +486,8 @@ export async function guardarCurso(client: SupabaseClient, d: DatosCurso, id: nu
 		horas: d.horas, tipo: d.tipo, responsable: t(d.responsable), costo: d.costo ?? 0, capacidad: d.capacidad, lugar: t(d.lugar),
 		requiere_evaluacion: d.requiere_evaluacion, nota_minima: d.requiere_evaluacion ? d.nota_minima : null, asistencia_minima: d.asistencia_minima,
 		intentos: d.requiere_evaluacion ? d.intentos : null, emite_certificado: d.emite_certificado, vigencia_meses: d.emite_certificado ? d.vigencia_meses : null,
-		al_vencer: d.emite_certificado && d.vigencia_meses ? d.al_vencer : 'nada', materiales: d.materiales, enlace: t(d.enlace), estado: d.estado, updated_at: new Date().toISOString()
+		al_vencer: d.emite_certificado && d.vigencia_meses ? d.al_vencer : 'nada', materiales: d.materiales, enlace: t(d.enlace), estado: d.estado, cambiar_personaje: d.cambiar_personaje, personajes: d.personajes, imagen: d.imagen,
+		updated_at: new Date().toISOString()
 	};
 	const { data, error } = id
 		? await client.from('formacion_curso').update(fila).eq('id_curso', id).neq('estado', 'baja').select('id_curso')
@@ -420,6 +495,26 @@ export async function guardarCurso(client: SupabaseClient, d: DatosCurso, id: nu
 	if (error?.code === '23505') throw new Error(`Ya existe un curso con el código ${fila.codigo}.`);
 	if (error) throw error;
 	exigirCambio(data);
+	return (data as { id_curso: number }[])[0].id_curso;
+}
+
+export async function getNiveles(client: SupabaseClient, idCurso: number): Promise<Nivel[]> {
+	const { data, error } = await client
+		.from('formacion_curso_nivel')
+		.select('id_nivel, orden, titulo, descripcion, personaje, personaje_nombre, lecciones:formacion_curso_leccion(id_leccion, orden, tipo, titulo, xp, duracion_min, enlace, descripcion)')
+		.eq('id_curso', idCurso)
+		.order('orden');
+	if (error) throw error;
+	return (data ?? []).map(({ orden: _o, lecciones, ...n }: any) => ({ ...n, lecciones: porOrden(lecciones).map(({ orden: _l, ...l }: any) => l) }));
+}
+export async function guardarNiveles(client: SupabaseClient, idCurso: number, niveles: Nivel[]): Promise<void> {
+	const e = validarNiveles(niveles);
+	if (e) throw new Error(e);
+	const limpio = niveles.map((n) => ({
+		id_nivel: n.id_nivel ?? null, titulo: n.titulo.trim(), descripcion: t(n.descripcion), personaje: n.personaje, personaje_nombre: n.personaje_nombre,
+		lecciones: n.lecciones.map((l) => ({ id_leccion: l.id_leccion ?? null, tipo: l.tipo, titulo: l.titulo.trim(), xp: l.xp, duracion_min: l.duracion_min, enlace: t(l.enlace), descripcion: t(l.descripcion) }))
+	}));
+	await llamar<void>(client, 'fn_formacion_guardar_niveles', { p_curso: idCurso, p_niveles: limpio });
 }
 
 const CLAVE = { formacion_curso: 'id_curso', formacion_ruta: 'id_ruta', formacion_asignacion: 'id_asignacion' } as const;
@@ -446,7 +541,7 @@ export async function eliminarPermanente(client: SupabaseClient, tabla: Tabla, i
 	exigirCambio(data);
 }
 
-async function llamar<T>(client: SupabaseClient, fn: string, args: Record<string, unknown>): Promise<T> {
+export async function llamar<T>(client: SupabaseClient, fn: string, args: Record<string, unknown>): Promise<T> {
 	const { data, error } = await client.rpc(fn, args);
 	if (error?.code === 'P0001') throw new Error(error.message); // reglas de la base: el mensaje ya es para el usuario
 	if (error) throw error;
