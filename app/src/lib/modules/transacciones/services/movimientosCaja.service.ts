@@ -35,6 +35,10 @@ export interface FilaMovimiento {
 	/** Cuánto movió esta fila el saldo de lo filtrado (+ entra, − sale, 0 no lo toca) — ver efectoMonto.
 	 * Los paneles de la pantalla suman esto, así siempre cuadran con la columna Saldo Acumulado. */
 	efecto: number;
+	/** Lo que entra y lo que sale de lo filtrado (efecto = entrada − salida). Una transferencia interna sin
+	 * filtro entra y sale a la vez (entre centros propios); los paneles Recibido/Entregado la cuentan en los dos. */
+	entrada: number;
+	salida: number;
 	/** Monto de la transacción (positivo), en su moneda. */
 	monto: number;
 	/** 'soles' (default) o 'dolares' — ver transaccion.tipo_moneda. `ingreso`/`egreso`/`financiamiento`
@@ -108,6 +112,16 @@ export function efectoMonto(
 	monto: number,
 	ctx: ContextoFiltro
 ): number {
+	const { entrada, salida } = entradaSalida(t, monto, ctx);
+	return entrada - salida;
+}
+
+/** Las dos partes de efectoMonto por separado: cuánto entra a lo filtrado y cuánto sale. */
+export function entradaSalida(
+	t: { tipo: string | null; id_centro_costo_origen?: number | null; id_centro_costo_destino?: number | null; cuente_origen?: string | null; cuente_destino?: string | null },
+	monto: number,
+	ctx: ContextoFiltro
+): { entrada: number; salida: number } {
 	const suma = t.tipo === 'ingreso' || t.tipo === 'financiamiento' || t.tipo === 'transferencia';
 	const resta = t.tipo === 'egreso' || t.tipo === 'transferencia';
 	let entra = true;
@@ -120,7 +134,7 @@ export function efectoMonto(
 		entra = entra && t.cuente_destino === ctx.cuenta;
 		sale = sale && t.cuente_origen === ctx.cuenta;
 	}
-	return (suma && entra ? monto : 0) - (resta && sale ? monto : 0);
+	return { entrada: suma && entra ? monto : 0, salida: resta && sale ? monto : 0 };
 }
 
 /** Filtros de "presentación" (tipo, categoría, aprobación, documento pendiente, búsqueda): solo ocultan
@@ -236,6 +250,8 @@ export async function getMovimientosCaja(client: SupabaseClient, params: Movimie
 			financiamiento: null,
 			saldoAcumulado: saldoInicial,
 			efecto: 0,
+			entrada: 0,
+			salida: 0,
 			monto: 0,
 			moneda: 'soles',
 			aprobado: true,
@@ -247,14 +263,17 @@ export async function getMovimientosCaja(client: SupabaseClient, params: Movimie
 	for (const t of (rows ?? []) as any[]) {
 		const monto = Number(t.monto_total);
 		const esDolares = t.tipo_moneda === 'dolares';
-		const efecto = efectoMonto(t, monto, ctx);
+		const { entrada, salida } = entradaSalida(t, monto, ctx);
+		const efecto = entrada - salida;
 		if (esDolares) acumuladoDolares += efecto;
 		else {
 			acumulado += efecto;
-			if (t.tipo === 'ingreso') desglose.ingresos += efecto;
-			else if (t.tipo === 'egreso') desglose.egresos -= efecto;
-			else if (efecto > 0) desglose.recibido += efecto;
-			else desglose.entregado -= efecto;
+			if (t.tipo === 'ingreso') desglose.ingresos += entrada;
+			else if (t.tipo === 'egreso') desglose.egresos += salida;
+			else {
+				desglose.recibido += entrada;
+				desglose.entregado += salida;
+			}
 		}
 
 		if (!cumpleFiltrosPresentacion(t, params)) continue;
@@ -274,6 +293,8 @@ export async function getMovimientosCaja(client: SupabaseClient, params: Movimie
 			financiamiento: t.tipo === 'financiamiento' ? monto : null,
 			saldoAcumulado: esDolares ? acumuladoDolares : acumulado,
 			efecto,
+			entrada,
+			salida,
 			monto,
 			moneda: esDolares ? 'dolares' : 'soles',
 			aprobado: !!t.aprobado,

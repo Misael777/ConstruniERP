@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cumpleFiltrosPresentacion, efectoMonto } from './movimientosCaja.service';
+import { cumpleFiltrosPresentacion, efectoMonto, entradaSalida } from './movimientosCaja.service';
 
 const interna = { tipo: 'transferencia', id_centro_costo_origen: 1, id_centro_costo_destino: 2, cuente_origen: 'A', cuente_destino: 'B' };
 // Cliente (centro 10) paga al proyecto 2 en la cuenta B; el proyecto 2 paga al proveedor (centro 20) desde la cuenta B.
@@ -55,5 +55,19 @@ describe('cumpleFiltrosPresentacion', () => {
 		expect(cumpleFiltrosPresentacion(t, { search: 'CEMENTO' })).toBe(true);
 		expect(cumpleFiltrosPresentacion(t, { search: 'f001' })).toBe(true);
 		expect(cumpleFiltrosPresentacion(t, { search: 'arena' })).toBe(false);
+	});
+});
+
+describe('entradaSalida (paneles Egresos / Recibido / Entregado, 26/12/2026)', () => {
+	it('sin filtro: la interna entra y sale a la vez (se cuenta en Recibido y en Entregado)', () => {
+		expect(entradaSalida(interna, 500, sinFiltro)).toEqual({ entrada: 500, salida: 500 });
+	});
+	it('con filtro: la interna solo sale del origen y solo entra al destino', () => {
+		expect(entradaSalida(interna, 500, { centros: new Set([1]), cuenta: null })).toEqual({ entrada: 0, salida: 500 });
+		expect(entradaSalida(interna, 500, { centros: new Set([2]), cuenta: null })).toEqual({ entrada: 500, salida: 0 });
+	});
+	it('ingreso solo entra y egreso solo sale', () => {
+		expect(entradaSalida(ingreso, 100, sinFiltro)).toEqual({ entrada: 100, salida: 0 });
+		expect(entradaSalida(egreso, 100, sinFiltro)).toEqual({ entrada: 0, salida: 100 });
 	});
 });

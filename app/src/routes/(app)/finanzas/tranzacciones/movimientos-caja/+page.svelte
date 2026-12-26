@@ -4,7 +4,7 @@
 	import { goto } from '$app/navigation';
 	import { supabase } from '$lib/supabaseClient';
 	import { hasPermiso } from '$lib/stores/permisos.svelte';
-	import { ArrowLeft, Wallet, CreditCard, Search, Download, X, Banknote, Landmark, Building2, Smartphone, RotateCcw, TrendingUp, Scale, HandCoins, Eye, Briefcase, HardHat, Ellipsis, DollarSign, ArrowUpNarrowWide, ArrowDownWideNarrow } from '@lucide/svelte';
+	import { ArrowLeft, Wallet, CreditCard, Search, Download, X, Banknote, Landmark, Building2, Smartphone, RotateCcw, TrendingUp, Scale, HandCoins, ArrowRightLeft, Eye, Briefcase, HardHat, Ellipsis, DollarSign, ArrowUpNarrowWide, ArrowDownWideNarrow } from '@lucide/svelte';
 	import { toast } from '$lib/stores/toast';
 	import { formatCurrency, emptyColumnFilters, isColumnFilterActive, type FieldConfig, type FieldOption, type ColumnFilters } from '$lib/shared/fieldConfig';
 	import { getCentroCostoOptions, getCentroCostoTipoMap, labelPorCodigoMedioPago } from '$lib/modules/transacciones/services/transacciones.service';
@@ -291,31 +291,34 @@
 	/** Paneles de Ingresos / Pagado / Préstamos: suman las filas que se ven en la tabla (todos los filtros,
 	 * incluidos los de columna), solo en Soles, con el mismo efecto (+/−) que mueve el Saldo Acumulado —
 	 * así los paneles siempre cuadran con la tabla. */
+	/** Paneles (26/12/2026, pedido de la clienta): «Egresos» = pagos propios + lo entregado a otros centros de
+	 * costo; «Recibido» y «Entregado» van en tarjetas aparte. Saldo = Ingresos − Egresos + Recibido. */
 	const kpis = $derived.by(() => {
-		const k = { ingresos: 0, ingresosN: 0, egresos: 0, egresosN: 0, recibido: 0, recibidoN: 0, entregado: 0, entregadoN: 0, internas: 0, internasN: 0 };
+		const k = { ingresos: 0, ingresosN: 0, pagos: 0, pagosN: 0, recibido: 0, recibidoN: 0, entregado: 0, entregadoN: 0, egresos: 0 };
 		for (const f of movimientosFiltrados) {
 			if (f.moneda === 'dolares') continue;
 			if (f.tipo === 'ingreso') {
-				if (f.efecto > 0) {
-					k.ingresos += f.efecto;
+				if (f.entrada > 0) {
+					k.ingresos += f.entrada;
 					k.ingresosN++;
 				}
 			} else if (f.tipo === 'egreso') {
-				if (f.efecto < 0) {
-					k.egresos -= f.efecto;
-					k.egresosN++;
+				if (f.salida > 0) {
+					k.pagos += f.salida;
+					k.pagosN++;
 				}
-			} else if (!hayFiltroAmbito) {
-				k.internas += f.monto;
-				k.internasN++;
-			} else if (f.efecto > 0) {
-				k.recibido += f.efecto;
-				k.recibidoN++;
-			} else if (f.efecto < 0) {
-				k.entregado -= f.efecto;
-				k.entregadoN++;
+			} else {
+				if (f.entrada > 0) {
+					k.recibido += f.entrada;
+					k.recibidoN++;
+				}
+				if (f.salida > 0) {
+					k.entregado += f.salida;
+					k.entregadoN++;
+				}
 			}
 		}
+		k.egresos = k.pagos + k.entregado;
 		return k;
 	});
 	function alternarOrden() {
@@ -434,18 +437,13 @@
 	const formatUsd = (n: number) => 'US$ ' + new Intl.NumberFormat('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
 	/** Saldo Actual explicado (pedido de la clienta, 26/12/2026: «saldo = ingresos − egresos, ¿por qué sale otro número?»):
 	 * también entran el saldo anterior a «Fecha inicio» y las transferencias recibidas/entregadas a otros centros. */
-	const conTransferencias = $derived(hayFiltroAmbito || desgloseSaldo.recibido !== 0 || desgloseSaldo.entregado !== 0);
-	const formulaSaldo = $derived((saldoInicialPeriodo !== 0 ? 'Saldo anterior + ' : '') + 'Ingresos − Pagado' + (conTransferencias ? ' + Recibido − Entregado' : ''));
+	const formulaSaldo = $derived((saldoInicialPeriodo !== 0 ? 'Saldo anterior + ' : '') + 'Ingresos − Egresos + Recibido');
 	const lineasSaldo = $derived([
 		...(saldoInicialPeriodo !== 0 ? [{ label: desde ? `Saldo antes del ${formatDate(desde)}` : 'Saldo anterior', valor: formatCurrency(saldoInicialPeriodo) }] : []),
 		{ label: '+ Ingresos', valor: formatCurrency(desgloseSaldo.ingresos) },
-		{ label: '− Pagado (egresos)', valor: formatCurrency(desgloseSaldo.egresos) },
-		...(conTransferencias
-			? [
-					{ label: '+ Recibido de otros centros / préstamos', valor: formatCurrency(desgloseSaldo.recibido) },
-					{ label: '− Entregado a otros centros', valor: formatCurrency(desgloseSaldo.entregado) }
-				]
-			: []),
+		{ label: '− Egresos: pagos propios', valor: formatCurrency(desgloseSaldo.egresos) },
+		{ label: '− Egresos: entregado a otros centros', valor: formatCurrency(desgloseSaldo.entregado) },
+		{ label: '+ Recibido de otros centros / préstamos', valor: formatCurrency(desgloseSaldo.recibido) },
 		{ label: '= Saldo Actual', valor: formatCurrency(saldoActual), total: true }
 	]);
 
@@ -597,10 +595,10 @@
 
 	<!-- KPIs (23/12/2026, coherentes con los filtros; 26/12/2026: fórmula debajo de cada número y, al pasar el
 	     cursor o enfocar la tarjeta, un desplegable con qué es y cómo se calcula — pedido de la clienta):
-	     - Ingresos / Pagado / Préstamos: suman las filas visibles de la tabla (ver kpis).
+	     - Ingresos / Egresos (pagos propios + entregado) / Recibido / Entregado: suman las filas visibles (ver kpis).
 	     - Pendiente de pago: Cuentas por Pagar del mismo centro/tipo y vencimiento en el período, sin la parte
 	       estimada de las planillas (cuentan recién cuando se envía el tareo).
-	     - Saldo Actual: saldo anterior + ingresos − pagado + recibido − entregado (ver desglose en
+	     - Saldo Actual: saldo anterior + ingresos − egresos + recibido (ver desglose en
 	       movimientosCaja.service.ts); no cambia con Tipo, Estado, Documento, Búsqueda ni filtros de columna.
 	     Ticket #114: 3 por fila y el monto nunca se trunca. -->
 	{#snippet ayuda(id: string, alinear: 'izq' | 'der', titulo: string, descripcion: string, lineas: { label: string; valor: string; total?: boolean }[], nota?: string)}
@@ -641,17 +639,21 @@
 		<div class={TARJETA_KPI} tabindex="0" aria-describedby="mc-ayuda-pagado">
 			<div class="w-11 h-11 rounded-2xl bg-red-100 text-red-600 flex items-center justify-center shrink-0"><CreditCard size={22} /></div>
 			<div class="min-w-0">
-				<p class="text-xs font-medium text-slate-500 leading-tight">Pagado (Egresos)</p>
+				<p class="text-xs font-medium text-slate-500 leading-tight">Egresos</p>
 				<p class="text-2xl font-bold text-slate-800 whitespace-nowrap tabular-nums">{loading ? '…' : formatCurrency(kpis.egresos)}</p>
-				<p class="text-[11px] text-slate-400 leading-tight">{kpis.egresosN} pago{kpis.egresosN === 1 ? '' : 's'} realizado{kpis.egresosN === 1 ? '' : 's'}</p>
-				<p class="text-[11px] text-slate-500 leading-tight mt-0.5">= Suma de los egresos de la tabla</p>
+				<p class="text-[11px] text-slate-400 leading-tight">Pagos propios {formatCurrency(kpis.pagos)} · Entregado a otros {formatCurrency(kpis.entregado)}</p>
+				<p class="text-[11px] text-slate-500 leading-tight mt-0.5">= Pagos propios + Entregado a otros centros</p>
 			</div>
 			{@render ayuda(
 				'mc-ayuda-pagado',
 				'izq',
-				'Pagado (Egresos)',
-				'Todo el dinero que ya salió como pago (egresos: proveedores, planilla, servicios) según los filtros elegidos. Lo que todavía falta pagar está en «Pendiente de pago».',
-				[{ label: `${kpis.egresosN} pago${kpis.egresosN === 1 ? '' : 's'}`, valor: formatCurrency(kpis.egresos), total: true }]
+				'Egresos',
+				'Todo el dinero que salió: los pagos propios (proveedores, planilla, servicios) y lo que se entregó a otros centros de costo por transferencia interna, según los filtros elegidos. Lo que todavía falta pagar está en «Pendiente de pago».',
+				[
+					{ label: `Pagos propios (${kpis.pagosN})`, valor: formatCurrency(kpis.pagos) },
+					{ label: `+ Entregado a otros centros (${kpis.entregadoN})`, valor: formatCurrency(kpis.entregado) },
+					{ label: '= Egresos', valor: formatCurrency(kpis.egresos), total: true }
+				]
 			)}
 		</div>
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -699,42 +701,42 @@
 			</div>
 		</div>
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-		<div class={TARJETA_KPI} tabindex="0" aria-describedby="mc-ayuda-prestamos">
-			<div class="w-11 h-11 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center shrink-0"><HandCoins size={22} /></div>
+		<div class={TARJETA_KPI} tabindex="0" aria-describedby="mc-ayuda-recibido">
+			<div class="w-11 h-11 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center shrink-0"><HandCoins size={22} /></div>
 			<div class="min-w-0">
-				{#if hayFiltroAmbito}
-					<p class="text-xs font-medium text-slate-500 leading-tight">Préstamos e inyecciones recibidos</p>
-					<p class="text-2xl font-bold text-slate-800 whitespace-nowrap tabular-nums">{loading ? '…' : formatCurrency(kpis.recibido)}</p>
-					<p class="text-[11px] text-slate-400 leading-tight">{kpis.recibidoN} recibido{kpis.recibidoN === 1 ? '' : 's'} · Entregado a otros: {formatCurrency(kpis.entregado)}</p>
-					<p class="text-[11px] text-slate-500 leading-tight mt-0.5">= Suma de lo recibido de otros centros</p>
-				{:else}
-					<p class="text-xs font-medium text-slate-500 leading-tight">Préstamos e inyecciones internas</p>
-					<p class="text-2xl font-bold text-slate-800 whitespace-nowrap tabular-nums">{loading ? '…' : formatCurrency(kpis.internas)}</p>
-					<p class="text-[11px] text-slate-400 leading-tight">{kpis.internasN} transferencia{kpis.internasN === 1 ? '' : 's'} entre centros (no cambian el saldo total)</p>
-					<p class="text-[11px] text-slate-500 leading-tight mt-0.5">= Suma de las transferencias internas</p>
-				{/if}
+				<p class="text-xs font-medium text-slate-500 leading-tight">Recibido de otros centros</p>
+				<p class="text-2xl font-bold text-slate-800 whitespace-nowrap tabular-nums">{loading ? '…' : formatCurrency(kpis.recibido)}</p>
+				<p class="text-[11px] text-slate-400 leading-tight">{kpis.recibidoN} transferencia{kpis.recibidoN === 1 ? '' : 's'} o préstamo{kpis.recibidoN === 1 ? '' : 's'} recibido{kpis.recibidoN === 1 ? '' : 's'}</p>
+				<p class="text-[11px] text-slate-500 leading-tight mt-0.5">= Suma de lo recibido de otros centros de costo</p>
 			</div>
-			{#if hayFiltroAmbito}
-				{@render ayuda(
-					'mc-ayuda-prestamos',
-					'izq',
-					'Préstamos e inyecciones recibidos',
-					'Dinero que llegó desde otro centro de costo o cuenta (transferencias internas, préstamos, aportes de socios). «Entregado a otros» es lo que salió de aquí hacia otro centro, por ejemplo la transferencia interna que financia el pago de otra obra. Los dos se usan en el Saldo Actual.',
-					[
-						{ label: `+ Recibido (${kpis.recibidoN})`, valor: formatCurrency(kpis.recibido) },
-						{ label: `− Entregado a otros (${kpis.entregadoN})`, valor: formatCurrency(kpis.entregado) },
-						{ label: 'Neto', valor: formatCurrency(kpis.recibido - kpis.entregado), total: true }
-					]
-				)}
-			{:else}
-				{@render ayuda(
-					'mc-ayuda-prestamos',
-					'izq',
-					'Préstamos e inyecciones internas',
-					'Dinero que se movió entre centros de costo de la empresa (transferencias internas, préstamos entre obras). Sin filtro no cambian el saldo total: lo que sale de un centro entra en otro. Elige Obra, Consultoría, un proyecto o una cuenta para ver cuánto recibió y cuánto entregó.',
-					[{ label: `${kpis.internasN} transferencia${kpis.internasN === 1 ? '' : 's'}`, valor: formatCurrency(kpis.internas), total: true }]
-				)}
-			{/if}
+			{@render ayuda(
+				'mc-ayuda-recibido',
+				'izq',
+				'Recibido de otros centros',
+				hayFiltroAmbito
+					? 'Dinero que llegó desde otro centro de costo o cuenta: transferencias internas, préstamos y aportes de socios. Suma en el Saldo Actual.'
+					: 'Dinero que llegó a un centro de costo desde otro (transferencias internas, préstamos). Sin filtro, lo recibido y lo entregado entre centros propios se compensan y no cambian el saldo total. Elige Obra, Consultoría, un proyecto o una cuenta para verlo por centro.',
+				[{ label: `${kpis.recibidoN} recibido${kpis.recibidoN === 1 ? '' : 's'}`, valor: formatCurrency(kpis.recibido), total: true }]
+			)}
+		</div>
+		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+		<div class={TARJETA_KPI} tabindex="0" aria-describedby="mc-ayuda-entregado">
+			<div class="w-11 h-11 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center shrink-0"><ArrowRightLeft size={22} /></div>
+			<div class="min-w-0">
+				<p class="text-xs font-medium text-slate-500 leading-tight">Entregado a otros centros</p>
+				<p class="text-2xl font-bold text-slate-800 whitespace-nowrap tabular-nums">{loading ? '…' : formatCurrency(kpis.entregado)}</p>
+				<p class="text-[11px] text-slate-400 leading-tight">{kpis.entregadoN} transferencia{kpis.entregadoN === 1 ? '' : 's'} entregada{kpis.entregadoN === 1 ? '' : 's'} · ya incluido en Egresos</p>
+				<p class="text-[11px] text-slate-500 leading-tight mt-0.5">= Suma de lo entregado a otros centros de costo</p>
+			</div>
+			{@render ayuda(
+				'mc-ayuda-entregado',
+				'izq',
+				'Entregado a otros centros',
+				hayFiltroAmbito
+					? 'Dinero que salió de aquí hacia otro centro de costo por transferencia interna, por ejemplo para financiar el pago de otra obra. Ya está sumado dentro de «Egresos».'
+					: 'Dinero que salió de un centro de costo hacia otro por transferencia interna. Ya está sumado dentro de «Egresos». Sin filtro se compensa con «Recibido de otros centros» y no cambia el saldo total.',
+				[{ label: `${kpis.entregadoN} entregado${kpis.entregadoN === 1 ? '' : 's'}`, valor: formatCurrency(kpis.entregado), total: true }]
+			)}
 		</div>
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 		<div class={TARJETA_KPI} tabindex="0" aria-describedby="mc-ayuda-saldo">
@@ -745,7 +747,7 @@
 				<p class="text-[11px] text-slate-400 leading-tight">Al {formatDate(hasta || new Date().toISOString().slice(0, 10))}</p>
 				<p class="text-[11px] text-slate-500 leading-tight mt-0.5">= {formulaSaldo}</p>
 			</div>
-			{@render ayuda('mc-ayuda-saldo', 'izq', 'Saldo Actual', 'El dinero que queda a la fecha. Se calcula con todos los movimientos hasta la Fecha fin del centro, proyecto o cuenta filtrado. No es solo Ingresos − Pagado: también resta lo que se entregó a otros centros y suma lo que se recibió de ellos.', lineasSaldo, 'No cambia con los filtros Tipo, Estado, Documento ni Búsqueda: esos solo ocultan filas de la tabla.')}
+			{@render ayuda('mc-ayuda-saldo', 'der', 'Saldo Actual', 'El dinero que queda a la fecha. Se calcula con todos los movimientos hasta la Fecha fin del centro, proyecto o cuenta filtrado. Egresos ya incluye lo entregado a otros centros; además se suma lo recibido de ellos.', lineasSaldo, 'No cambia con los filtros Tipo, Estado, Documento ni Búsqueda: esos solo ocultan filas de la tabla.')}
 		</div>
 		<!-- Saldo Actual en Dólares — a pedido explícito del usuario, cuadro aparte del Saldo Actual en
 		     Soles de arriba (nunca mezclados, ver saldoActualDolares en movimientosCaja.service.ts). -->
@@ -758,7 +760,7 @@
 				<p class="text-[11px] text-slate-400 leading-tight">Al {formatDate(hasta || new Date().toISOString().slice(0, 10))}</p>
 				<p class="text-[11px] text-slate-500 leading-tight mt-0.5">= Mismo cálculo, solo movimientos en dólares</p>
 			</div>
-			{@render ayuda('mc-ayuda-dolares', 'der', 'Saldo Actual en Dólares', 'Las transacciones registradas en dólares se suman aparte, con el mismo cálculo que el Saldo Actual, y nunca se mezclan con los soles. Las demás tarjetas son solo en soles.', [])}
+			{@render ayuda('mc-ayuda-dolares', 'izq', 'Saldo Actual en Dólares', 'Las transacciones registradas en dólares se suman aparte, con el mismo cálculo que el Saldo Actual, y nunca se mezclan con los soles. Las demás tarjetas son solo en soles.', [])}
 		</div>
 	</div>
 
