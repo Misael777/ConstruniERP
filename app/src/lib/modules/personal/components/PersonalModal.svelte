@@ -730,9 +730,11 @@
 	let seccion = $state<Seccion>('personales');
 	$effect(() => {
 		if (open) {
+			// Solo depende de `open`: si leyera `seccion`, cada clic en el submenú volvería a la sección inicial.
 			const ini = untrack(() => seccionInicial);
-			seccion = SECCIONES.some((s) => s.id === ini) ? (ini as Seccion) : 'personales';
-			planVisitado = seccion === 'plan';
+			const inicial: Seccion = SECCIONES.some((s) => s.id === ini) ? (ini as Seccion) : 'personales';
+			seccion = inicial;
+			planVisitado = inicial === 'plan';
 			planSucio = false;
 		}
 	});
