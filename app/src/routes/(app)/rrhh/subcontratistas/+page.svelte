@@ -65,6 +65,8 @@
 		textoMontos,
 		valorizacionEditable,
 		areaDeContrato,
+		ambitoEval,
+		desempenoDe,
 		AREAS_SUB,
 		type AreaSub,
 		type CentroSub,
@@ -871,7 +873,7 @@
 					<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
 						{@render cabecera('Rendimiento Promedio en Obra', { texto: 'Ver evaluaciones', fn: () => (tab = 'evaluaciones') })}
 						{@render barras(rendimiento, 'bg-emerald-500', 'Aún no hay evaluaciones en los últimos 12 meses.', '/100', 100)}
-						{#if rendimiento.length}<p class="text-[10px] text-slate-400 mt-2">Promedio de las evaluaciones de desempeño en obra (últimos 12 meses).</p>{/if}
+						{#if rendimiento.length}<p class="text-[10px] text-slate-400 mt-2">Promedio de las evaluaciones de desempeño (últimos 12 meses).</p>{/if}
 					</div>
 					<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
 						{@render cabecera('Alertas y Control')}
@@ -993,12 +995,12 @@
 				{@const pg = paginar(evalFiltradas)}
 				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
 					<div class="flex items-center justify-between gap-2 mb-3">
-						<h3 class="text-sm font-bold text-slate-800">Evaluaciones de Desempeño en Obra</h3>
+						<h3 class="text-sm font-bold text-slate-800">Evaluaciones de Desempeño</h3>
 						<button type="button" onclick={() => (mEval = { open: true, ev: null, idSub: null })} class="h-8 px-3 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"><i class="fas fa-plus mr-1"></i>Evaluar desempeño</button>
 					</div>
 					<div class="overflow-x-auto">
 						<table class="w-full text-xs">
-							<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th>Fecha</th><th>Subcontratista</th><th>Contrato / Obra</th><th class="text-center">Calidad</th><th class="text-center">Plazo</th><th class="text-center">Seguridad</th><th class="text-center">Orden</th><th class="text-center">Nota</th><th>Evaluador</th><th class="text-center">Acciones</th></tr></thead>
+							<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th>Fecha</th><th>Subcontratista</th><th>Contrato / Obra</th><th>Ámbito</th><th class="text-center">Nota</th><th>Desempeño</th><th>Evaluador</th><th class="text-center">Acciones</th></tr></thead>
 							<tbody>
 								{#each pg.filas as e (e.id_evaluacion)}
 									{@const c = e.id_subcontrato ? contratoPorId.get(e.id_subcontrato) : null}
@@ -1006,8 +1008,9 @@
 										<td class="whitespace-nowrap">{fmtFecha(e.fecha)}</td>
 										<td class="font-semibold text-slate-700 min-w-[9rem]">{nombreSub(subPorId.get(e.id_subcontratista))}</td>
 										<td class="text-slate-600">{c ? `${c.numero || `#${c.id_subcontrato}`} · ${nombreCentroSub(c.centro)}` : 'General'}</td>
-										<td class="text-center tabular-nums">{e.calidad}</td><td class="text-center tabular-nums">{e.plazo}</td><td class="text-center tabular-nums">{e.seguridad}</td><td class="text-center tabular-nums">{e.orden}</td>
-										<td class="text-center"><span class={`px-2 py-0.5 rounded-full font-bold ${e.puntaje >= 90 ? 'bg-emerald-50 text-emerald-700' : e.puntaje >= 75 ? 'bg-blue-50 text-blue-700' : e.puntaje >= 60 ? 'bg-amber-50 text-amber-700' : 'bg-rose-50 text-rose-700'}`}>{e.puntaje}</span></td>
+										<td class="whitespace-nowrap text-slate-600"><i class={`fas ${ambitoEval(e.ambito).icono} text-blue-500 mr-1`}></i>{ambitoEval(e.ambito).label}</td>
+										<td class="text-center" title={e.criterios.length ? e.criterios.map((x) => `${x.nombre} (${x.peso}%): ${x.puntaje}`).join('\n') : `Calidad ${e.calidad} · Plazo ${e.plazo} · Seguridad ${e.seguridad} · Orden ${e.orden}`}><span class={`px-2 py-0.5 rounded-full font-bold ${e.puntaje >= 90 ? 'bg-emerald-50 text-emerald-700' : e.puntaje >= 75 ? 'bg-blue-50 text-blue-700' : e.puntaje >= 60 ? 'bg-amber-50 text-amber-700' : 'bg-rose-50 text-rose-700'}`}>{e.puntaje}</span></td>
+										<td class="whitespace-nowrap"><span class={`px-2 py-0.5 rounded-full border font-semibold ${desempenoDe(e.puntaje).clase}`}>{desempenoDe(e.puntaje).texto}</span></td>
 										<td class="text-slate-600">{e.evaluador ?? '—'}</td>
 										<td class="text-center">
 											{@render menu(`e${e.id_evaluacion}`, [
@@ -1017,7 +1020,7 @@
 										</td>
 									</tr>
 								{:else}
-									<tr><td colspan="10" class="py-10 text-center text-slate-400">No hay evaluaciones{hayFiltros ? ' con los filtros elegidos' : ''}.</td></tr>
+									<tr><td colspan="9" class="py-10 text-center text-slate-400">No hay evaluaciones{hayFiltros ? ' con los filtros elegidos' : ''}.</td></tr>
 								{/each}
 							</tbody>
 						</table>

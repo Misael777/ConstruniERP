@@ -237,14 +237,25 @@ export interface EvaluacionSub {
 	id_subcontratista: number;
 	id_subcontrato: number | null;
 	fecha: string;
-	calidad: number;
-	plazo: number;
-	seguridad: number;
-	orden: number;
+	/** Migración 20261226110000: Obra, Consultoría o Corporativo (las anteriores, Obra). */
+	ambito: AmbitoEval;
+	/** Una fila por criterio del ámbito; vacío en las evaluaciones anteriores (solo los 4 de abajo). */
+	criterios: CriterioEvaluado[];
+	calidad: number | null;
+	plazo: number | null;
+	seguridad: number | null;
+	orden: number | null;
 	puntaje: number;
 	comentario: string | null;
 	evaluador: string | null;
 	created_at: string;
+}
+export type AmbitoEval = 'obra' | 'consultoria' | 'corporativo';
+export interface CriterioEvaluado {
+	clave: string;
+	nombre: string;
+	peso: number;
+	puntaje: number;
 }
 
 export type TipoIncidencia = 'incidencia' | 'penalidad' | 'accidente' | 'calidad' | 'retraso';
@@ -348,12 +359,84 @@ export const TIPOS_DOCUMENTO: { value: TipoDocumento; label: string }[] = [
 	{ value: 'garantia', label: 'Garantía de fiel cumplimiento' },
 	{ value: 'otro', label: 'Otro' }
 ];
+/** Los 4 criterios de las evaluaciones anteriores a la migración 20261226110000 (solo para mostrarlas). */
 export const CRITERIOS_EVALUACION: { key: 'calidad' | 'plazo' | 'seguridad' | 'orden'; label: string; descripcion: string }[] = [
 	{ key: 'calidad', label: 'Calidad', descripcion: 'Acabado y cumplimiento de especificaciones.' },
 	{ key: 'plazo', label: 'Cumplimiento de plazos', descripcion: 'Avance según cronograma.' },
 	{ key: 'seguridad', label: 'Seguridad (SSOMA)', descripcion: 'Uso de EPP, charlas y cero incidentes.' },
 	{ key: 'orden', label: 'Orden y limpieza', descripcion: 'Frente de trabajo ordenado y limpio.' }
 ];
+
+/** Tarjetas de evaluación por ámbito del servicio (pedido 26/12/2026, con imágenes). Los pesos de cada una suman 100. */
+export interface CriterioAmbito {
+	clave: string;
+	nombre: string;
+	descripcion: string;
+	peso: number;
+	icono: string;
+}
+export const AMBITOS_EVAL: { value: AmbitoEval; label: string; icono: string; area: AreaSub; aviso: string | null; criterios: CriterioAmbito[] }[] = [
+	{
+		value: 'obra', label: 'Obra', icono: 'fa-helmet-safety', area: 'Obra', aviso: null,
+		criterios: [
+			{ clave: 'calidad', nombre: 'Calidad de ejecución / del servicio', descripcion: 'Cumplimiento de planos, especificaciones, entregables y calidad.', peso: 25, icono: 'fa-award' },
+			{ clave: 'plazo', nombre: 'Cumplimiento de plazos', descripcion: 'Avance según cronograma e hitos establecidos.', peso: 15, icono: 'fa-calendar-check' },
+			{ clave: 'seguridad', nombre: 'Seguridad y SSOMA', descripcion: 'Uso de EPP, cumplimiento de procedimientos y cero incidentes.', peso: 15, icono: 'fa-helmet-safety' },
+			{ clave: 'orden', nombre: 'Orden y limpieza', descripcion: 'Frente de trabajo ordenado y manejo de residuos.', peso: 5, icono: 'fa-broom' },
+			{ clave: 'personal', nombre: 'Manejo de personal y liderazgo', descripcion: 'Organización del equipo, disciplina y cumplimiento de funciones.', peso: 10, icono: 'fa-people-group' },
+			{ clave: 'coordinacion', nombre: 'Participación en coordinación y planificación', descripcion: 'Asistencia y aporte en charlas, coordinaciones y reuniones de obra.', peso: 10, icono: 'fa-handshake' },
+			{ clave: 'asistencia', nombre: 'Asistencia y disponibilidad de personal', descripcion: 'Puntualidad, permanencia y reemplazo oportuno.', peso: 5, icono: 'fa-user-clock' },
+			{ clave: 'equipos', nombre: 'Disponibilidad y estado de herramientas y equipos', descripcion: 'Operatividad, mantenimiento y seguridad.', peso: 5, icono: 'fa-screwdriver-wrench' },
+			{ clave: 'observaciones', nombre: 'Comunicación y atención de observaciones', descripcion: 'Respuesta oportuna y levantamiento de observaciones.', peso: 5, icono: 'fa-comments' },
+			{ clave: 'contractual', nombre: 'Cumplimiento contractual', descripcion: 'Alcances, metrado, recursos y condiciones del subcontrato.', peso: 5, icono: 'fa-file-signature' }
+		]
+	},
+	{
+		value: 'consultoria', label: 'Consultoría', icono: 'fa-laptop', area: 'Consultoría',
+		aviso: 'Servicio de consultoría: Diseño de planos, expedientes, estudios, levantamiento topográfico, EMS, entre otros.',
+		criterios: [
+			{ clave: 'calidad', nombre: 'Calidad técnica del servicio', descripcion: 'Cumplimiento normativo, precisión y coherencia del entregable.', peso: 30, icono: 'fa-chart-line' },
+			{ clave: 'plazo', nombre: 'Cumplimiento de plazos', descripcion: 'Entrega según cronograma y hitos establecidos.', peso: 20, icono: 'fa-calendar-check' },
+			{ clave: 'alcance', nombre: 'Cumplimiento del alcance', descripcion: 'Desarrollo completo de los productos y requerimientos acordados.', peso: 15, icono: 'fa-list-check' },
+			{ clave: 'coordinacion', nombre: 'Coordinación y comunicación', descripcion: 'Respuesta oportuna, coordinación con el equipo y cliente.', peso: 10, icono: 'fa-people-arrows' },
+			{ clave: 'observaciones', nombre: 'Atención de observaciones', descripcion: 'Levantamiento oportuno y calidad en las correcciones.', peso: 10, icono: 'fa-rotate' },
+			{ clave: 'recursos', nombre: 'Gestión de recursos y equipamiento', descripcion: 'Uso adecuado de software, equipos e información de campo (ej. topografía).', peso: 5, icono: 'fa-laptop' },
+			{ clave: 'entrega', nombre: 'Presentación y entrega', descripcion: 'Formato, orden, sustento técnico y trazabilidad de la información.', peso: 5, icono: 'fa-chart-column' },
+			{ clave: 'contractual', nombre: 'Cumplimiento contractual', descripcion: 'Alcances, informes, reuniones y condiciones del contrato.', peso: 5, icono: 'fa-file-signature' }
+		]
+	},
+	{
+		value: 'corporativo', label: 'Corporativo', icono: 'fa-building-columns', area: 'Corporativo',
+		aviso: 'Servicio corporativo: Contabilidad, legal, sistemas, recursos humanos, limpieza, vigilancia, entre otros.',
+		criterios: [
+			{ clave: 'calidad', nombre: 'Calidad del servicio', descripcion: 'Cumplimiento de lo acordado, precisión y confiabilidad del servicio.', peso: 25, icono: 'fa-award' },
+			{ clave: 'plazo', nombre: 'Cumplimiento de plazos', descripcion: 'Entregas y atenciones en las fechas acordadas.', peso: 20, icono: 'fa-calendar-check' },
+			{ clave: 'soporte', nombre: 'Atención y soporte', descripcion: 'Disponibilidad, rapidez de respuesta y solución de requerimientos.', peso: 15, icono: 'fa-headset' },
+			{ clave: 'coordinacion', nombre: 'Coordinación y comunicación', descripcion: 'Comunicación clara y oportuna con las áreas de la empresa.', peso: 10, icono: 'fa-people-arrows' },
+			{ clave: 'documental', nombre: 'Gestión documental e información', descripcion: 'Orden, reportes, sustento y confidencialidad de la información.', peso: 10, icono: 'fa-folder-open' },
+			{ clave: 'mejora', nombre: 'Proactividad y mejora continua', descripcion: 'Propone mejoras y se anticipa a los problemas.', peso: 10, icono: 'fa-lightbulb' },
+			{ clave: 'contractual', nombre: 'Cumplimiento contractual', descripcion: 'Alcances, informes, reuniones y condiciones del contrato.', peso: 5, icono: 'fa-file-signature' },
+			{ clave: 'costos', nombre: 'Control de costos y uso de recursos', descripcion: 'Uso eficiente de recursos y respeto del presupuesto acordado.', peso: 5, icono: 'fa-coins' }
+		]
+	}
+];
+export const ambitoEval = (a: AmbitoEval) => AMBITOS_EVAL.find((x) => x.value === a) ?? AMBITOS_EVAL[0];
+/** Ámbito sugerido por el área del contrato (sin contrato, Obra). */
+export const ambitoDeArea = (a: AreaSub | null): AmbitoEval => (a === 'Consultoría' ? 'consultoria' : a === 'Corporativo' ? 'corporativo' : 'obra');
+/** Criterios del ámbito con la calificación inicial (o la guardada, si el criterio coincide). */
+export const criteriosIniciales = (a: AmbitoEval, previos: CriterioEvaluado[] = [], inicial = 80): CriterioEvaluado[] =>
+	ambitoEval(a).criterios.map((c) => ({ clave: c.clave, nombre: c.nombre, peso: c.peso, puntaje: previos.find((p) => p.clave === c.clave)?.puntaje ?? inicial }));
+/** Nota final: promedio ponderado (0–100, un decimal), igual que la base. */
+export const notaPonderada = (criterios: Pick<CriterioEvaluado, 'peso' | 'puntaje'>[]) => {
+	const total = criterios.reduce((t, c) => t + c.peso, 0);
+	return total ? Math.round((criterios.reduce((t, c) => t + c.peso * Number(c.puntaje), 0) / total) * 10) / 10 : 0;
+};
+/** Desempeño según la nota (mismos cortes que los colores de la lista). */
+export const desempenoDe = (n: number): { texto: string; clase: string } =>
+	n >= 90 ? { texto: 'Excelente', clase: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
+	: n >= 75 ? { texto: 'Bueno', clase: 'bg-green-50 text-green-700 border-green-200' }
+	: n >= 60 ? { texto: 'Regular', clase: 'bg-amber-50 text-amber-700 border-amber-200' }
+	: { texto: 'Deficiente', clase: 'bg-rose-50 text-rose-700 border-rose-200' };
 export const etiquetaDe = <T extends string>(lista: readonly { value: T; label: string }[], v: T | string | null | undefined) =>
 	lista.find((x) => x.value === v)?.label ?? (v || '—');
 
@@ -510,7 +593,7 @@ export function totalesSubcontrato(c: Pick<Subcontrato, 'modalidad_pago' | 'part
 }
 
 /** Nota de la evaluación en obra: promedio simple de los 4 criterios (0–100, un decimal). */
-export const puntajeEvaluacion = (e: Pick<EvaluacionSub, 'calidad' | 'plazo' | 'seguridad' | 'orden'>) =>
+export const puntajeEvaluacion = (e: { calidad: number | null; plazo: number | null; seguridad: number | null; orden: number | null }) =>
 	Math.round(((Number(e.calidad) + Number(e.plazo) + Number(e.seguridad) + Number(e.orden)) / 4) * 10) / 10;
 
 // ── Montos por moneda: soles y dólares nunca se suman entre sí ──
@@ -629,7 +712,7 @@ export async function getDatosSubcontratistas(client: SupabaseClient): Promise<D
 			monto_neto: num(v.monto_neto),
 			avance_pct: v.avance_pct == null ? null : num(v.avance_pct)
 		})),
-		evaluaciones: evaluaciones.map((e) => ({ ...e, puntaje: num(e.puntaje) })),
+		evaluaciones: evaluaciones.map((e) => ({ ...e, ambito: e.ambito ?? 'obra', criterios: e.criterios ?? [], puntaje: num(e.puntaje) })),
 		incidencias: incidencias.map((i) => ({ ...i, monto_penalidad: num(i.monto_penalidad) })),
 		documentos
 	};
@@ -911,9 +994,16 @@ export const anularPago = (client: SupabaseClient, id: number) => actualizarValo
 export type DatosEvaluacionSub = Omit<EvaluacionSub, 'id_evaluacion' | 'created_at' | 'puntaje'>;
 export async function guardarEvaluacionSub(client: SupabaseClient, datos: DatosEvaluacionSub, id: number | null): Promise<void> {
 	if (!datos.id_subcontratista) throw new Error('Elige el subcontratista.');
-	for (const k of ['calidad', 'plazo', 'seguridad', 'orden'] as const) if (!(datos[k] >= 0 && datos[k] <= 100)) throw new Error('Cada criterio va de 0 a 100.');
-	const fila = { ...datos, comentario: vacioANull(datos.comentario), puntaje: puntajeEvaluacion(datos) };
+	if (!datos.fecha) throw new Error('Ingresa el periodo de evaluación.');
+	const criterios = datos.criterios.map((c) => ({ ...c, puntaje: Number(c.puntaje) }));
+	for (const c of criterios) if (!(c.puntaje >= 0 && c.puntaje <= 100) || !Number.isFinite(c.puntaje)) throw new Error(`«${c.nombre}»: la calificación va de 0 a 100.`);
+	if (criterios.reduce((t, c) => t + c.peso, 0) !== 100) throw new Error('Las ponderaciones deben sumar 100.');
+	// Los 4 de siempre se llenan si el ámbito tiene ese criterio (reportes antiguos); la nota la calcula la base.
+	const de = (k: string) => criterios.find((c) => c.clave === k)?.puntaje ?? null;
+	const fila = { ...datos, criterios, calidad: de('calidad'), plazo: de('plazo'), seguridad: de('seguridad'), orden: de('orden'), comentario: vacioANull(datos.comentario), puntaje: notaPonderada(criterios) };
 	const { error } = id ? await client.from('rrhh_subcontratista_evaluacion').update(fila).eq('id_evaluacion', id) : await client.from('rrhh_subcontratista_evaluacion').insert(fila);
+	if (error?.code === 'PGRST204' || error?.code === '42703') throw new Error('Falta actualizar la base de datos de Subcontratistas (migración «Evaluación por ámbito»). Pide al administrador del sistema que la aplique.');
+	if (error?.code === 'P0001') throw new Error(error.message);
 	if (error) throw error;
 }
 

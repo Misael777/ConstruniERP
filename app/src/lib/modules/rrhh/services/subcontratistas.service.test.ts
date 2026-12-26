@@ -186,3 +186,31 @@ describe('subcontratistas', () => {
 		expect(textoPlazo(null, 'meses')).toBe('—');
 	});
 });
+
+import { AMBITOS_EVAL, ambitoDeArea, criteriosIniciales, desempenoDe, notaPonderada } from './subcontratistas.service';
+
+describe('Evaluación por ámbito', () => {
+	it('cada ámbito suma 100 y tiene claves únicas', () => {
+		for (const a of AMBITOS_EVAL) {
+			expect(a.criterios.reduce((t, c) => t + c.peso, 0)).toBe(100);
+			expect(new Set(a.criterios.map((c) => c.clave)).size).toBe(a.criterios.length);
+		}
+		expect(AMBITOS_EVAL.map((a) => a.criterios.length)).toEqual([10, 8, 8]);
+	});
+	it('nota ponderada, desempeño y ámbito por área', () => {
+		expect(notaPonderada(criteriosIniciales('obra'))).toBe(80);
+		const c = criteriosIniciales('consultoria').map((x) => (x.clave === 'calidad' ? { ...x, puntaje: 100 } : x));
+		expect(notaPonderada(c)).toBe(86); // 30·100 + 70·80 = 8600
+		expect(desempenoDe(80).texto).toBe('Bueno');
+		expect(desempenoDe(90).texto).toBe('Excelente');
+		expect(desempenoDe(59.9).texto).toBe('Deficiente');
+		expect(ambitoDeArea('Consultoría')).toBe('consultoria');
+		expect(ambitoDeArea(null)).toBe('obra');
+	});
+	it('al cambiar de ámbito conserva las notas de los criterios que coinciden', () => {
+		const obra = criteriosIniciales('obra').map((x) => (x.clave === 'plazo' ? { ...x, puntaje: 55 } : x));
+		const corp = criteriosIniciales('corporativo', obra);
+		expect(corp.find((x) => x.clave === 'plazo')!.puntaje).toBe(55);
+		expect(corp.find((x) => x.clave === 'soporte')!.puntaje).toBe(80);
+	});
+});
