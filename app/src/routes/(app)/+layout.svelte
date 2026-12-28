@@ -13,6 +13,7 @@
 	import ConexionAviso from '$lib/shared/components/ConexionAviso.svelte';
 	import { loadPermisos, permisosState, hasPermiso } from '$lib/stores/permisos.svelte';
 	import { getRequiredPermiso, getFirstAccessiblePath } from '$lib/config/modules';
+	import { cargarMisObras, accesoPorObra, tieneObrasAsignadas, RUTA_ASISTENCIA } from '$lib/modules/asistencia/misObras.svelte';
 	import { consumePendingSharedFile } from '$lib/shareTarget';
 	import { pendingShareState } from '$lib/stores/pendingShare.svelte';
 	import { isRunningInTauri } from '$lib/driveUploadClient';
@@ -52,6 +53,12 @@
 	}
 
 	let refreshKey = $state(0);
+	/** Primer módulo al que el usuario tiene acceso; si su rol no abre ninguno pero es responsable de una obra
+	 * (ticket #170), Asistencia. */
+	function primeraRutaAccesible(): string | null {
+		return getFirstAccessiblePath(hasPermiso) ?? (tieneObrasAsignadas() ? RUTA_ASISTENCIA : null);
+	}
+
 	let sincronizando = $state(false);
 	async function sincronizarTodo() {
 		if (sincronizando) return;
@@ -64,9 +71,10 @@
 			}
 			await Promise.all([loadPermisos(session.user.id), cargarClientes()]);
 			if (permisosState.rolNombre) userRole = permisosState.rolNombre;
+			await cargarMisObras(true);
 			const requerido = getRequiredPermiso(page.url.pathname);
-			if (requerido && !hasPermiso(requerido)) {
-				const destino = getFirstAccessiblePath(hasPermiso);
+			if (requerido && !hasPermiso(requerido) && !accesoPorObra(page.url.pathname)) {
+				const destino = primeraRutaAccesible();
 				if (destino) await goto(destino, { replaceState: true });
 			}
 			refreshKey++;
@@ -227,7 +235,9 @@
 			console.log('[Layout] Protecting route:', page.url.pathname, '| Required permission key:', requiredPermiso);
 			
 			if (requiredPermiso) {
-				const allowed = hasPermiso(requiredPermiso);
+				// Ticket #170: el responsable de una obra entra a Asistencia (Tareo de sus obras) sin el permiso del rol.
+				await cargarMisObras(true);
+				const allowed = hasPermiso(requiredPermiso) || accesoPorObra(page.url.pathname);
 				console.log(`[Layout] Permission Check -> Path: "${page.url.pathname}", Requires: "${requiredPermiso}", Allowed: ${allowed}`);
 				if (!allowed) {
 					// Antes esto siempre mandaba a /dashboard sin importar si el usuario tenía acceso a
@@ -239,7 +249,7 @@
 					// Ahora se calcula el primer módulo al que el usuario SÍ tiene acceso; si no tiene
 					// acceso a ninguno, se muestra una pantalla explicándolo en vez de redirigir en
 					// círculos.
-					const fallback = getFirstAccessiblePath(hasPermiso);
+					const fallback = primeraRutaAccesible();
 					console.warn(`[Layout] Access Denied: Missing permission "${requiredPermiso}" for path "${page.url.pathname}". Fallback:`, fallback);
 					if (fallback && fallback !== page.url.pathname) {
 						goto(fallback, { replaceState: true });

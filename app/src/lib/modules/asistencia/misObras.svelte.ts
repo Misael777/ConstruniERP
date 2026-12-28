@@ -32,3 +32,14 @@ export function cargarMisObras(forzar = false): Promise<void> {
 export const tieneObrasAsignadas = () => Object.keys(misObras.mapa).length > 0;
 export const rolEnObra = (idCentroCosto: number | null | undefined): RolResponsable | null =>
 	idCentroCosto == null ? null : (misObras.mapa[idCentroCosto] ?? null);
+
+/**
+ * Ticket #170: quien es responsable de una obra (ver o aprobar) entra a Recursos Humanos → Asistencia aunque su rol
+ * no tenga ver_rrhh / ver_rrhh_asistencia; ahí solo ve el Tareo de sus obras (la página ya lo limita con soloTareo).
+ * Solo abre esa ruta: el resto de RRHH sigue pidiendo sus permisos.
+ */
+export const RUTA_ASISTENCIA = '/rrhh/asistencia';
+export function accesoPorObra(path: string): boolean {
+	if (!tieneObrasAsignadas()) return false;
+	return path === '/rrhh' || path === RUTA_ASISTENCIA || path.startsWith(`${RUTA_ASISTENCIA}/`);
+}

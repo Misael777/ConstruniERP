@@ -4,6 +4,7 @@
 	import { cerrarSesion } from '$lib/shared/auditoria';
 	import { MODULE_REGISTRY } from '$lib/config/modules';
 	import { hasPermiso, permisosState } from '$lib/stores/permisos.svelte';
+	import { accesoPorObra } from '$lib/modules/asistencia/misObras.svelte';
 	import { getInfoVersionApp } from '$lib/shared/appVersion';
 	import { toDriveThumbnailUrl } from '$lib/shared/drivePreview';
 
@@ -45,15 +46,18 @@
 		
 		const filtered = MODULE_REGISTRY.map(mod => {
 			const allowed = hasPermiso(mod.permiso);
-			if (!allowed) return null;
+			// Ticket #170: el responsable de una obra entra a RRHH solo para Asistencia (sin heredar el resto del módulo).
+			if (!allowed && !accesoPorObra(mod.path)) return null;
+			const ver = (s: { path: string; permiso?: string }) =>
+				(s.permiso ? hasPermiso(s.permiso) : allowed) || accesoPorObra(s.path);
 
 			// Filter subItems if they have granular permissions
 			let subItems = mod.subItems;
 			if (subItems) {
 				// Un grupo (3.er nivel) se muestra si queda al menos uno de sus hijos.
 				subItems = subItems
-					.map((sub) => (sub.children ? { ...sub, children: sub.children.filter((c) => !c.permiso || hasPermiso(c.permiso)) } : sub))
-					.filter((sub) => (sub.children ? sub.children.length > 0 : !sub.permiso || hasPermiso(sub.permiso)));
+					.map((sub) => (sub.children ? { ...sub, children: sub.children.filter(ver) } : sub))
+					.filter((sub) => (sub.children ? sub.children.length > 0 : ver(sub)));
 			}
 
 			// Return module with filtered subItems (if any remain)
