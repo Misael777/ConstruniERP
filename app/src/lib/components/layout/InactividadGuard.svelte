@@ -1,7 +1,7 @@
 <script lang="ts">
 	/**
 	 * Cierre de sesión por inactividad — a pedido del usuario: la información del ERP es confidencial y no debe
-	 * quedar expuesta si el usuario se aleja del equipo. Tras 10 minutos sin actividad (mouse, teclado, toque,
+	 * quedar expuesta si el usuario se aleja del equipo. Tras 30 minutos sin actividad (mouse, teclado, toque,
 	 * rueda o scroll) aparece un aviso con cuenta regresiva para confirmar que sigue ahí; si no responde, se
 	 * cierra la sesión (registrada en Auditoría como 'sesion_expirada' por inactividad) y vuelve al login.
 	 *
@@ -13,7 +13,8 @@
 	import { goto } from '$app/navigation';
 	import { cerrarSesionPorInactividad } from '$lib/shared/auditoria';
 
-	const LIMITE_INACTIVIDAD_MS = 10 * 60 * 1000;
+	/** Ticket #215: 30 minutos sin actividad (antes 10). */
+	const LIMITE_INACTIVIDAD_MS = 30 * 60 * 1000;
 	const CUENTA_REGRESIVA_MS = 60 * 1000;
 	const EVENTOS_ACTIVIDAD = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'scroll'] as const;
 

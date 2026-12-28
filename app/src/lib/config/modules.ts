@@ -5,7 +5,10 @@
 
 /** Submódulo del menú lateral. Con `children` es un grupo desplegable (3.er nivel, p. ej. Recursos Humanos →
  * Asistencia → Horarios): no es un enlace, y su `path` solo sirve de clave (cada hijo tiene su propia ruta). */
-export type SubItem = { path: string; label: string; permiso?: string; icon?: string; children?: SubItem[] };
+/** `pestanas` (tickets #207/#211/#213): el grupo sale en el menú como un solo enlace y sus hijos se muestran como
+ * pestañas horizontales arriba de la página (ver PestanasModulo.svelte). Con 'propias' la página ya dibuja sus
+ * pestañas (Formación y Desempeño usan Marco.svelte), así que solo se colapsa el menú. */
+export type SubItem = { path: string; label: string; permiso?: string; icon?: string; children?: SubItem[]; pestanas?: boolean | 'propias' };
 
 export type ModuleItem = {
   path: string;
@@ -99,6 +102,7 @@ export const MODULE_REGISTRY: ModuleItem[] = [
       { path: '/rrhh/dashboard', label: 'Dashboard', permiso: 'ver_rrhh_dashboard', icon: 'fas fa-house' },
       {
         path: '/rrhh/grupo-personal',
+        pestanas: true,
         label: 'Personal',
         icon: 'fas fa-user-group',
         children: [
@@ -117,25 +121,25 @@ export const MODULE_REGISTRY: ModuleItem[] = [
         ]
       },
       { path: '/rrhh/subcontratistas', label: 'Subcontratistas', permiso: 'ver_rrhh_subcontratistas', icon: 'fas fa-helmet-safety' },
-      { path: '/rrhh/contratos', label: 'Contratos', permiso: 'ver_rrhh_contratos', icon: 'fas fa-file-signature' },
+      { path: '/rrhh/contratos', label: 'Contratos (Personal)', permiso: 'ver_rrhh_contratos', icon: 'fas fa-file-signature' },
       {
         path: '/rrhh/grupo-evaluaciones',
+        pestanas: true,
         label: 'Evaluaciones',
         icon: 'fas fa-clipboard-check',
         children: [
           { path: '/rrhh/evaluaciones', label: 'Dashboard', permiso: 'ver_rrhh_evaluaciones' },
-          { path: '/rrhh/evaluaciones/nueva', label: 'Nueva Evaluación', permiso: 'ver_rrhh_evaluaciones' },
           { path: '/rrhh/evaluaciones/pendientes', label: 'Pendientes', permiso: 'ver_rrhh_evaluaciones' },
           { path: '/rrhh/evaluaciones/planes', label: 'Planes de mejora', permiso: 'ver_rrhh_evaluaciones' },
           { path: '/rrhh/evaluaciones/historial', label: 'Historial', permiso: 'ver_rrhh_evaluaciones' },
           { path: '/rrhh/evaluaciones/competencias', label: 'Competencias', permiso: 'ver_rrhh_evaluaciones' },
           { path: '/rrhh/evaluaciones/objetivos', label: 'Objetivos (KPIs)', permiso: 'ver_rrhh_evaluaciones' },
-          { path: '/rrhh/evaluaciones/ranking', label: 'Ranking', permiso: 'ver_rrhh_evaluaciones' },
           { path: '/rrhh/evaluaciones/reportes', label: 'Reportes', permiso: 'ver_rrhh_evaluaciones' }
         ]
       },
       {
         path: '/rrhh/grupo-bonos',
+        pestanas: true,
         label: 'Bonos e Incentivos',
         icon: 'fas fa-gift',
         children: [
@@ -149,6 +153,7 @@ export const MODULE_REGISTRY: ModuleItem[] = [
       },
       {
         path: '/rrhh/grupo-formacion',
+        pestanas: 'propias',
         label: 'Formación',
         icon: 'fas fa-graduation-cap',
         children: [
@@ -164,6 +169,7 @@ export const MODULE_REGISTRY: ModuleItem[] = [
       },
       {
         path: '/rrhh/grupo-desempeno',
+        pestanas: 'propias',
         label: 'Desempeño',
         icon: 'fas fa-chart-column',
         children: [

@@ -1,11 +1,12 @@
 <script lang="ts">
 	/** Barra "Accesos Rápidos" al pie de las páginas de Evaluaciones. */
 	const ACCESOS = [
-		{ href: '/rrhh/evaluaciones/nueva?tipo=mensual', icono: 'fa-file-circle-plus', texto: 'Nueva Evaluación Mensual' },
-		{ href: '/rrhh/evaluaciones/nueva?tipo=semestral', icono: 'fa-calendar-plus', texto: 'Nueva Evaluación 6 Meses' },
+		// Ticket #203: «Nueva evaluación» queda solo en el dashboard (se evalúa en la ficha del trabajador).
+		{ href: '/rrhh/evaluaciones/planes', icono: 'fa-bullseye', texto: 'Planes de Mejora' },
+		{ href: '/rrhh/evaluaciones/historial', icono: 'fa-clock-rotate-left', texto: 'Historial' },
 		{ href: '/rrhh/evaluaciones/pendientes', icono: 'fa-hourglass-half', texto: 'Evaluaciones Pendientes' },
 		{ href: '/rrhh/evaluaciones/pendientes?ver=vencer', icono: 'fa-calendar-xmark', texto: 'Evaluaciones por Vencer' },
-		{ href: '/rrhh/evaluaciones/ranking', icono: 'fa-ranking-star', texto: 'Ranking por Proyectos' },
+		{ href: '/rrhh/evaluaciones#ranking', icono: 'fa-ranking-star', texto: 'Ranking por Proyectos' },
 		{ href: '/rrhh/evaluaciones/reportes', icono: 'fa-file-export', texto: 'Reportes de Evaluaciones' },
 		{ href: '/rrhh/evaluaciones/competencias', icono: 'fa-award', texto: 'Competencias' },
 		{ href: '/rrhh/evaluaciones/objetivos', icono: 'fa-bullseye', texto: 'Objetivos (KPIs)' }

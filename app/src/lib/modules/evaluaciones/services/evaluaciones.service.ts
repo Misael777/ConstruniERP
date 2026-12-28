@@ -119,7 +119,7 @@ export interface Evaluacion {
 /** Evaluación con los nombres que se muestran en listas y tableros. */
 export interface EvaluacionLista extends Evaluacion {
 	id_evaluacion: number;
-	personal: { id_personal: number; nombres: string | null; apellidos: string | null; nombre: string | null; cargo: string | null; foto_url: string | null } | null;
+	personal: { id_personal: number; nombres: string | null; apellidos: string | null; nombre: string | null; cargo: string | null; foto_url: string | null; numero_documento?: string | null } | null;
 	centro_costo: { codigo: string | null; nombre: string | null; tipo: string | null; proyecto?: { nombre_proyecto: string | null; tipo_venta: string | null } | { nombre_proyecto: string | null; tipo_venta: string | null }[] | null } | null;
 	evaluador: { nombre: string } | null;
 }
@@ -420,7 +420,7 @@ export function validarPaso(e: Evaluacion, paso: number): string[] {
 // ─────────────────────────── Datos ───────────────────────────
 
 const SELECT_LISTA =
-	'*, personal:id_personal(id_personal, nombres, apellidos, nombre, cargo, foto_url), centro_costo:id_centro_costo(codigo, nombre, tipo, proyecto(nombre_proyecto, tipo_venta)), evaluador:id_evaluador(nombre)';
+	'*, personal:id_personal(id_personal, nombres, apellidos, nombre, cargo, foto_url, numero_documento), centro_costo:id_centro_costo(codigo, nombre, tipo, proyecto(nombre_proyecto, tipo_venta)), evaluador:id_evaluador(nombre)';
 
 const aLista = (r: any): EvaluacionLista => ({
 	...r,

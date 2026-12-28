@@ -174,11 +174,11 @@
 
 	const ACCESOS = [
 		{ href: '/rrhh/personal', icono: 'fa-user-plus', texto: 'Nuevo Colaborador' },
-		{ href: '/rrhh/evaluaciones/nueva', icono: 'fa-clipboard-check', texto: 'Nueva Evaluación' },
+		{ href: '/rrhh/evaluaciones?nueva=1', icono: 'fa-clipboard-check', texto: 'Nueva Evaluación' },
 		{ href: '/rrhh/asistencia', icono: 'fa-calendar-check', texto: 'Asistencia' },
 		{ href: '/rrhh/horarios', icono: 'fa-clock', texto: 'Horarios' },
 		{ href: '/rrhh/evaluaciones/pendientes', icono: 'fa-hourglass-half', texto: 'Evaluaciones Pendientes' },
-		{ href: '/rrhh/evaluaciones/ranking', icono: 'fa-ranking-star', texto: 'Ranking' },
+		{ href: '/rrhh/evaluaciones#ranking', icono: 'fa-ranking-star', texto: 'Ranking' },
 		{ href: '/rrhh/evaluaciones/reportes', icono: 'fa-file-export', texto: 'Reportes' },
 		{ href: '/dashboard', icono: 'fa-bullhorn', texto: 'Anuncios' }
 	];
@@ -231,7 +231,7 @@
 					<button type="button" class="fixed inset-0 z-20 cursor-default" aria-label="Cerrar menú" onclick={() => (menuNuevo = false)}></button>
 					<div class="absolute right-0 top-11 z-30 w-56 bg-white border border-slate-200 rounded-xl shadow-lg py-1">
 						<a href="/rrhh/personal" class="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-blue-50"><i class="fas fa-user-plus w-4 text-blue-600"></i>Nuevo colaborador</a>
-						<a href="/rrhh/evaluaciones/nueva" class="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-blue-50"><i class="fas fa-clipboard-check w-4 text-blue-600"></i>Nueva evaluación</a>
+						<a href="/rrhh/evaluaciones?nueva=1" class="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-blue-50"><i class="fas fa-clipboard-check w-4 text-blue-600"></i>Nueva evaluación</a>
 						<a href="/dashboard" class="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-blue-50"><i class="fas fa-bullhorn w-4 text-blue-600"></i>Nuevo anuncio</a>
 					</div>
 				{/if}
@@ -318,7 +318,7 @@
 
 				<!-- Desempeño en obra - subcontratistas -->
 				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
-					{@render titulo('Desempeño en Obra - Subcontratistas', 'fa-helmet-safety', '/rrhh/evaluaciones/ranking')}
+					{@render titulo('Desempeño en Obra - Subcontratistas', 'fa-helmet-safety', '/rrhh/evaluaciones#ranking')}
 					{#if rankingSubs.length}
 						<div class="flex flex-col gap-3">
 							{#each rankingSubs as s, i}

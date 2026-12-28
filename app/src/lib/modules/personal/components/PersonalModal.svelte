@@ -65,6 +65,7 @@
 	import { permisosState, hasPermiso, isAdmin } from '$lib/stores/permisos.svelte';
 	import { getJefes, guardarJefes } from '$lib/modules/asistencia/services/responsables.service';
 	import EvaluarCargoModal from './EvaluarCargoModal.svelte';
+	import { PERIODICIDADES, type Periodicidad } from '$lib/modules/evaluaciones/services/evaluacionPeriodica.service';
 	import PlanMejora from '$lib/modules/rrhh/components/planMejora/PlanMejora.svelte';
 	import ConfirmModalPlan from '$lib/shared/components/ConfirmModal.svelte';
 	import {
@@ -89,7 +90,8 @@
 		onClose,
 		onSaved,
 		seccionInicial = null,
-		periodoPlan = null
+		periodoPlan = null,
+		evaluarAlAbrir = false
 	}: {
 		open: boolean;
 		/** null = nuevo trabajador. */
@@ -98,6 +100,8 @@
 		seccionInicial?: string | null;
 		/** Mes del plan de mejora a mostrar (AAAA-MM). */
 		periodoPlan?: string | null;
+		/** Tickets #203/#204: desde Evaluaciones se abre la ficha en «Cargo y remuneración» con la evaluación del cargo vigente. */
+		evaluarAlAbrir?: boolean;
 		obras: { value: string; label: string; grupo?: string }[];
 		/** Para proponer, en un alta, los huelleros de la obra o área elegida. */
 		huelleros: HuelleroElegible[];
@@ -175,7 +179,17 @@
 	let aptitudes = $state<string[]>([]);
 	let aptitudesSugeridas = $state<string[]>([]);
 
+	// Ticket #204: ¿tiene evaluación periódica? y cada cuánto (migración 20261228100000; sin ella no se muestra).
+	const conEvaluacionPeriodica = $derived(!personal || 'evaluacion_periodica' in personal);
+	let evPeriodica = $state(false);
+	let evPeriodicidad = $state<Periodicidad | ''>('');
+	let evFechaLimite = $state('');
+
 	function iniciarFicha(personal: Personal | null) {
+		const ev = (personal ?? {}) as { evaluacion_periodica?: boolean; evaluacion_periodicidad?: Periodicidad | null; evaluacion_fecha_limite?: string | null };
+		evPeriodica = !!ev.evaluacion_periodica;
+		evPeriodicidad = ev.evaluacion_periodicidad ?? '';
+		evFechaLimite = ev.evaluacion_fecha_limite ?? '';
 		aptitudes = [...(personal?.aptitudes ?? [])];
 		void catalogoAptitudes(supabase).then((a) => (aptitudesSugeridas = a)).catch(() => {});
 		const base: DatosPersonal = { ...VACIO };
@@ -283,6 +297,11 @@
 			if ((personal?.id_personal ?? null) !== id) return;
 			cargos = lista;
 			remuneraciones = remus;
+			if (untrack(() => evaluarAlAbrir) && !evaluarHecho) {
+				evaluarHecho = true;
+				evaluarTramo = tramoParaEvaluar(lista);
+				if (!evaluarTramo) toast.info('Registra y guarda su cargo actual para poder evaluarlo.');
+			}
 			// Las aptitudes de los cargos se muestran con su cargo; aquí quedan solo las "otras".
 			const delCargo = new Set(aptitudesDeCargos(lista).map((a) => a.toLowerCase()));
 			aptitudes = (personal?.aptitudes ?? []).filter((a) => !delCargo.has(a.toLowerCase()));
@@ -297,6 +316,16 @@
 	let cargoModal = $state<{ c: CargoHistorial; indice: number | null; soloLectura: boolean } | null>(null);
 	// Ticket #152: "Evaluar cargo" (solo cargos ya guardados: la evaluación queda ligada al tramo).
 	let evaluarTramo = $state<CargoHistorial | null>(null);
+	let evaluarHecho = false;
+	$effect(() => {
+		if (!open) evaluarHecho = false;
+	});
+	/** El cargo principal vigente ya guardado (o el más reciente), para «Evaluar». */
+	function tramoParaEvaluar(lista: CargoHistorial[]): CargoHistorial | null {
+		const guardados = lista.filter((c) => c.id_cargo_historial);
+		const vigentes = guardados.filter((c) => cargoAbierto(c, hoyIso()));
+		return vigentes.find((c) => (c.clasificacion ?? 'principal') === 'principal') ?? vigentes[0] ?? [...guardados].sort((a, b) => b.fecha_inicio.localeCompare(a.fecha_inicio))[0] ?? null;
+	}
 	function agregarCargo() {
 		const hayPrincipal = cargos.some((c) => cargoAbierto(c, hoyIso()) && (c.clasificacion ?? 'principal') === 'principal');
 		cargoModal = {
@@ -520,6 +549,8 @@
 		if (!texto(form.apellidos)) e.apellidos = 'Ingresa los apellidos.';
 		if (!form.regimen) e.regimen = 'Elige el régimen.';
 		if (form.monto_pago && !form.periodicidad_pago) e.periodicidad_pago = 'Elige cada cuánto se le paga ese monto.';
+		if (evPeriodica && !evPeriodicidad) e.evaluacion_periodicidad = 'Elige cada cuánto se le evalúa.';
+		else if (evPeriodica && evPeriodicidad === 'unica' && !evFechaLimite) e.evaluacion_periodicidad = 'Indica la fecha límite de la evaluación única.';
 		// Ticket #110: el CCI se valida en cada cuenta bancaria de la lista.
 		const cciMal = cuentas.find((c) => c.cci.trim() && !/^\d{20}$/.test(c.cci.trim()));
 		if (cciMal) e.cci = `El CCI de la cuenta ${cciMal.banco || 'sin banco'} tiene que tener 20 dígitos.`;
@@ -657,6 +688,20 @@
 				const { error: eApt } = await supabase.from('personal').update({ aptitudes: todasAptitudes }).eq('id_personal', idGuardado);
 				if (eApt && eApt.code !== '42703' && eApt.code !== 'PGRST204') toast.error(`La ficha se guardó, pero no sus aptitudes. ${describeError(eApt)}`);
 			}
+			const evAntes = (personal ?? {}) as { evaluacion_periodica?: boolean; evaluacion_periodicidad?: string | null; evaluacion_fecha_limite?: string | null };
+			const evDatos = {
+				evaluacion_periodica: evPeriodica,
+				evaluacion_periodicidad: evPeriodica ? evPeriodicidad || null : null,
+				evaluacion_fecha_limite: evPeriodica && evPeriodicidad === 'unica' ? evFechaLimite || null : null
+			};
+			if (
+				evDatos.evaluacion_periodica !== !!evAntes.evaluacion_periodica ||
+				evDatos.evaluacion_periodicidad !== (evAntes.evaluacion_periodicidad ?? null) ||
+				evDatos.evaluacion_fecha_limite !== (evAntes.evaluacion_fecha_limite ?? null)
+			) {
+				const { error: eEv } = await supabase.from('personal').update(evDatos).eq('id_personal', idGuardado);
+				if (eEv) toast.error(eEv.code === '42703' || eEv.code === 'PGRST204' ? 'La ficha se guardó, pero falta actualizar la base para la evaluación periódica (migración 20261228100000).' : `La ficha se guardó, pero no su evaluación periódica. ${describeError(eEv)}`);
+			}
 			try {
 				await guardarCargosHistorial(supabase, idGuardado, cargos);
 				if (remuneraciones) await guardarRemuneraciones(supabase, idGuardado, remuneraciones, permisosState.userName || null);
@@ -725,6 +770,7 @@
 		periodicidad_pago: 'cargo',
 		monto_pago: 'cargo',
 		cargos: 'cargo',
+		evaluacion_periodicidad: 'cargo',
 		cci: 'pagos'
 	};
 	let seccion = $state<Seccion>('personales');
@@ -1207,6 +1253,35 @@
 								{#if errores.cargos}<span class="text-xs text-rose-600">{errores.cargos}</span>{/if}
 							</div>
 							{@render nota(conHistorialNuevo ? 'Un cargo principal vigente y los secundarios que haga a la vez. Al registrar un nuevo cargo principal, el anterior se cierra el día antes. Los cambios se guardan con «Guardar».' : 'Cada tramo conserva su cargo, sin fechas superpuestas. El que no tiene fecha «Hasta» es el cargo vigente.')}
+
+							{#if conEvaluacionPeriodica}
+								{#snippet accionEvaluar()}
+									{#if personal?.id_personal}
+										<button type="button" onclick={() => { evaluarTramo = tramoParaEvaluar(cargos); if (!evaluarTramo) toast.info('Registra y guarda su cargo actual para poder evaluarlo.'); }} class="h-9 px-3 rounded-xl border border-blue-200 text-blue-700 text-xs font-semibold hover:bg-blue-50 flex items-center gap-1.5"><i class="fas fa-clipboard-check"></i> Evaluar cargo actual</button>
+									{/if}
+								{/snippet}
+								{@render subtitulo('Evaluación periódica', accionEvaluar)}
+								<div class="sm:col-span-2 grid sm:grid-cols-3 gap-3 items-start">
+									<div class="flex flex-col gap-1">
+										<span class="text-xs font-semibold text-slate-700">¿Tendrá evaluación periódica?<span class="text-orange-600"> *</span></span>
+										<div class="flex rounded-xl border border-slate-200 p-0.5 text-sm w-fit" role="radiogroup" aria-label="¿Tendrá evaluación periódica?">
+											<button type="button" role="radio" aria-checked={evPeriodica} onclick={() => (evPeriodica = true)} class={`px-4 py-1.5 rounded-lg font-semibold ${evPeriodica ? 'bg-blue-600 text-white' : 'text-slate-600'}`}>Sí</button>
+											<button type="button" role="radio" aria-checked={!evPeriodica} onclick={() => (evPeriodica = false)} class={`px-4 py-1.5 rounded-lg font-semibold ${!evPeriodica ? 'bg-slate-700 text-white' : 'text-slate-600'}`}>No</button>
+										</div>
+									</div>
+									{#if evPeriodica}
+										{#snippet ctlEvPer()}
+											<SelectConSaldo id="evaluacion_periodicidad" value={evPeriodicidad} options={PERIODICIDADES.map((x) => ({ value: x.value, label: x.value === 'unica' ? 'Una única vez (con fecha límite)' : x.label }))} placeholder="Selecciona la periodicidad" hasError={!!errores.evaluacion_periodicidad} encabezadoNombre="Periodicidad de evaluación" onchange={(v) => (evPeriodicidad = (v || '') as Periodicidad | '')} />
+										{/snippet}
+										{@render campo('evaluacion_periodicidad', 'Periodicidad', true, ctlEvPer)}
+										{#if evPeriodicidad === 'unica'}
+											{#snippet ctlEvFecha()}<input id="evaluacion_fecha_limite" type="date" bind:value={evFechaLimite} class={inputClase('evaluacion_periodicidad')} />{/snippet}
+											{@render campo('evaluacion_fecha_limite', 'Fecha límite', true, ctlEvFecha)}
+										{/if}
+									{/if}
+								</div>
+								{@render nota(evPeriodica ? 'Aparecerá en Evaluaciones → Pendientes con la fecha en que vence y su alerta.' : 'No aparecerá en Evaluaciones → Pendientes.')}
+							{/if}
 
 							{#if conHistorialNuevo}
 								{#snippet accionRemu()}{@render botonNaranja('Registrar cambio de remuneración', nuevaRemuneracion)}{/snippet}

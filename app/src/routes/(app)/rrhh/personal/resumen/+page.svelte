@@ -42,6 +42,7 @@
 	} from '$lib/modules/rrhh/services/resumenPersonal.service';
 	import { calcularAsistencia, getMarcasVarios } from '$lib/modules/asistencia/services/asistencia.service';
 	import type { Horario } from '$lib/modules/personal/services/horarios.service';
+	import FranjaResumen from '$lib/modules/evaluaciones/components/FranjaResumen.svelte';
 	import Dona from '$lib/modules/evaluaciones/components/Dona.svelte';
 	import Encabezado from '$lib/modules/evaluaciones/components/Encabezado.svelte';
 
@@ -150,7 +151,10 @@
 		const activos = personal.filter((p) => activoEn(p, hoy)).length;
 		const venc = contratosPorVencer(contratos, personal, hoy).length;
 		const nuevos = personal.filter((p) => p.fecha_ingreso?.startsWith(hoy.slice(0, 7))).length;
-		return { total, activos, venc, nuevos };
+		// Ticket #212: contratos vencidos del personal activo (el último contrato ya terminó y no hay otro).
+		const vencidos = filas.filter((f) => activoEn(f.p, hoy) && f.contrato?.fecha_fin && f.contrato.fecha_fin < hoy).length;
+		const consultoria = filas.filter((f) => f.tipo === 'consultoria' && activoEn(f.p, hoy)).length;
+		return { total, activos, venc, nuevos, vencidos, consultoria };
 	});
 
 	// ── Filtros ──
@@ -373,7 +377,7 @@
 		{ href: '/rrhh/personal?nuevo=1', icono: 'fa-user-plus', texto: 'Nuevo Colaborador' },
 		{ href: '/rrhh/personal', icono: 'fa-diagram-project', texto: 'Asignar a Proyecto / Servicio' },
 		{ href: verContratos ? '/rrhh/contratos?estado=por_vencer' : '#contratos', icono: 'fa-file-signature', texto: 'Renovar Contrato' },
-		{ href: '/rrhh/evaluaciones/nueva', icono: 'fa-clipboard-check', texto: 'Registrar Evaluación' },
+		{ href: '/rrhh/evaluaciones?nueva=1', icono: 'fa-clipboard-check', texto: 'Registrar Evaluación' },
 		{ href: '/rrhh/bonos', icono: 'fa-gift', texto: 'Asignar Bono' },
 		{ href: '/rrhh/personal', icono: 'fa-file-arrow-up', texto: 'Subir Documento' }
 	];
@@ -394,17 +398,6 @@
 		<h3 class="text-sm font-bold text-slate-800">{texto}</h3>
 		{#if accion?.href}<a href={accion.href} class="text-xs font-semibold text-blue-600 hover:underline shrink-0">{accion.texto}</a>
 		{:else if accion?.onclick}<button type="button" onclick={accion.onclick} class="text-xs font-semibold text-blue-600 hover:underline shrink-0">{accion.texto}</button>{/if}
-	</div>
-{/snippet}
-
-{#snippet tarjeta(icono: string, color: string, titulo: string, valor: string, detalle: string)}
-	<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-3 flex items-center gap-2.5 min-w-0">
-		<div class={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${color}`}><i class={`fas ${icono} text-base`}></i></div>
-		<div class="min-w-0 flex-1">
-			<div class="text-[11px] font-semibold text-slate-600 leading-tight truncate" title={titulo}>{titulo}</div>
-			<div class="text-2xl font-extrabold text-slate-800 leading-tight">{valor}</div>
-			<div class="text-[11px] text-slate-400 truncate" title={detalle}>{detalle}</div>
-		</div>
 	</div>
 {/snippet}
 
@@ -441,15 +434,15 @@
 		<div class="flex-1 flex items-center justify-center py-24 text-slate-400 gap-3"><i class="fas fa-spinner fa-spin text-xl text-blue-500"></i><span class="text-sm">Cargando el resumen del personal…</span></div>
 	{:else}
 		<div class="p-4 sm:p-6 flex flex-col gap-4">
-			<!-- Tarjetas -->
-			<div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-				{@render tarjeta('fa-users', 'bg-blue-50 text-blue-600', 'Total Colaboradores', String(kpis.total), '100% del total')}
-				{@render tarjeta('fa-user-check', 'bg-emerald-50 text-emerald-600', 'Personal Activo', String(kpis.activos), `${pct(kpis.activos, kpis.total)}% del total`)}
-				{@render tarjeta('fa-umbrella-beach', 'bg-amber-50 text-amber-500', 'En Vacaciones', '—', 'Se registrará en Vacaciones y Permisos')}
-				{@render tarjeta('fa-briefcase-medical', 'bg-rose-50 text-rose-500', 'Descanso Médico', '—', 'Se registrará en Vacaciones y Permisos')}
-				{@render tarjeta('fa-triangle-exclamation', 'bg-orange-50 text-orange-500', 'Contratos por vencer', String(kpis.venc), `En 30 días · ${pct(kpis.venc, kpis.activos)}% del activo`)}
-				{@render tarjeta('fa-user-plus', 'bg-violet-50 text-violet-600', 'Nuevos ingresos', String(kpis.nuevos), 'Este mes')}
-			</div>
+			<!-- Ticket #212: franja Resumen (diseño de Romina) en lugar de las tarjetas. -->
+			<FranjaResumen titulo="Resumen de Personal" icono="fa-id-card" items={[
+				{ icono: 'fa-users', color: 'bg-blue-50 text-blue-600', valor: String(kpis.total), texto: 'Total colaboradores', detalle: kpis.nuevos ? `${kpis.nuevos} ingreso${kpis.nuevos === 1 ? '' : 's'} este mes` : 'Registrados' },
+				{ icono: 'fa-user-check', color: 'bg-emerald-50 text-emerald-600', valor: String(kpis.activos), texto: 'Personal activo', detalle: `${pct(kpis.activos, kpis.total)}% del total` },
+				{ icono: 'fa-compass-drafting', color: 'bg-amber-50 text-amber-500', valor: String(kpis.consultoria), texto: 'Servicios de consultoría', detalle: 'Personal activo' },
+				{ icono: 'fa-briefcase-medical', color: 'bg-rose-50 text-rose-500', valor: '—', texto: 'Descanso médico', detalle: 'Se registrará en Vacaciones y Permisos' },
+				{ icono: 'fa-triangle-exclamation', color: 'bg-orange-50 text-orange-500', valor: String(kpis.venc), texto: 'Contratos por vencer', detalle: 'En 30 días' },
+				{ icono: 'fa-user-xmark', color: 'bg-violet-50 text-violet-600', valor: String(kpis.vencidos), texto: 'Contratos vencidos', detalle: 'Personal activo sin contrato vigente' }
+			]} />
 
 			<!-- Filtros -->
 			<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 flex flex-col gap-3">
@@ -571,7 +564,7 @@
 													<button type="button" class="fixed inset-0 z-20 cursor-default" aria-label="Cerrar menú" onclick={() => (menuFila = null)}></button>
 													<div class="absolute right-2 top-9 z-30 w-44 bg-white border border-slate-200 rounded-xl shadow-lg py-1">
 														<a href={`/rrhh/personal?ver=${f.p.id_personal}`} class="flex items-center gap-2 px-3 py-2 text-xs text-slate-700 hover:bg-blue-50"><i class="fas fa-id-card w-4 text-blue-600"></i>Ver ficha</a>
-														<a href={`/rrhh/evaluaciones/nueva?personal=${f.p.id_personal}`} class="flex items-center gap-2 px-3 py-2 text-xs text-slate-700 hover:bg-blue-50"><i class="fas fa-clipboard-check w-4 text-blue-600"></i>Evaluar</a>
+														<a href={`/rrhh/personal?ficha=${f.p.id_personal}&seccion=cargo&evaluar=1`} class="flex items-center gap-2 px-3 py-2 text-xs text-slate-700 hover:bg-blue-50"><i class="fas fa-clipboard-check w-4 text-blue-600"></i>Evaluar</a>
 														<a href={`/rrhh/evaluaciones/historial?personal=${f.p.id_personal}`} class="flex items-center gap-2 px-3 py-2 text-xs text-slate-700 hover:bg-blue-50"><i class="fas fa-clock-rotate-left w-4 text-blue-600"></i>Evaluaciones</a>
 													</div>
 												{/if}
@@ -647,7 +640,7 @@
 
 						<!-- Profesionales destacados -->
 						<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
-							{@render cabecera('Profesionales Destacados', { texto: 'Ver ranking', href: '/rrhh/evaluaciones/ranking' })}
+							{@render cabecera('Profesionales Destacados', { texto: 'Ver ranking', href: '/rrhh/evaluaciones#ranking' })}
 							<div class="flex flex-col gap-3">
 								{#each evalMes.destacados as d}
 									<div class="flex items-center gap-3">

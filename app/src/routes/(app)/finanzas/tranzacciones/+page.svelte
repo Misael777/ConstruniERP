@@ -883,7 +883,12 @@
 						aria-label={`Seleccionar transacción ${item.num_documento || item.id_transaccion}`}
 					/>
 					<!-- Ticket #150: mismo ícono por tipo que Cuentas por Pagar/Cobrar, de la contraparte (centro de costo destino). -->
-					<IconoCuenta {...(iconosCentro.get(Number(item.id_centro_costo_destino)) ?? { tipo: 'otro', imagen: null })} alt={centroCostoLabel(item.id_centro_costo_destino)} />
+					<!-- Ticket #193: la transferencia interna lleva siempre el ícono ⇄ en celeste. -->
+					{#if item.tipo_alcance === 'interna'}
+						<div class="w-10 h-10 rounded-lg flex items-center justify-center shrink-0 bg-sky-100 text-blue-700" title="Transferencia interna"><ArrowLeftRight size={22} strokeWidth={2.5} /></div>
+					{:else}
+						<IconoCuenta {...(iconosCentro.get(Number(item.id_centro_costo_destino)) ?? { tipo: 'otro', imagen: null })} alt={centroCostoLabel(item.id_centro_costo_destino)} />
+					{/if}
 					<div class="flex-1 min-w-0">
 						<div class="flex items-center gap-1.5">
 							<p class="font-semibold text-slate-800 truncate min-w-0">

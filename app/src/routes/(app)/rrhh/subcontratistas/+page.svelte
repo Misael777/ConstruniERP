@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { toDriveThumbnailUrl } from '$lib/shared/drivePreview';
 	/**
 	 * Recursos Humanos → Subcontratistas (diseño de la clienta, 18/12/2026). Datos: rrhh_subcontratista (+ proveedor),
 	 * rrhh_subcontrato, rrhh_valorizacion, rrhh_subcontratista_evaluacion, rrhh_subcontrato_incidencia y
@@ -27,6 +28,7 @@
 	import EvaluacionSubModal from '$lib/modules/rrhh/components/subcontratistas/EvaluacionSubModal.svelte';
 	import IncidenciaModal from '$lib/modules/rrhh/components/subcontratistas/IncidenciaModal.svelte';
 	import DocumentoModal from '$lib/modules/rrhh/components/subcontratistas/DocumentoModal.svelte';
+	import MapaSubcontratistas, { type EstadoMapa, type NodoMapa } from '$lib/modules/rrhh/components/subcontratistas/MapaSubcontratistas.svelte';
 	import TransaccionModal from '$lib/modules/transacciones/components/TransaccionModal.svelte';
 	import {
 		construirPayloadTransaccionPorPago,
@@ -280,7 +282,7 @@
 		const cs = contratosDeSub.get(s.id_subcontratista) ?? [];
 		const vigentes = cs.filter((c) => contratoVigente(c, hoy));
 		const ref = vigentes[0] ?? cs[0] ?? null;
-		const estado: keyof typeof ESTADOS_SUBCONTRATO | 'sin_contrato' = vigentes.length ? 'activo' : cs.some((c) => estadoVisible(c, hoy) === 'vencido') ? 'vencido' : 'sin_contrato';
+		const estado: keyof typeof ESTADOS_SUBCONTRATO | 'sin_contrato' | 'por_vencer' = vigentes.length ? (vigentes.every((c) => contratoPorVencer(c, hoy)) ? 'por_vencer' : 'activo') : cs.some((c) => estadoVisible(c, hoy) === 'vencido') ? 'vencido' : 'sin_contrato';
 		return {
 			obras: [...new Set((vigentes.length ? vigentes : cs.slice(0, 1)).map((c) => nombreCentroSub(c.centro)))],
 			tipo: ref ? etiquetaDe(TIPOS_CONTRATO, ref.tipo_contrato) : '—',
@@ -291,7 +293,7 @@
 			trabajadores: s.proveedor?.ruc ? (trabajadoresPorRuc.get(s.proveedor.ruc) ?? 0) : 0
 		};
 	}
-	const ESTADO_SUB: Record<string, { texto: string; clase: string }> = { ...ESTADOS_SUBCONTRATO, sin_contrato: { texto: 'Sin contrato', clase: 'bg-slate-50 text-slate-500 border-slate-200' } };
+	const ESTADO_SUB: Record<string, { texto: string; clase: string }> = { ...ESTADOS_SUBCONTRATO, por_vencer: { texto: 'Por vencer', clase: 'bg-amber-50 text-amber-700 border-amber-200' }, sin_contrato:{ texto: 'Sin contrato', clase: 'bg-slate-50 text-slate-500 border-slate-200' } };
 	const POR_PAGINA = 8;
 	let pagina = $state(1);
 	$effect(() => {
@@ -381,6 +383,144 @@
 		const d = diasEntre(hoy, f);
 		return d < 0 ? `Venció hace ${-d} d` : d === 0 ? 'Vence hoy' : `${d} días`;
 	};
+
+	// ── Ticket #187: resúmenes por pestaña, paneles y mapa (diseño de la clienta) ──
+	/** Valorizado (bruto, sin observadas) de cada contrato. */
+	const valorizadoPorContrato = $derived.by(() => {
+		const m = new Map<number, number>();
+		for (const v of datos.valorizaciones) if (v.estado !== 'observada') m.set(v.id_subcontrato, (m.get(v.id_subcontrato) ?? 0) + v.monto_bruto);
+		return m;
+	});
+	const avanceDe = (c: Subcontrato) => (c.monto ? Math.min(100, Math.round(((valorizadoPorContrato.get(c.id_subcontrato) ?? 0) / c.monto) * 100)) : 0);
+	const resumenContratos = $derived.by(() => {
+		const conMonto = contratosFiltrados.filter((c) => c.estado !== 'borrador');
+		const total = sumarPorMoneda(conMonto, (c) => c.moneda, (c) => c.monto);
+		const valorizado = sumarPorMoneda(conMonto, (c) => c.moneda, (c) => valorizadoPorContrato.get(c.id_subcontrato) ?? 0);
+		const unaMoneda = !(total.PEN && total.USD);
+		const t = total.PEN + total.USD;
+		return {
+			registrados: contratosFiltrados.length,
+			activos: vigentesFiltrados.length,
+			cerrados: contratosFiltrados.filter((c) => c.estado === 'finalizado' || c.estado === 'resuelto').length,
+			porVencer: proximos.length,
+			total: textoMontos(total) || 'S/ 0.00',
+			valorizado: textoMontos(valorizado) || 'S/ 0.00',
+			pct: unaMoneda && t ? Math.round(((valorizado.PEN + valorizado.USD) / t) * 100) : null
+		};
+	});
+	const textoVenceEn = (f: string) => {
+		const d = diasEntre(hoy, f);
+		return d < 0 ? `Venció (${fmtFecha(f)})` : d === 0 ? `Hoy (${fmtFecha(f)})` : `${d} día${d === 1 ? '' : 's'} (${fmtFecha(f)})`;
+	};
+
+	// Evaluaciones
+	const DESEMPENOS = [
+		{ texto: 'Excelente', rango: '≥ 90', color: '#10b981' },
+		{ texto: 'Bueno', rango: '75 – 89', color: '#3b82f6' },
+		{ texto: 'Regular', rango: '60 – 74', color: '#f59e0b' },
+		{ texto: 'Deficiente', rango: '< 60', color: '#f43f5e' }
+	];
+	const resumenEval = $derived.by(() => {
+		const n = evalFiltradas.length;
+		const prom = n ? Math.round(evalFiltradas.reduce((t, e) => t + e.puntaje, 0) / n) : 0;
+		const dist = DESEMPENOS.map((d) => ({ ...d, n: evalFiltradas.filter((e) => desempenoDe(e.puntaje).texto === d.texto).length }));
+		const porSub = new Map<number, number[]>();
+		for (const e of evalFiltradas) porSub.set(e.id_subcontratista, [...(porSub.get(e.id_subcontratista) ?? []), e.puntaje]);
+		const porCriterio = new Map<string, number[]>();
+		for (const e of evalFiltradas) for (const c of criteriosDe(e)) porCriterio.set(c.nombre, [...(porCriterio.get(c.nombre) ?? []), c.puntaje]);
+		const prom2 = (xs: number[]) => Math.round(xs.reduce((t, x) => t + x, 0) / xs.length);
+		return {
+			n,
+			prom,
+			dist,
+			porSub: [...porSub.entries()].map(([id, xs]) => ({ texto: nombreSub(subPorId.get(id)), n: prom2(xs) })).sort((a, b) => b.n - a.n).slice(0, 8),
+			porCriterio: [...porCriterio.entries()].map(([texto, xs]) => ({ texto, n: prom2(xs) })).slice(0, 8)
+		};
+	});
+	/** Criterios evaluados: los del ámbito o, en las evaluaciones antiguas, los 4 fijos. */
+	function criteriosDe(e: EvaluacionSub): { nombre: string; puntaje: number }[] {
+		if (e.criterios.length) return e.criterios.map((c) => ({ nombre: c.nombre, puntaje: c.puntaje }));
+		return (
+			[
+				['Calidad', e.calidad],
+				['Plazo', e.plazo],
+				['Seguridad', e.seguridad],
+				['Orden', e.orden]
+			] as const
+		)
+			.filter(([, v]) => v != null)
+			.map(([nombre, v]) => ({ nombre, puntaje: v as number }));
+	}
+
+	// Incidencias
+	const resumenInc = $derived.by(() => {
+		const conPen = incFiltradas.filter((i) => i.monto_penalidad);
+		const monedaInc = (i: Incidencia) => contratoPorId.get(i.id_subcontrato)?.moneda ?? 'PEN';
+		const porSub = new Map<string, { texto: string; moneda: Moneda; monto: number }>();
+		for (const i of conPen) {
+			const c = contratoPorId.get(i.id_subcontrato);
+			const k = `${c?.id_subcontratista}-${monedaInc(i)}`;
+			const prev = porSub.get(k) ?? { texto: nombreSub(subPorId.get(c?.id_subcontratista ?? 0)), moneda: monedaInc(i), monto: 0 };
+			porSub.set(k, { ...prev, monto: prev.monto + (i.monto_penalidad ?? 0) });
+		}
+		const abiertas = incFiltradas.filter((i) => i.estado === 'abierta').length;
+		return {
+			total: incFiltradas.length,
+			conPenalidad: conPen.length,
+			montoPenalidad: textoMontos(sumarPorMoneda(conPen, monedaInc, (i) => i.monto_penalidad ?? 0)) || 'S/ 0.00',
+			abiertas,
+			cerradas: incFiltradas.length - abiertas,
+			porTipo: contar(incFiltradas, (i) => etiquetaDe(TIPOS_INCIDENCIA, i.tipo)),
+			porSub: [...porSub.values()].sort((a, b) => b.monto - a.monto).slice(0, 6)
+		};
+	});
+
+	// Documentos
+	type EstadoDoc = 'vigente' | 'por_vencer' | 'vencido';
+	const ESTADO_DOC: Record<EstadoDoc, { texto: string; clase: string }> = {
+		vigente: { texto: 'Vigente', clase: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+		por_vencer: { texto: 'Por vencer', clase: 'bg-amber-50 text-amber-700 border-amber-200' },
+		vencido: { texto: 'Vencido', clase: 'bg-rose-50 text-rose-700 border-rose-200' }
+	};
+	const estadoDoc = (d: DocumentoSub): EstadoDoc => {
+		if (!d.fecha_vencimiento) return 'vigente';
+		const n = diasEntre(hoy, d.fecha_vencimiento);
+		return n < 0 ? 'vencido' : n <= DIAS_POR_VENCER ? 'por_vencer' : 'vigente';
+	};
+	const resumenDocs = $derived.by(() => {
+		const tipos = [...new Set(docsFiltrados.map((d) => etiquetaDe(TIPOS_DOCUMENTO, d.tipo)))];
+		return {
+			total: docsFiltrados.length,
+			vigentes: docsFiltrados.filter((d) => estadoDoc(d) === 'vigente').length,
+			porVencer: docsFiltrados.filter((d) => estadoDoc(d) === 'por_vencer').length,
+			vencidos: docsFiltrados.filter((d) => estadoDoc(d) === 'vencido').length,
+			tipos
+		};
+	});
+	const COLOR_TIPO_DOC: Record<string, string> = {
+		sctr: 'bg-sky-50 text-sky-700 border-sky-200',
+		poliza: 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200',
+		contrato: 'bg-slate-100 text-slate-700 border-slate-200',
+		carta_fianza: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+		garantia: 'bg-indigo-50 text-indigo-700 border-indigo-200'
+	};
+
+	// Mapa (respeta los filtros, área incluida)
+	const nodosMapa = $derived.by<NodoMapa[]>(() => {
+		const porSub = new Map<number, Subcontrato[]>();
+		for (const c of contratosFiltrados) if (c.estado !== 'borrador') porSub.set(c.id_subcontratista, [...(porSub.get(c.id_subcontratista) ?? []), c]);
+		const estadoMapa = (c: Subcontrato): EstadoMapa => {
+			const e = estadoVisible(c, hoy);
+			return e === 'vencido' ? 'vencido' : contratoPorVencer(c, hoy) ? 'por_vencer' : e === 'activo' ? 'activo' : 'otro';
+		};
+		return subsFiltrados
+			.filter((s) => porSub.has(s.id_subcontratista) || !hayFiltroContrato)
+			.map((s) => {
+				const cs = porSub.get(s.id_subcontratista) ?? [];
+				const obras = [...new Map(cs.map((c) => { const o = { nombre: nombreCentroSub(c.centro), estado: estadoMapa(c) }; return [`${o.nombre}|${o.estado}`, o]; })).values()];
+				return { id: s.id_subcontratista, nombre: nombreSub(s), logo: s.proveedor?.logo_url ?? null, contratos: cs.length, obras };
+			});
+	});
 
 	// ── Modales ──
 	let mSub = $state<{ open: boolean; sub: Subcontratista | null }>({ open: false, sub: null });
@@ -558,13 +698,13 @@
 		{ icono: 'fa-user-plus', texto: 'Nuevo Subcontratista', fn: () => (mSub = { open: true, sub: null }) },
 		{ icono: 'fa-file-signature', texto: 'Nuevo Contrato', fn: () => abrirContrato({ contrato: null, idSub: null }) },
 		{ icono: 'fa-file-invoice-dollar', texto: 'Registrar Valorización', fn: () => (mVal = { open: true, val: null, idContrato: null }) },
-		{ icono: 'fa-money-bill-wave', texto: 'Registrar Pago', fn: () => (mPago = { open: true, val: null }) },
 		{ icono: 'fa-star-half-stroke', texto: 'Evaluar Desempeño', fn: () => (mEval = { open: true, ev: null, idSub: null }) },
 		{ icono: 'fa-triangle-exclamation', texto: 'Registrar Incidencia', fn: () => (mInc = { open: true, inc: null }) },
 		{ icono: 'fa-file-arrow-up', texto: 'Subir Documento', fn: () => (mDoc = { open: true, doc: null, idSub: null }) },
 		{ icono: 'fa-file-excel', texto: 'Generar Reporte', fn: () => void exportarExcel() }
 	];
-	const ACCIONES = TODAS_ACCIONES.filter((a) => puedeAprobar || a.texto !== 'Registrar Pago');
+	/** Ticket #187: aquí no se paga; las valorizaciones aprobadas se pagan en Finanzas → Transacciones. */
+	const ACCIONES = TODAS_ACCIONES;
 
 	// ── Reporte Excel (lo filtrado) ──
 	let exportando = $state(false);
@@ -606,19 +746,48 @@
 	<title>Subcontratistas | Recursos Humanos - Construni ERP</title>
 </svelte:head>
 
-{#snippet tarjeta(icono: string, color: string, titulo: string, valor: string, detalle: string)}
-	{@const compacto = valor.includes(' + ') || valor.length > 11}
-	<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-3 flex flex-col items-start sm:flex-row sm:items-center gap-2.5 min-w-0">
-		<div class={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${color}`}><i class={`fas ${icono} text-base`}></i></div>
-		<div class="min-w-0 w-full sm:w-auto sm:flex-1">
-			<div class="text-[11px] font-semibold text-slate-600 leading-tight truncate" title={titulo}>{titulo}</div>
-			<!-- Una línea por moneda; la letra se achica en montos largos para que nunca se corten. -->
-			{#each valor.split(' + ') as v, i}
-				<div class={`font-extrabold text-slate-800 leading-tight break-words ${compacto ? 'text-sm' : 'text-xl'}`} title={valor}>{i ? '+ ' : ''}{v}</div>
+<!-- Ticket #187: franja "Resumen" al pie de cada pestaña (diseño de la clienta). -->
+{#snippet resumen(titulo: string, icono: string, items: { icono: string; color: string; valor: string; texto: string; detalle?: string }[])}
+	<div class="bg-white border border-slate-100 rounded-2xl shadow-sm overflow-hidden flex flex-col lg:flex-row min-w-0">
+		<div class="relative shrink-0 lg:w-48">
+			<div class="absolute inset-0 bg-orange-500 resumen-corte"></div>
+			<div class="relative h-full bg-slate-900 text-white flex items-center gap-3 px-5 py-4 resumen-corte-int">
+				<i class={`fas ${icono} text-2xl`}></i><span class="text-sm font-semibold leading-tight">{titulo}</span>
+			</div>
+		</div>
+		<div class="flex-1 grid grid-cols-2 md:grid-cols-3 xl:grid-flow-col xl:auto-cols-[minmax(min-content,1fr)] gap-y-2 py-2 min-w-0">
+			{#each items as it}
+				{@const compacto = it.valor.includes(' + ') || it.valor.length > 11}
+				<div class="flex items-center gap-3 px-4 py-1.5 min-w-0 xl:border-l xl:first:border-l-0 border-slate-100">
+					<span class={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${it.color}`}><i class={`fas ${it.icono} text-lg`}></i></span>
+					<span class="min-w-0">
+						{#each it.valor.split(' + ') as v, i}<b class={`block text-slate-800 leading-tight tabular-nums whitespace-nowrap ${compacto ? 'text-base' : 'text-xl'}`} title={it.valor}>{i ? '+ ' : ''}{v}</b>{/each}
+						<span class="block text-[11px] text-slate-600 leading-tight">{it.texto}</span>
+						{#if it.detalle}<span class="block text-[10px] text-slate-400 leading-tight">{it.detalle}</span>{/if}
+					</span>
+				</div>
 			{/each}
-			<div class="text-[11px] text-slate-400 truncate" title={detalle}>{detalle}</div>
 		</div>
 	</div>
+{/snippet}
+
+{#snippet logo(s: Subcontratista | undefined)}
+	{#if s?.proveedor?.logo_url}
+		<img src={toDriveThumbnailUrl(s.proveedor.logo_url)} alt="" class="w-8 h-8 rounded-full object-cover bg-slate-100 shrink-0" referrerpolicy="no-referrer" />
+	{:else}
+		<span class="w-8 h-8 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center shrink-0"><i class="fas fa-helmet-safety text-xs"></i></span>
+	{/if}
+{/snippet}
+
+{#snippet subCelda(s: Subcontratista | undefined, extra?: string)}
+	<div class="flex items-center gap-2 min-w-[11rem]">
+		{@render logo(s)}
+		<span class="min-w-0"><span class="block font-semibold text-slate-700 leading-tight">{nombreSub(s)}</span>{#if extra}<span class="block text-[10px] text-slate-400 font-normal">{extra}</span>{/if}</span>
+	</div>
+{/snippet}
+
+{#snippet avance(pct: number)}
+	<div class="flex items-center gap-2 min-w-[7rem]"><div class="h-1.5 flex-1 rounded bg-slate-100 overflow-hidden"><div class="h-full rounded bg-blue-600" style:width={`${pct}%`}></div></div><span class="text-[11px] font-semibold text-slate-700 tabular-nums w-9 text-right">{pct}%</span></div>
 {/snippet}
 
 {#snippet cabecera(texto: string, accion?: { texto: string; fn: () => void })}
@@ -761,16 +930,6 @@
 				</div>
 				{#if fArea}<span class="text-xs text-slate-500">Solo contratos de {fArea === 'Obra' ? 'obras' : fArea.toLowerCase()}.</span>{/if}
 			</div>
-			<!-- Tarjetas -->
-			<div class="grid grid-cols-2 md:grid-cols-3 2xl:grid-cols-6 gap-3">
-				{@render tarjeta('fa-users', 'bg-blue-50 text-blue-600', 'Total Subcontratistas', String(kpis.total), `Con contrato vigente: ${kpis.conContrato}`)}
-				{@render tarjeta('fa-file-circle-check', 'bg-emerald-50 text-emerald-600', 'Contratos Activos', String(kpis.activos), 'En ejecución')}
-				{@render tarjeta('fa-triangle-exclamation', 'bg-orange-50 text-orange-500', 'Por Vencer (30 días)', String(kpis.porVencer), 'Contratos')}
-				{@render tarjeta('fa-calendar-xmark', 'bg-rose-50 text-rose-500', 'Contratos Vencidos', String(kpis.vencidos), 'Requieren atención')}
-				{@render tarjeta('fa-sack-dollar', 'bg-teal-50 text-teal-600', 'Total por Pagar', kpis.porPagar, kpis.porAprobar ? `Aprobadas · ${kpis.porAprobar} por aprobar` : 'Valorizaciones aprobadas')}
-				{@render tarjeta('fa-money-check-dollar', 'bg-violet-50 text-violet-600', 'Pagos del Mes', kpis.pagosMes, 'A subcontratistas')}
-			</div>
-
 			<!-- Pestañas -->
 			<div class="bg-white border border-slate-100 rounded-2xl shadow-sm px-2 overflow-x-auto">
 				<div class="flex gap-1 min-w-max" role="tablist">
@@ -812,146 +971,60 @@
 			</div>
 
 			{#if tab === 'lista'}
-				<div class="grid grid-cols-1 2xl:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] gap-4 items-start">
-					<!-- Lista -->
-					<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
-						<div class="flex items-center justify-between gap-2 mb-3">
-							<h3 class="text-sm font-bold text-slate-800">Lista de Subcontratistas</h3>
-							<button type="button" onclick={() => (verMapa = !verMapa)} class={`h-8 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 ${verMapa ? 'border-blue-300 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}><i class="fas fa-map-location-dot"></i>{verMapa ? 'Ver lista' : 'Ver mapa'}</button>
-						</div>
-						{#if verMapa}
-							{@const grupos = [...new Map(vigentesFiltrados.map((c) => [nombreCentroSub(c.centro), vigentesFiltrados.filter((x) => nombreCentroSub(x.centro) === nombreCentroSub(c.centro))])).entries()]}
-							{#if grupos.length}
-								<div class="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[30rem] overflow-y-auto pr-1">
-									{#each grupos as [obra, cs]}
-										<div class="rounded-xl border border-slate-100 p-3">
-											<div class="flex items-center gap-2 mb-2"><i class="fas fa-building text-blue-600"></i><span class="text-xs font-bold text-slate-700 truncate">{obra}</span><span class="ml-auto text-[11px] text-slate-400">{cs.length}</span></div>
-											<div class="flex flex-col gap-1">
-												{#each cs as c}
-													<div class="flex items-center justify-between gap-2 text-[11px]"><span class="text-slate-600 truncate">{nombreSub(subPorId.get(c.id_subcontratista))}</span><span class="text-slate-400 shrink-0">{etiquetaDe(TIPOS_CONTRATO, c.tipo_contrato)}</span></div>
-												{/each}
-											</div>
-										</div>
-									{/each}
-								</div>
-							{:else}
-								<div class="py-10 text-center text-xs text-slate-400">No hay contratos vigentes con los filtros elegidos.</div>
-							{/if}
-						{:else}
-							{@const pg = paginar(subsFiltrados)}
-							<div class="overflow-x-auto">
-								<table class="w-full text-xs">
-									<thead>
-										<tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap">
-											<th>RUC</th><th>Subcontratista</th><th>Especialidad</th><th>Obra / Proyecto</th><th>Tipo de Contrato</th><th>Modalidad de Pago</th><th>Estado</th><th class="text-center">Contratos Activos</th><th class="text-right">Monto Vigente</th><th class="text-center">Acciones</th>
-										</tr>
-									</thead>
-									<tbody>
-										{#each pg.filas as s (s.id_subcontratista)}
-											{@const r = resumenSub(s)}
-											<tr class="border-t border-slate-100 hover:bg-slate-50/60 [&_td]:px-2 [&_td]:py-2">
-												<td class="whitespace-nowrap text-slate-600 tabular-nums">{s.proveedor?.ruc ?? '—'}</td>
-												<td class="min-w-[10rem]"><div class="font-semibold text-slate-700">{nombreSub(s)}</div>{#if r.trabajadores}<div class="text-[10px] text-slate-400">{r.trabajadores} trabajador{r.trabajadores === 1 ? '' : 'es'} en Personal</div>{/if}</td>
-												<td class="text-slate-600 whitespace-nowrap">{s.especialidad}</td>
-												<td class="text-slate-600 min-w-[8rem]">{r.obras.join(', ') || '—'}</td>
-												<td class="text-slate-600 whitespace-nowrap">{r.tipo}</td>
-												<td class="text-slate-600 whitespace-nowrap">{r.modalidad}</td>
-												<td>{@render badge(ESTADO_SUB[r.estado].texto, ESTADO_SUB[r.estado].clase)}</td>
-												<td class="text-center font-semibold text-slate-700">{r.activos}</td>
-												<td class="text-right tabular-nums text-slate-700 whitespace-nowrap">{#if r.activos}{#each textoMontos(r.montos).split(' + ') as m}<div>{m}</div>{/each}{:else}—{/if}</td>
-												<td class="text-center">
-													{@render menu(`s${s.id_subcontratista}`, [
-														{ texto: 'Editar', icono: 'fa-pen', fn: () => (mSub = { open: true, sub: s }) },
-														{ texto: 'Nuevo contrato', icono: 'fa-file-signature', fn: () => abrirContrato({ contrato: null, idSub: s.id_subcontratista }) },
-														{ texto: 'Evaluar desempeño', icono: 'fa-star-half-stroke', fn: () => (mEval = { open: true, ev: null, idSub: s.id_subcontratista }) },
-														{ texto: 'Subir documento', icono: 'fa-file-arrow-up', fn: () => (mDoc = { open: true, doc: null, idSub: s.id_subcontratista }) },
-														{ texto: 'Ver contratos', icono: 'fa-list', fn: () => { busqueda = s.proveedor?.ruc || nombreSub(s); tab = 'contratos'; } },
-														{ texto: 'Dar de baja', icono: 'fa-trash-can', fn: () => darDeBajaSub(s), peligro: true }
-													])}
-												</td>
-											</tr>
-										{:else}
-											<tr><td colspan="10" class="py-10 text-center text-slate-400">{hayFiltros ? 'Ningún subcontratista coincide con los filtros.' : 'Aún no hay subcontratistas. Registra el primero con "+ Nuevo Subcontratista".'}</td></tr>
-										{/each}
-									</tbody>
-								</table>
-							</div>
-							{@render paginacion(pg, 'subcontratistas')}
-						{/if}
+				{@const pg = paginar(subsFiltrados)}
+				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+					<div class="flex items-center justify-between gap-2 mb-3">
+						<h3 class="text-sm font-bold text-slate-800"><i class="fas fa-users text-slate-500 mr-1.5"></i>Lista de Subcontratistas</h3>
+						<button type="button" onclick={() => (verMapa = true)} class="h-8 px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 flex items-center gap-1.5"><i class="fas fa-location-dot"></i>Ver mapa</button>
 					</div>
-
-					<div class="flex flex-col gap-4 min-w-0">
-						<!-- Contratos próximos a vencer -->
-						<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
-							{@render cabecera('Contratos próximos a vencer', { texto: 'Ver todos', fn: () => { tab = 'contratos'; fEstado = 'por_vencer'; } })}
-							{#if proximos.length}
-								<div class="overflow-x-auto max-h-64 overflow-y-auto">
-									<table class="w-full text-xs">
-										<thead class="sticky top-0 bg-white"><tr class="text-left text-slate-400 [&_th]:font-semibold [&_th]:pb-2 [&_th]:pr-2 [&_th]:whitespace-nowrap"><th>Subcontratista</th><th>Obra / Proyecto</th><th>Tipo</th><th>Vence en</th><th>Acción</th></tr></thead>
-										<tbody>
-											{#each proximos as c (c.id_subcontrato)}
-												<tr class="border-t border-slate-100 [&_td]:py-2 [&_td]:pr-2">
-													<td class="font-semibold text-slate-700 min-w-[8rem]">{nombreSub(subPorId.get(c.id_subcontratista))}</td>
-													<td class="text-slate-600">{nombreCentroSub(c.centro)}</td>
-													<td class="text-slate-600 whitespace-nowrap">{etiquetaDe(TIPOS_CONTRATO, c.tipo_contrato)}</td>
-													<td class={`whitespace-nowrap ${claseVence(c.fecha_fin)}`}>{textoVence(c.fecha_fin)}</td>
-													<td><button type="button" onclick={() => abrirContrato({ contrato: c, idSub: null })} class="px-2 py-1 rounded-lg bg-blue-50 text-blue-700 font-semibold hover:bg-blue-100">Ver</button></td>
-												</tr>
-											{/each}
-										</tbody>
-									</table>
-								</div>
-							{:else}
-								<div class="py-8 text-center text-xs text-slate-400">Ningún contrato vence en los próximos {DIAS_POR_VENCER} días.</div>
-							{/if}
-						</div>
-
-						<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-							<!-- Modalidad de pago -->
-							<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
-								{@render cabecera('Modalidad de Pago')}
-								<div class="flex flex-col items-center gap-3">
-									<Dona segmentos={modalidades.map((m) => ({ valor: m.n, color: m.color }))} centro={String(vigentesFiltrados.length)} subtitulo="Contratos activos" size={120} />
-									<div class="w-full flex flex-col gap-1.5 text-[11px]">
-										{#each modalidades as m}
-											<div class="flex items-center gap-2">
-												<span class="w-2.5 h-2.5 rounded-full shrink-0" style:background-color={m.color}></span>
-												<span class="flex-1 text-slate-600 truncate">{m.label}</span>
-												<b class="text-slate-800">{m.n}</b>
-												<span class="text-slate-400 w-9 text-right">({vigentesFiltrados.length ? Math.round((m.n / vigentesFiltrados.length) * 100) : 0}%)</span>
-											</div>
-										{/each}
-									</div>
-								</div>
-							</div>
-							<!-- Pagos -->
-							<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
-								{@render cabecera('Pagos a Subcontratistas', { texto: 'Ver reporte', fn: () => (tab = 'pagos') })}
-								<div class="grid grid-cols-3 gap-1 text-center mb-2">
-									<div><div class="text-[10px] text-slate-400">Total pagado {hoy.slice(0, 4)}</div><div class="text-xs font-bold text-slate-800">{pagosResumen.anio}</div></div>
-									<div><div class="text-[10px] text-slate-400">Pagado este mes</div><div class="text-xs font-bold text-emerald-600">{pagosResumen.mes}</div></div>
-									<div><div class="text-[10px] text-slate-400">Por pagar</div><div class="text-xs font-bold text-amber-600">{pagosResumen.pendiente}</div></div>
-								</div>
-								<div class="flex items-center justify-between text-[10px] text-slate-400 mb-1">
-									<span>Últimos 6 meses ({simboloMoneda(monedaGrafico)})</span>
-									{#if monedasPagadas.length > 1}
-										<span class="flex rounded-lg border border-slate-200 overflow-hidden" role="group" aria-label="Moneda del gráfico">
-											{#each monedasPagadas as m}<button type="button" aria-pressed={m === monedaGrafico} onclick={() => (monedaElegida = m)} class={`px-2 py-0.5 font-semibold ${m === monedaGrafico ? 'bg-blue-600 text-white' : 'text-slate-500 hover:bg-slate-50'}`}>{simboloMoneda(m)}</button>{/each}
-										</span>
-									{/if}
-								</div>
-								<svg viewBox={`0 0 300 ${linea.H + 16}`} class="w-full h-auto" role="img" aria-label={`Pagos de los últimos 6 meses en ${monedaGrafico === 'USD' ? 'dólares' : 'soles'}`}>
-									<path d={linea.area} fill="#3b82f6" fill-opacity="0.08" />
-									<path d={linea.d} fill="none" stroke="#3b82f6" stroke-width="2" stroke-linejoin="round" />
-									{#each linea.pts as p}
-										<circle cx={p.x} cy={p.y} r="3" fill="#fff" stroke="#3b82f6" stroke-width="2"><title>{MESES[Number(p.mes.slice(5)) - 1]} {p.mes.slice(0, 4)}: {fmt(p.monto, monedaGrafico)}</title></circle>
-										<text x={p.x} y={linea.H + 13} text-anchor="middle" class="fill-slate-400" font-size="9">{MESES[Number(p.mes.slice(5)) - 1]}</text>
-									{/each}
-								</svg>
-							</div>
-						</div>
+					<div class="overflow-x-auto">
+						<table class="w-full text-xs">
+							<thead>
+								<tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap">
+									<th class="text-center">#</th><th>Foto</th><th>RUC</th><th>Subcontratista</th><th>Especialidad</th><th>Obra / Proyecto</th><th class="text-center">Contratos</th><th>Estado</th><th class="text-right">Monto Vigente</th><th class="text-center">Acciones</th>
+								</tr>
+							</thead>
+							<tbody>
+								{#each pg.filas as s, idx (s.id_subcontratista)}
+									{@const r = resumenSub(s)}
+									<tr class="border-t border-slate-100 hover:bg-slate-50/60 [&_td]:px-2 [&_td]:py-2">
+										<td class="text-center text-slate-500">{pg.desde + idx}</td>
+										<td>{@render logo(s)}</td>
+										<td class="whitespace-nowrap text-slate-600 tabular-nums">{s.proveedor?.ruc ?? '—'}</td>
+										<td class="min-w-[11rem]"><span class="block font-semibold text-slate-700">{nombreSub(s)}</span>{#if r.trabajadores}<span class="block text-[10px] text-slate-400">{r.trabajadores} trabajador{r.trabajadores === 1 ? '' : 'es'} en Personal</span>{/if}</td>
+										<td class="text-slate-600 whitespace-nowrap">{s.especialidad}</td>
+										<td class="text-slate-600 min-w-[9rem]">{r.obras.join(', ') || '—'}</td>
+										<td class="text-center font-semibold text-slate-700" title="Contratos vigentes">{r.activos}</td>
+										<td>{@render badge(ESTADO_SUB[r.estado].texto, ESTADO_SUB[r.estado].clase)}</td>
+										<td class="text-right tabular-nums text-slate-700 whitespace-nowrap">{#if r.activos}{#each textoMontos(r.montos).split(' + ') as m}<div>{m}</div>{/each}{:else}—{/if}</td>
+										<td class="text-center">
+											{@render menu(`s${s.id_subcontratista}`, [
+												{ texto: 'Editar', icono: 'fa-pen', fn: () => (mSub = { open: true, sub: s }) },
+												{ texto: 'Nuevo contrato', icono: 'fa-file-signature', fn: () => abrirContrato({ contrato: null, idSub: s.id_subcontratista }) },
+												{ texto: 'Evaluar desempeño', icono: 'fa-star-half-stroke', fn: () => (mEval = { open: true, ev: null, idSub: s.id_subcontratista }) },
+												{ texto: 'Subir documento', icono: 'fa-file-arrow-up', fn: () => (mDoc = { open: true, doc: null, idSub: s.id_subcontratista }) },
+												{ texto: 'Ver contratos', icono: 'fa-list', fn: () => { busqueda = s.proveedor?.ruc || nombreSub(s); tab = 'contratos'; } },
+												{ texto: 'Dar de baja', icono: 'fa-trash-can', fn: () => darDeBajaSub(s), peligro: true }
+											])}
+										</td>
+									</tr>
+								{:else}
+									<tr><td colspan="10" class="py-10 text-center text-slate-400">{hayFiltros ? 'Ningún subcontratista coincide con los filtros.' : 'Aún no hay subcontratistas. Registra el primero con "+ Nuevo Subcontratista".'}</td></tr>
+								{/each}
+							</tbody>
+						</table>
 					</div>
+					{@render paginacion(pg, 'subcontratistas')}
 				</div>
+
+				{@render resumen('Resumen Subcontratistas', 'fa-chart-simple', [
+					{ icono: 'fa-users', color: 'bg-orange-50 text-orange-500', valor: String(kpis.total), texto: 'Subcontratistas', detalle: `(${kpis.conContrato} con contrato vigente)` },
+					{ icono: 'fa-file-circle-check', color: 'bg-emerald-50 text-emerald-600', valor: String(kpis.activos), texto: 'Contratos activos', detalle: 'En ejecución' },
+					{ icono: 'fa-triangle-exclamation', color: 'bg-amber-50 text-amber-500', valor: String(kpis.porVencer), texto: 'Por vencer', detalle: `(≤ ${DIAS_POR_VENCER} días)` },
+					{ icono: 'fa-calendar-xmark', color: 'bg-rose-50 text-rose-500', valor: String(kpis.vencidos), texto: 'Vencidos', detalle: 'Requieren atención' },
+					{ icono: 'fa-sack-dollar', color: 'bg-teal-50 text-teal-600', valor: kpis.porPagar || 'S/ 0.00', texto: 'Total por pagar', detalle: kpis.porAprobar ? `Aprobadas · ${kpis.porAprobar} por aprobar` : '(Valorizaciones aprobadas)' },
+					{ icono: 'fa-money-check-dollar', color: 'bg-violet-50 text-violet-600', valor: kpis.pagosMes, texto: 'Pagos del mes', detalle: 'A subcontratistas' }
+				])}
 
 				<!-- Fila de gráficos -->
 				<div class="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-4 gap-4">
@@ -981,30 +1054,76 @@
 						</div>
 					</div>
 				</div>
+
+				<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+					<!-- Modalidad de pago -->
+					<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+						{@render cabecera('Modalidad de Pago')}
+						<div class="flex flex-col sm:flex-row items-center gap-4">
+							<Dona segmentos={modalidades.map((m) => ({ valor: m.n, color: m.color }))} centro={String(vigentesFiltrados.length)} subtitulo="Contratos activos" size={120} />
+							<div class="w-full flex flex-col gap-1.5 text-[11px]">
+								{#each modalidades as m}
+									<div class="flex items-center gap-2">
+										<span class="w-2.5 h-2.5 rounded-full shrink-0" style:background-color={m.color}></span>
+										<span class="flex-1 text-slate-600 truncate">{m.label}</span>
+										<b class="text-slate-800">{m.n}</b>
+										<span class="text-slate-400 w-9 text-right">({vigentesFiltrados.length ? Math.round((m.n / vigentesFiltrados.length) * 100) : 0}%)</span>
+									</div>
+								{/each}
+							</div>
+						</div>
+					</div>
+					<!-- Pagos -->
+					<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+						{@render cabecera('Pagos a Subcontratistas', { texto: 'Ver reporte', fn: () => (tab = 'pagos') })}
+						<div class="grid grid-cols-3 gap-1 text-center mb-2">
+							<div><div class="text-[10px] text-slate-400">Total pagado {hoy.slice(0, 4)}</div><div class="text-xs font-bold text-slate-800">{pagosResumen.anio}</div></div>
+							<div><div class="text-[10px] text-slate-400">Pagado este mes</div><div class="text-xs font-bold text-emerald-600">{pagosResumen.mes}</div></div>
+							<div><div class="text-[10px] text-slate-400">Por pagar</div><div class="text-xs font-bold text-amber-600">{pagosResumen.pendiente}</div></div>
+						</div>
+						<div class="flex items-center justify-between text-[10px] text-slate-400 mb-1">
+							<span>Últimos 6 meses ({simboloMoneda(monedaGrafico)})</span>
+							{#if monedasPagadas.length > 1}
+								<span class="flex rounded-lg border border-slate-200 overflow-hidden" role="group" aria-label="Moneda del gráfico">
+									{#each monedasPagadas as m}<button type="button" aria-pressed={m === monedaGrafico} onclick={() => (monedaElegida = m)} class={`px-2 py-0.5 font-semibold ${m === monedaGrafico ? 'bg-blue-600 text-white' : 'text-slate-500 hover:bg-slate-50'}`}>{simboloMoneda(m)}</button>{/each}
+								</span>
+							{/if}
+						</div>
+						<svg viewBox={`0 0 300 ${linea.H + 16}`} class="w-full h-auto" role="img" aria-label={`Pagos de los últimos 6 meses en ${monedaGrafico === 'USD' ? 'dólares' : 'soles'}`}>
+							<path d={linea.area} fill="#3b82f6" fill-opacity="0.08" />
+							<path d={linea.d} fill="none" stroke="#3b82f6" stroke-width="2" stroke-linejoin="round" />
+							{#each linea.pts as p}
+								<circle cx={p.x} cy={p.y} r="3" fill="#fff" stroke="#3b82f6" stroke-width="2"><title>{MESES[Number(p.mes.slice(5)) - 1]} {p.mes.slice(0, 4)}: {fmt(p.monto, monedaGrafico)}</title></circle>
+								<text x={p.x} y={linea.H + 13} text-anchor="middle" class="fill-slate-400" font-size="9">{MESES[Number(p.mes.slice(5)) - 1]}</text>
+							{/each}
+						</svg>
+					</div>
+				</div>
 			{:else if tab === 'contratos'}
 				{@const pg = paginar(contratosFiltrados)}
 				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
 					<div class="flex items-center justify-between gap-2 mb-3">
-						<h3 class="text-sm font-bold text-slate-800">Contratos</h3>
+						<h3 class="text-sm font-bold text-slate-800"><i class="far fa-file-lines text-slate-500 mr-1.5"></i>Contratos</h3>
 						<button type="button" onclick={() => abrirContrato({ contrato: null, idSub: null })} class="h-8 px-3 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"><i class="fas fa-plus mr-1"></i>Nuevo contrato</button>
 					</div>
 					<div class="overflow-x-auto">
 						<table class="w-full text-xs">
-							<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th>N°</th><th>Subcontratista</th><th>Obra / Proyecto</th><th>Tipo</th><th>Modalidad</th><th>Inicio</th><th>Fin</th><th class="text-right">Monto</th><th class="text-right">Valorizado</th><th>Estado</th><th class="text-center">Acciones</th></tr></thead>
+							<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th class="text-center">#</th><th>Subcontratista</th><th>Obra / Proyecto</th><th>Tipo</th><th>Modalidad</th><th>Inicio</th><th>Vencimiento</th><th class="text-right">Monto</th><th class="text-right">Valorizado</th><th>Avance</th><th>Estado</th><th class="text-center">Acciones</th></tr></thead>
 							<tbody>
-								{#each pg.filas as c (c.id_subcontrato)}
+								{#each pg.filas as c, idx (c.id_subcontrato)}
 									{@const est = estadoVisible(c, hoy)}
-									{@const valorizado = datos.valorizaciones.filter((v) => v.id_subcontrato === c.id_subcontrato && v.estado !== 'observada').reduce((t, v) => t + v.monto_bruto, 0)}
+									{@const alerta = contratoPorVencer(c, hoy) || est === 'vencido'}
 									<tr class="border-t border-slate-100 hover:bg-slate-50/60 [&_td]:px-2 [&_td]:py-2">
-										<td class="whitespace-nowrap font-semibold text-blue-700">{c.numero || `#${c.id_subcontrato}`}</td>
-										<td class="font-semibold text-slate-700 min-w-[9rem]">{nombreSub(subPorId.get(c.id_subcontratista))}</td>
-										<td class="text-slate-600 min-w-[8rem]">{nombreCentroSub(c.centro)}</td>
+										<td class="text-center text-slate-500">{pg.desde + idx}</td>
+										<td>{@render subCelda(subPorId.get(c.id_subcontratista), c.numero || `Contrato #${c.id_subcontrato}`)}</td>
+										<td class="text-slate-600 min-w-[9rem]">{nombreCentroSub(c.centro)}</td>
 										<td class="text-slate-600 whitespace-nowrap">{etiquetaDe(TIPOS_CONTRATO, c.tipo_contrato)}</td>
 										<td class="text-slate-600 whitespace-nowrap">{MODALIDADES.find((m) => m.value === c.modalidad_pago)?.corto}</td>
 										<td class="whitespace-nowrap text-slate-600">{fmtFecha(c.fecha_inicio)}</td>
-										<td class={`whitespace-nowrap ${contratoPorVencer(c, hoy) || est === 'vencido' ? claseVence(c.fecha_fin) : 'text-slate-600'}`}>{fmtFecha(c.fecha_fin)}</td>
+										<td class="whitespace-nowrap">{#if alerta}<span class="px-2 py-0.5 rounded-md bg-rose-50 text-rose-600 font-semibold" title={textoVence(c.fecha_fin)}>{fmtFecha(c.fecha_fin)}</span>{:else}<span class="text-slate-600">{fmtFecha(c.fecha_fin)}</span>{/if}</td>
 										<td class="text-right tabular-nums whitespace-nowrap">{fmt(c.monto, c.moneda)}</td>
-										<td class="text-right whitespace-nowrap"><span class="tabular-nums">{c.monto ? Math.round((valorizado / c.monto) * 100) : 0}%</span><div class="h-1 w-16 ml-auto rounded bg-slate-100 overflow-hidden"><div class="h-full bg-blue-500" style:width={`${Math.min(100, c.monto ? (valorizado / c.monto) * 100 : 0)}%`}></div></div></td>
+										<td class="text-right tabular-nums whitespace-nowrap">{fmt(valorizadoPorContrato.get(c.id_subcontrato) ?? 0, c.moneda)}</td>
+										<td>{@render avance(avanceDe(c))}</td>
 										<td>{@render badge(ESTADOS_SUBCONTRATO[est].texto, ESTADOS_SUBCONTRATO[est].clase)}</td>
 										<td class="text-center">
 											{@render menu(`c${c.id_subcontrato}`, [
@@ -1021,39 +1140,70 @@
 										</td>
 									</tr>
 								{:else}
-									<tr><td colspan="11" class="py-10 text-center text-slate-400">{hayFiltros ? 'Ningún contrato coincide con los filtros.' : 'Aún no hay contratos.'}</td></tr>
+									<tr><td colspan="12" class="py-10 text-center text-slate-400">{hayFiltros ? 'Ningún contrato coincide con los filtros.' : 'Aún no hay contratos.'}</td></tr>
 								{/each}
 							</tbody>
 						</table>
 					</div>
 					{@render paginacion(pg, 'contratos')}
 				</div>
+
+				{@render resumen('Resumen de Contratos', 'fa-chart-simple', [
+					{ icono: 'fa-users', color: 'bg-orange-50 text-orange-500', valor: String(resumenContratos.registrados), texto: 'Contratos registrados' },
+					{ icono: 'fa-file-lines', color: 'bg-slate-100 text-slate-600', valor: String(resumenContratos.activos), texto: 'Contratos activos' },
+					{ icono: 'fa-circle-check', color: 'bg-emerald-50 text-emerald-600', valor: String(resumenContratos.cerrados), texto: 'Contratos cerrados', detalle: 'Finalizados o resueltos' },
+					{ icono: 'fa-triangle-exclamation', color: 'bg-amber-50 text-amber-500', valor: String(resumenContratos.porVencer), texto: 'Por vencer', detalle: `(≤ ${DIAS_POR_VENCER} días)` },
+					{ icono: 'fa-sack-dollar', color: 'bg-slate-100 text-slate-700', valor: resumenContratos.total, texto: 'Monto contractual total' },
+					{ icono: 'fa-layer-group', color: 'bg-orange-50 text-orange-500', valor: resumenContratos.valorizado, texto: `Monto valorizado${resumenContratos.pct != null ? ` (${resumenContratos.pct}%)` : ''}` }
+				])}
+
+				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+					{@render cabecera('Contratos próximos a vencer', { texto: 'Ver todos →', fn: () => (fEstado = 'por_vencer') })}
+					{#if proximos.length}
+						<div class="overflow-x-auto">
+							<table class="w-full text-xs">
+								<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th class="text-center">#</th><th>Subcontratista</th><th>Obra / Proyecto</th><th>Vence en</th><th class="text-right">Monto</th><th>Avance</th><th>Estado</th><th class="text-center">Acción</th></tr></thead>
+								<tbody>
+									{#each proximos as c, idx (c.id_subcontrato)}
+										{@const est = estadoVisible(c, hoy)}
+										<tr class="border-t border-slate-100 [&_td]:px-2 [&_td]:py-2">
+											<td class="text-center text-slate-500">{idx + 1}</td>
+											<td>{@render subCelda(subPorId.get(c.id_subcontratista))}</td>
+											<td class="text-slate-600 min-w-[9rem]">{nombreCentroSub(c.centro)}</td>
+											<td class="whitespace-nowrap"><span class="px-2 py-0.5 rounded-md bg-rose-50 text-rose-600 font-semibold">{textoVenceEn(c.fecha_fin)}</span></td>
+											<td class="text-right tabular-nums whitespace-nowrap">{fmt(c.monto, c.moneda)}</td>
+											<td>{@render avance(avanceDe(c))}</td>
+											<td>{@render badge(ESTADOS_SUBCONTRATO[est].texto, ESTADOS_SUBCONTRATO[est].clase)}</td>
+											<td class="text-center"><button type="button" onclick={() => abrirContrato({ contrato: c, idSub: null })} aria-label="Abrir contrato" class="w-7 h-7 rounded-full border-2 border-orange-400 text-orange-500 hover:bg-orange-50"><i class="fas fa-arrow-right text-[11px]"></i></button></td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+						</div>
+					{:else}
+						<div class="py-6 text-center text-xs text-slate-400">Ningún contrato vence en los próximos {DIAS_POR_VENCER} días.</div>
+					{/if}
+				</div>
 			{:else if tab === 'pagos'}
 				{@const pg = paginar(valsFiltradas)}
-				<div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-					{@render tarjeta('fa-file-invoice-dollar', 'bg-blue-50 text-blue-600', 'Total valorizado', montos(valsFiltradas.filter((v) => v.estado !== 'observada'), 'monto_bruto'), 'Monto bruto, sin observadas')}
-					{@render tarjeta('fa-circle-check', 'bg-emerald-50 text-emerald-600', 'Pagado', textoMontos({ PEN: sumaSoles(pagosTxFiltrados), USD: 0 }) || 'S/ 0.00', `${pagosTxFiltrados.length} egreso${pagosTxFiltrados.length === 1 ? '' : 's'} en Transacciones`)}
-					{@render tarjeta('fa-hourglass-half', 'bg-amber-50 text-amber-600', 'Por pagar', textoMontos(sumarPorMoneda(valsFiltradas.filter((v) => v.estado === 'aprobada'), monedaDe, (v) => (v.id_cuenta_pagar ? saldoVal(v) : v.monto_neto))) || 'S/ 0.00', `Saldo de aprobadas · ${valsFiltradas.filter((v) => v.estado === 'pendiente').length} por aprobar`)}
-					{@render tarjeta('fa-vault', 'bg-violet-50 text-violet-600', 'Retenciones acumuladas', montos(valsFiltradas.filter((v) => v.estado !== 'observada'), 'retencion'), 'Garantía retenida')}
-				</div>
 				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
 					<div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-						<h3 class="text-sm font-bold text-slate-800">Pagos y Valorizaciones</h3>
-						<div class="flex gap-2">
-							{#if puedeAprobar}<button type="button" onclick={() => (mPago = { open: true, val: null })} class="h-8 px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"><i class="fas fa-money-bill-wave mr-1 text-emerald-600"></i>Registrar pago</button>{/if}
-							<button type="button" onclick={() => (mVal = { open: true, val: null, idContrato: null })} class="h-8 px-3 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"><i class="fas fa-plus mr-1"></i>Registrar valorización</button>
-						</div>
+						<h3 class="text-sm font-bold text-slate-800"><i class="fas fa-coins text-slate-500 mr-1.5"></i>Pagos y Valorizaciones</h3>
+						<button type="button" onclick={() => (mVal = { open: true, val: null, idContrato: null })} class="h-8 px-3 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"><i class="fas fa-plus mr-1"></i>Registrar valorización</button>
 					</div>
+					<p class="text-[11px] text-slate-500 -mt-1 mb-2">Al aprobarse, la valorización pasa a Cuentas por Pagar; el pago se registra en Finanzas → Transacciones.</p>
 					<div class="overflow-x-auto">
 						<table class="w-full text-xs">
-							<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th>Contrato</th><th>Subcontratista</th><th class="text-center">Val. N°</th><th>Fecha</th><th class="text-right">Bruto</th><th class="text-right">Descuentos</th><th class="text-right">Neto</th><th>Estado</th><th>Fecha de pago</th><th class="text-center">Acciones</th></tr></thead>
+							<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th class="text-center">#</th><th>Contrato</th><th>Subcontratista</th><th>Obra / Proyecto</th><th class="text-center">Val. N°</th><th>Fecha</th><th class="text-right">Bruto</th><th class="text-right">Descuentos</th><th class="text-right">Neto</th><th>Estado</th><th>Fecha de pago</th><th class="text-center">Acciones</th></tr></thead>
 							<tbody>
-								{#each pg.filas as v (v.id_valorizacion)}
+								{#each pg.filas as v, idx (v.id_valorizacion)}
 									{@const c = contratoPorId.get(v.id_subcontrato)!}
 									<tr class="border-t border-slate-100 hover:bg-slate-50/60 [&_td]:px-2 [&_td]:py-2">
+										<td class="text-center text-slate-500">{pg.desde + idx}</td>
 										<td class="whitespace-nowrap font-semibold text-blue-700">{c.numero || `#${c.id_subcontrato}`}</td>
-										<td class="font-semibold text-slate-700 min-w-[9rem]">{nombreSub(subPorId.get(c.id_subcontratista))}<div class="text-[10px] text-slate-400 font-normal">{nombreCentroSub(c.centro)}</div></td>
-										<td class="text-center">{v.numero}</td>
+										<td>{@render subCelda(subPorId.get(c.id_subcontratista))}</td>
+										<td class="text-slate-600 min-w-[9rem]">{nombreCentroSub(c.centro)}</td>
+										<td class="text-center">V-{String(v.numero).padStart(2, '0')}</td>
 										<td class="whitespace-nowrap">{fmtFecha(v.fecha)}</td>
 										<td class="text-right tabular-nums whitespace-nowrap">{fmt(v.monto_bruto, c.moneda)}</td>
 										<td class="text-right tabular-nums whitespace-nowrap text-rose-600" title={`Adelanto ${fmt(v.amortizacion, c.moneda)} · Retención ${fmt(v.retencion, c.moneda)} · Penalidad ${fmt(v.penalidad, c.moneda)}`}>− {fmt(v.amortizacion + v.retencion + v.penalidad, c.moneda)}</td>
@@ -1081,13 +1231,21 @@
 										</td>
 									</tr>
 								{:else}
-									<tr><td colspan="10" class="py-10 text-center text-slate-400">No hay valorizaciones{hayFiltros ? ' con los filtros elegidos' : ''}.</td></tr>
+									<tr><td colspan="12" class="py-10 text-center text-slate-400">No hay valorizaciones{hayFiltros ? ' con los filtros elegidos' : ''}.</td></tr>
 								{/each}
 							</tbody>
 						</table>
 					</div>
 					{@render paginacion(pg, 'valorizaciones')}
 				</div>
+
+				{@render resumen('Resumen Pagos y Valorizaciones', 'fa-chart-simple', [
+					{ icono: 'fa-layer-group', color: 'bg-orange-50 text-orange-500', valor: montos(valsFiltradas.filter((v) => v.estado !== 'observada'), 'monto_bruto') || 'S/ 0.00', texto: 'Total valorizado', detalle: 'Monto bruto, sin observadas' },
+					{ icono: 'fa-circle-check', color: 'bg-emerald-50 text-emerald-600', valor: textoMontos({ PEN: sumaSoles(pagosTxFiltrados), USD: 0 }) || 'S/ 0.00', texto: 'Pagado', detalle: `${pagosTxFiltrados.length} egreso${pagosTxFiltrados.length === 1 ? '' : 's'} en Transacciones` },
+					{ icono: 'fa-hourglass-half', color: 'bg-amber-50 text-amber-500', valor: textoMontos(sumarPorMoneda(valsFiltradas.filter((v) => v.estado === 'aprobada'), monedaDe, (v) => (v.id_cuenta_pagar ? saldoVal(v) : v.monto_neto))) || 'S/ 0.00', texto: 'Por pagar', detalle: `Aprobadas · ${valsFiltradas.filter((v) => v.estado === 'pendiente').length} por aprobar` },
+					{ icono: 'fa-vault', color: 'bg-violet-50 text-violet-600', valor: montos(valsFiltradas.filter((v) => v.estado !== 'observada'), 'retencion') || 'S/ 0.00', texto: 'Retenciones acumuladas', detalle: 'Garantía retenida' }
+				])}
+
 				<!-- Ticket #194: lo que de verdad se le pagó, registrado en Finanzas → Transacciones (cualquier obra). -->
 				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
 					<div class="flex flex-wrap items-center justify-between gap-2">
@@ -1104,7 +1262,7 @@
 									<tr class="border-t border-slate-100 hover:bg-slate-50/60 [&_td]:px-2 [&_td]:py-2">
 										<td class="whitespace-nowrap">{fmtFecha(p.fecha)}</td>
 										<td class="whitespace-nowrap font-semibold text-blue-700">N° {p.id_transaccion}</td>
-										<td class="font-semibold text-slate-700 min-w-[9rem]">{nombreSub(subPorProveedor.get(p.id_proveedor))}{#if p.descripcion}<div class="text-[10px] text-slate-400 font-normal line-clamp-1" title={p.descripcion}>{p.descripcion}</div>{/if}</td>
+										<td>{@render subCelda(subPorProveedor.get(p.id_proveedor), p.descripcion ?? undefined)}</td>
 										<td class="min-w-[9rem]">{nombreObra(p.id_centro_costo_origen)}</td>
 										<td class="whitespace-nowrap">{p.categoria ?? '—'}</td>
 										<td class="text-right tabular-nums whitespace-nowrap font-bold text-slate-800" title={p.tipo_moneda === 'dolares' ? `US$ ${p.monto_total.toLocaleString('es-PE', { minimumFractionDigits: 2 })}` : undefined}>{fmt(p.monto_soles, 'PEN')}</td>
@@ -1130,7 +1288,7 @@
 							<tbody>
 								{#each tareoFiltrado as t (`${t.id_subcontratista}-${t.id_centro_costo}-${t.inicio}`)}
 									<tr class="border-t border-slate-100 hover:bg-slate-50/60 [&_td]:px-2 [&_td]:py-2">
-										<td class="font-semibold text-slate-700 min-w-[9rem]">{nombreSub(subPorId.get(t.id_subcontratista))}</td>
+										<td>{@render subCelda(subPorId.get(t.id_subcontratista))}</td>
 										<td class="min-w-[9rem]">{nombreObra(t.id_centro_costo)}</td>
 										<td class="whitespace-nowrap">{fmtFecha(t.inicio)} – {fmtFecha(t.fin)}</td>
 										<td class="text-center">{t.trabajadores}</td>
@@ -1149,22 +1307,22 @@
 				{@const pg = paginar(evalFiltradas)}
 				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
 					<div class="flex items-center justify-between gap-2 mb-3">
-						<h3 class="text-sm font-bold text-slate-800">Evaluaciones de Desempeño</h3>
+						<h3 class="text-sm font-bold text-slate-800"><i class="fas fa-chart-column text-slate-500 mr-1.5"></i>Evaluaciones de Desempeño</h3>
 						<button type="button" onclick={() => (mEval = { open: true, ev: null, idSub: null })} class="h-8 px-3 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"><i class="fas fa-plus mr-1"></i>Evaluar desempeño</button>
 					</div>
 					<div class="overflow-x-auto">
 						<table class="w-full text-xs">
-							<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th>Fecha</th><th>Subcontratista</th><th>Contrato / Obra</th><th>Ámbito</th><th class="text-center">Nota</th><th>Desempeño</th><th>Evaluador</th><th class="text-center">Acciones</th></tr></thead>
+							<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th>Fecha</th><th>Subcontratista</th><th>Contrato / Obra</th><th>Ámbito</th><th>Criterios</th><th class="text-center">Nota final</th><th>Evaluador</th><th class="text-center">Acciones</th></tr></thead>
 							<tbody>
 								{#each pg.filas as e (e.id_evaluacion)}
 									{@const c = e.id_subcontrato ? contratoPorId.get(e.id_subcontrato) : null}
 									<tr class="border-t border-slate-100 hover:bg-slate-50/60 [&_td]:px-2 [&_td]:py-2">
 										<td class="whitespace-nowrap">{fmtFecha(e.fecha)}</td>
-										<td class="font-semibold text-slate-700 min-w-[9rem]">{nombreSub(subPorId.get(e.id_subcontratista))}</td>
-										<td class="text-slate-600">{c ? `${c.numero || `#${c.id_subcontrato}`} · ${nombreCentroSub(c.centro)}` : 'General'}</td>
+										<td>{@render subCelda(subPorId.get(e.id_subcontratista))}</td>
+										<td class="text-slate-600 min-w-[9rem]">{c ? `${c.numero || `#${c.id_subcontrato}`} / ${nombreCentroSub(c.centro)}` : 'General'}</td>
 										<td class="whitespace-nowrap text-slate-600"><i class={`fas ${ambitoEval(e.ambito).icono} text-blue-500 mr-1`}></i>{ambitoEval(e.ambito).label}</td>
-										<td class="text-center" title={e.criterios.length ? e.criterios.map((x) => `${x.nombre} (${x.peso}%): ${x.puntaje}`).join('\n') : `Calidad ${e.calidad} · Plazo ${e.plazo} · Seguridad ${e.seguridad} · Orden ${e.orden}`}><span class={`px-2 py-0.5 rounded-full font-bold ${e.puntaje >= 90 ? 'bg-emerald-50 text-emerald-700' : e.puntaje >= 75 ? 'bg-blue-50 text-blue-700' : e.puntaje >= 60 ? 'bg-amber-50 text-amber-700' : 'bg-rose-50 text-rose-700'}`}>{e.puntaje}</span></td>
-										<td class="whitespace-nowrap"><span class={`px-2 py-0.5 rounded-full border font-semibold ${desempenoDe(e.puntaje).clase}`}>{desempenoDe(e.puntaje).texto}</span></td>
+										<td class="min-w-[12rem]"><div class="flex flex-wrap gap-1">{#each criteriosDe(e) as cr}<span class="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] text-slate-600 whitespace-nowrap">{cr.nombre} <b class="text-slate-800">{cr.puntaje}</b></span>{/each}</div></td>
+										<td class="text-center"><span class={`px-2 py-0.5 rounded-full border font-bold ${desempenoDe(e.puntaje).clase}`} title={desempenoDe(e.puntaje).texto}>{e.puntaje}</span></td>
 										<td class="text-slate-600">{e.evaluador ?? '—'}</td>
 										<td class="text-center">
 											{@render menu(`e${e.id_evaluacion}`, [
@@ -1174,35 +1332,81 @@
 										</td>
 									</tr>
 								{:else}
-									<tr><td colspan="9" class="py-10 text-center text-slate-400">No hay evaluaciones{hayFiltros ? ' con los filtros elegidos' : ''}.</td></tr>
+									<tr><td colspan="8" class="py-10 text-center text-slate-400">No hay evaluaciones{hayFiltros ? ' con los filtros elegidos' : ''}.</td></tr>
 								{/each}
 							</tbody>
 						</table>
 					</div>
 					{@render paginacion(pg, 'evaluaciones')}
 				</div>
+
+				{@render resumen('Resumen Evaluaciones', 'fa-chart-simple', [
+					{ icono: 'fa-clipboard-list', color: 'bg-blue-50 text-blue-600', valor: String(resumenEval.n), texto: 'Evaluaciones realizadas' },
+					...resumenEval.dist.map((d, i) => ({ icono: ['fa-circle-check', 'fa-thumbs-up', 'fa-circle-exclamation', 'fa-triangle-exclamation'][i], color: ['bg-emerald-50 text-emerald-600', 'bg-blue-50 text-blue-600', 'bg-amber-50 text-amber-500', 'bg-rose-50 text-rose-500'][i], valor: String(d.n), texto: d.texto, detalle: `(${d.rango} puntos)` })),
+					{ icono: 'fa-star', color: 'bg-yellow-50 text-yellow-500', valor: resumenEval.n ? `${resumenEval.prom}/100` : '—', texto: 'Nota promedio general' }
+				])}
+
+				<div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+					<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+						{@render cabecera('Nota Promedio por Subcontratista')}
+						{@render barras(resumenEval.porSub, 'bg-blue-500', 'Aún no hay evaluaciones.', '', 100)}
+					</div>
+					<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+						{@render cabecera('Distribución de Evaluaciones')}
+						<div class="flex flex-col sm:flex-row items-center gap-4">
+							<Dona segmentos={resumenEval.dist.map((d) => ({ valor: d.n, color: d.color }))} centro={String(resumenEval.n)} subtitulo="Evaluaciones" size={120} />
+							<div class="w-full flex flex-col gap-1.5 text-[11px]">
+								{#each resumenEval.dist as d}
+									<div class="flex items-center gap-2">
+										<span class="w-2.5 h-2.5 rounded-sm shrink-0" style:background-color={d.color}></span>
+										<span class="flex-1 text-slate-600">{d.texto} ({d.rango})</span>
+										<b class="text-slate-800">{d.n}</b>
+										<span class="text-slate-400 w-10 text-right">({resumenEval.n ? Math.round((d.n / resumenEval.n) * 100) : 0}%)</span>
+									</div>
+								{/each}
+							</div>
+						</div>
+					</div>
+					<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+						{@render cabecera('Promedio por Criterio')}
+						{#if resumenEval.porCriterio.length}
+							<div class="flex items-end justify-around gap-2 h-40 pt-4">
+								{#each resumenEval.porCriterio as cr}
+									<div class="flex flex-col items-center justify-end gap-1 h-full min-w-0 flex-1">
+										<b class="text-sm text-slate-800">{cr.n}</b>
+										<div class="w-full max-w-12 rounded-md bg-blue-400" style:height={`${Math.max(4, cr.n)}%`}></div>
+										<span class="text-[10px] text-slate-600 text-center leading-tight line-clamp-2" title={cr.texto}>{cr.texto}</span>
+									</div>
+								{/each}
+							</div>
+						{:else}
+							<div class="py-8 text-center text-xs text-slate-400">Aún no hay evaluaciones.</div>
+						{/if}
+					</div>
+				</div>
 			{:else if tab === 'incidencias'}
 				{@const pg = paginar(incFiltradas)}
 				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
 					<div class="flex items-center justify-between gap-2 mb-3">
-						<h3 class="text-sm font-bold text-slate-800">Incidencias y Penalidades</h3>
+						<h3 class="text-sm font-bold text-slate-800"><i class="fas fa-triangle-exclamation text-slate-500 mr-1.5"></i>Incidencias y Penalidades</h3>
 						<button type="button" onclick={() => (mInc = { open: true, inc: null })} class="h-8 px-3 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"><i class="fas fa-plus mr-1"></i>Registrar incidencia</button>
 					</div>
 					<div class="overflow-x-auto">
 						<table class="w-full text-xs">
-							<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th>Fecha</th><th>Subcontratista</th><th>Contrato</th><th>Tipo</th><th>Gravedad</th><th>Descripción</th><th class="text-right">Penalidad</th><th>Estado</th><th class="text-center">Acciones</th></tr></thead>
+							<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th class="text-center">#</th><th>Fecha</th><th>Subcontratista</th><th>Contrato / Obra</th><th>Tipo</th><th>Gravedad</th><th>Descripción</th><th class="text-right">Penalidad</th><th>Estado</th><th class="text-center">Acciones</th></tr></thead>
 							<tbody>
-								{#each pg.filas as i (i.id_incidencia)}
+								{#each pg.filas as i, idx (i.id_incidencia)}
 									{@const c = contratoPorId.get(i.id_subcontrato)!}
 									{@const g = GRAVEDADES.find((x) => x.value === i.gravedad)!}
 									<tr class="border-t border-slate-100 hover:bg-slate-50/60 [&_td]:px-2 [&_td]:py-2">
+										<td class="text-center text-slate-500">{pg.desde + idx}</td>
 										<td class="whitespace-nowrap">{fmtFecha(i.fecha)}</td>
-										<td class="font-semibold text-slate-700 min-w-[9rem]">{nombreSub(subPorId.get(c.id_subcontratista))}</td>
-										<td class="text-slate-600 whitespace-nowrap">{c.numero || `#${c.id_subcontrato}`}</td>
-										<td class="text-slate-600 whitespace-nowrap">{etiquetaDe(TIPOS_INCIDENCIA, i.tipo)}</td>
+										<td>{@render subCelda(subPorId.get(c.id_subcontratista))}</td>
+										<td class="text-slate-600 min-w-[9rem]">{c.numero || `#${c.id_subcontrato}`} / {nombreCentroSub(c.centro)}</td>
+										<td>{@render badge(etiquetaDe(TIPOS_INCIDENCIA, i.tipo), i.tipo === 'penalidad' ? 'bg-orange-50 text-orange-700 border-orange-200' : 'bg-blue-50 text-blue-700 border-blue-200')}</td>
 										<td>{@render badge(g.label, g.clase)}</td>
 										<td class="text-slate-600 min-w-[14rem]"><div class="line-clamp-2" title={i.descripcion}>{i.descripcion}</div></td>
-										<td class="text-right tabular-nums whitespace-nowrap">{i.monto_penalidad ? fmt(i.monto_penalidad, c.moneda) : '—'}</td>
+										<td class="text-right tabular-nums whitespace-nowrap font-semibold">{i.monto_penalidad ? fmt(i.monto_penalidad, c.moneda) : '—'}</td>
 										<td>{@render badge(i.estado === 'abierta' ? 'Abierta' : 'Cerrada', i.estado === 'abierta' ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200')}</td>
 										<td class="text-center">
 											{@render menu(`i${i.id_incidencia}`, [
@@ -1213,34 +1417,84 @@
 										</td>
 									</tr>
 								{:else}
-									<tr><td colspan="9" class="py-10 text-center text-slate-400">No hay incidencias{hayFiltros ? ' con los filtros elegidos' : ''}.</td></tr>
+									<tr><td colspan="10" class="py-10 text-center text-slate-400">No hay incidencias{hayFiltros ? ' con los filtros elegidos' : ''}.</td></tr>
 								{/each}
 							</tbody>
 						</table>
 					</div>
-					{@render paginacion(pg, 'incidencias')}
+					{@render paginacion(pg, 'registros')}
+				</div>
+
+				{@render resumen('Resumen Incidencias y Penalidades', 'fa-triangle-exclamation', [
+					{ icono: 'fa-briefcase-medical', color: 'bg-rose-50 text-rose-500', valor: String(resumenInc.total), texto: 'Total incidencias' },
+					{ icono: 'fa-gavel', color: 'bg-orange-50 text-orange-500', valor: String(resumenInc.conPenalidad), texto: 'Con penalidad', detalle: resumenInc.montoPenalidad },
+					{ icono: 'fa-circle-check', color: 'bg-emerald-50 text-emerald-600', valor: String(resumenInc.cerradas), texto: 'Cerradas' },
+					{ icono: 'fa-clock', color: 'bg-blue-50 text-blue-600', valor: String(resumenInc.abiertas), texto: 'Abiertas' }
+				])}
+
+				<div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+					<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+						{@render cabecera('Incidencias por Estado')}
+						<div class="flex flex-col sm:flex-row items-center gap-4">
+							<Dona segmentos={[{ valor: resumenInc.abiertas, color: '#f43f5e' }, { valor: resumenInc.cerradas, color: '#10b981' }]} centro={String(resumenInc.total)} subtitulo="Incidencias" size={120} />
+							<div class="w-full flex flex-col gap-1.5 text-[11px]">
+								{#each [{ t: 'Abiertas', n: resumenInc.abiertas, c: '#f43f5e' }, { t: 'Cerradas', n: resumenInc.cerradas, c: '#10b981' }] as x}
+									<div class="flex items-center gap-2">
+										<span class="w-2.5 h-2.5 rounded-full shrink-0" style:background-color={x.c}></span>
+										<span class="flex-1 text-slate-600">{x.t}</span>
+										<b class="text-slate-800">{x.n}</b>
+										<span class="text-slate-400 w-10 text-right">({resumenInc.total ? Math.round((x.n / resumenInc.total) * 100) : 0}%)</span>
+									</div>
+								{/each}
+							</div>
+						</div>
+					</div>
+					<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+						{@render cabecera('Incidencias por Causa')}
+						{@render barras(resumenInc.porTipo, 'bg-blue-500', 'Sin incidencias.')}
+					</div>
+					<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+						{@render cabecera('Penalidades por Subcontratista')}
+						{#if resumenInc.porSub.length}
+							{@const tope = Math.max(...resumenInc.porSub.map((x) => x.monto))}
+							<div class="flex flex-col gap-2">
+								{#each resumenInc.porSub as x}
+									<div class="grid items-center gap-2 text-[11px]" style="grid-template-columns: minmax(0, 8.5rem) minmax(0, 1fr) auto">
+										<span class="text-slate-600 truncate" title={x.texto}>{x.texto}</span>
+										<div class="h-3 rounded bg-slate-100 overflow-hidden"><div class="h-full rounded bg-blue-600" style:width={`${tope ? (x.monto / tope) * 100 : 0}%`}></div></div>
+										<b class="text-slate-700 text-right whitespace-nowrap tabular-nums">{fmt(x.monto, x.moneda)}</b>
+									</div>
+								{/each}
+							</div>
+						{:else}
+							<div class="py-8 text-center text-xs text-slate-400">Sin penalidades.</div>
+						{/if}
+					</div>
 				</div>
 			{:else if tab === 'documentos'}
 				{@const pg = paginar(docsFiltrados)}
 				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
 					<div class="flex items-center justify-between gap-2 mb-3">
-						<h3 class="text-sm font-bold text-slate-800">Documentos</h3>
+						<h3 class="text-sm font-bold text-slate-800"><i class="far fa-folder text-slate-500 mr-1.5"></i>Documentos</h3>
 						<button type="button" onclick={() => (mDoc = { open: true, doc: null, idSub: null })} class="h-8 px-3 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"><i class="fas fa-plus mr-1"></i>Subir documento</button>
 					</div>
 					<div class="overflow-x-auto">
 						<table class="w-full text-xs">
-							<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th>Subcontratista</th><th>Tipo</th><th>Documento</th><th>Contrato</th><th>Emisión</th><th>Vencimiento</th><th>Archivo</th><th class="text-center">Acciones</th></tr></thead>
+							<thead><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th class="text-center">#</th><th>Subcontratista</th><th>Tipo</th><th>Documento</th><th>Contrato / Obra</th><th>Emisión</th><th>Vencimiento</th><th>Archivo</th><th>Estado</th><th class="text-center">Acciones</th></tr></thead>
 							<tbody>
-								{#each pg.filas as d (d.id_documento)}
+								{#each pg.filas as d, idx (d.id_documento)}
 									{@const c = d.id_subcontrato ? contratoPorId.get(d.id_subcontrato) : null}
+									{@const ed = estadoDoc(d)}
 									<tr class="border-t border-slate-100 hover:bg-slate-50/60 [&_td]:px-2 [&_td]:py-2">
-										<td class="font-semibold text-slate-700 min-w-[9rem]">{nombreSub(subPorId.get(d.id_subcontratista))}</td>
-										<td class="text-slate-600 whitespace-nowrap">{etiquetaDe(TIPOS_DOCUMENTO, d.tipo)}</td>
-										<td class="text-slate-700">{d.nombre}</td>
-										<td class="text-slate-600 whitespace-nowrap">{c ? c.numero || `#${c.id_subcontrato}` : 'General'}</td>
+										<td class="text-center text-slate-500">{pg.desde + idx}</td>
+										<td>{@render subCelda(subPorId.get(d.id_subcontratista))}</td>
+										<td>{@render badge(etiquetaDe(TIPOS_DOCUMENTO, d.tipo), COLOR_TIPO_DOC[d.tipo] ?? 'bg-cyan-50 text-cyan-700 border-cyan-200')}</td>
+										<td class="text-slate-700 min-w-[10rem]">{d.nombre}</td>
+										<td class="text-slate-600 min-w-[9rem]">{c ? `${c.numero || `#${c.id_subcontrato}`} / ${nombreCentroSub(c.centro)}` : 'General'}</td>
 										<td class="whitespace-nowrap">{fmtFecha(d.fecha_emision)}</td>
 										<td class={`whitespace-nowrap ${claseVence(d.fecha_vencimiento)}`}>{fmtFecha(d.fecha_vencimiento)}{#if d.fecha_vencimiento && diasEntre(hoy, d.fecha_vencimiento) <= 30}<div class="text-[10px]">{textoVence(d.fecha_vencimiento)}</div>{/if}</td>
-										<td>{#if d.archivo_url}<a href={d.archivo_url} target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:underline"><i class="fas fa-paperclip mr-1"></i>Ver</a>{:else}<span class="text-slate-300">—</span>{/if}</td>
+										<td class="whitespace-nowrap">{#if d.archivo_url}<a href={d.archivo_url} target="_blank" rel="noopener noreferrer" class="text-slate-700 hover:text-blue-600 hover:underline"><i class="fas fa-file-pdf text-rose-500 mr-1"></i>Ver archivo</a>{:else}<span class="text-slate-300">—</span>{/if}</td>
+										<td>{@render badge(ESTADO_DOC[ed].texto, ESTADO_DOC[ed].clase)}</td>
 										<td class="text-center">
 											{@render menu(`d${d.id_documento}`, [
 												{ texto: 'Editar', icono: 'fa-pen', fn: () => (mDoc = { open: true, doc: d, idSub: null }) },
@@ -1249,13 +1503,21 @@
 										</td>
 									</tr>
 								{:else}
-									<tr><td colspan="8" class="py-10 text-center text-slate-400">No hay documentos{hayFiltros ? ' con los filtros elegidos' : ''}.</td></tr>
+									<tr><td colspan="10" class="py-10 text-center text-slate-400">No hay documentos{hayFiltros ? ' con los filtros elegidos' : ''}.</td></tr>
 								{/each}
 							</tbody>
 						</table>
 					</div>
 					{@render paginacion(pg, 'documentos')}
 				</div>
+
+				{@render resumen('Resumen Documentos', 'fa-folder-open', [
+					{ icono: 'fa-file-lines', color: 'bg-blue-50 text-blue-600', valor: String(resumenDocs.total), texto: 'Total documentos' },
+					{ icono: 'fa-circle-check', color: 'bg-emerald-50 text-emerald-600', valor: String(resumenDocs.vigentes), texto: 'Vigentes' },
+					{ icono: 'fa-clock', color: 'bg-amber-50 text-amber-500', valor: String(resumenDocs.porVencer), texto: 'Por vencer', detalle: `(≤ ${DIAS_POR_VENCER} días)` },
+					{ icono: 'fa-calendar-xmark', color: 'bg-rose-50 text-rose-500', valor: String(resumenDocs.vencidos), texto: 'Vencidos' },
+					{ icono: 'fa-layer-group', color: 'bg-orange-50 text-orange-500', valor: String(resumenDocs.tipos.length), texto: 'Tipos de documento', detalle: resumenDocs.tipos.length ? `(${resumenDocs.tipos.slice(0, 4).join(', ')}${resumenDocs.tipos.length > 4 ? '…' : ''})` : undefined }
+				])}
 			{/if}
 
 			<!-- Acciones rápidas -->
@@ -1288,6 +1550,7 @@
 	confirmButtonLabel="Registrar pago"
 	lockedFields={bloqueadosTx}
 />
+<MapaSubcontratistas open={verMapa} nodos={nodosMapa} onClose={() => (verMapa = false)} />
 <ObservarModal valorizacion={observar} etiqueta={etiquetaValorizacion} onClose={() => (observar = null)} onSaved={() => guardado(() => (observar = null))} />
 <EvaluacionSubModal open={mEval.open} evaluacion={mEval.ev} idSubcontratista={mEval.idSub} subcontratistas={subsActivos} contratos={contratosActivos} {etiquetaContrato} {hoy} usuario={usuario()} onClose={() => (mEval = { open: false, ev: null, idSub: null })} onSaved={() => guardado(() => (mEval = { open: false, ev: null, idSub: null }))} />
 <IncidenciaModal open={mInc.open} incidencia={mInc.inc} contratos={contratosOperativos} {etiquetaContrato} {hoy} usuario={usuario()} onClose={() => (mInc = { open: false, inc: null })} onSaved={() => guardado(() => (mInc = { open: false, inc: null }))} />
@@ -1307,6 +1570,13 @@
 	}
 	.filtros-sub > .f-ancho {
 		grid-column: span 2;
+	}
+	/* Ticket #187: corte diagonal con borde naranja del título de la franja Resumen. */
+	.resumen-corte {
+		clip-path: polygon(0 0, 100% 0, calc(100% - 22px) 100%, 0 100%);
+	}
+	.resumen-corte-int {
+		clip-path: polygon(0 0, calc(100% - 8px) 0, calc(100% - 30px) 100%, 0 100%);
 	}
 	@media (min-width: 768px) {
 		.filtros-sub {

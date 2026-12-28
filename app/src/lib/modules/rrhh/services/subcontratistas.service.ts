@@ -584,7 +584,7 @@ export const suministroVacio = (): SuministroSub => ({ descripcion: '', unidad: 
 export const entregableVacio = (): EntregableSub => ({ nombre: '', descripcion: '', fecha: '' });
 export const TOPE_TEXTO_ALCANCE = 2000;
 
-export const FORMAS_PAGO = ['Valorizaciones mensuales', 'Valorizaciones quincenales', 'Pago semanal (planilla)', 'Por hitos / entregables', 'Contra entrega'].map((v) => ({ value: v, label: v }));
+export const FORMAS_PAGO = ['Valorizaciones mensuales', 'Valorizaciones quincenales', 'Valorizaciones semanales', 'Pago semanal (planilla)', 'Por hitos / entregables', 'Contra entrega'].map((v) => ({ value: v, label: v }));
 export const CATEGORIAS_PLANILLA = ['Capataz', 'Operario', 'Oficial', 'Peón', 'Técnico', 'Profesional'].map((v) => ({ value: v, label: v }));
 export const partidaVacia = (): PartidaSub => ({ codigo: '', descripcion: '', unidad: '', metrado: 0, precio_unitario: 0 });
 export const planillaVacia = (): PlanillaSub => ({ cargo: '', periodicidad: 'mensual', sueldo: 0, beneficios: 0 });
@@ -842,6 +842,8 @@ export interface DatosProveedorNuevo {
 	banco: string;
 	cci: string;
 	cuenta_banco: string;
+	/** Ticket #197: imagen del subcontratista (logo del proveedor). undefined = no se toca. */
+	logo_url?: string | null;
 }
 export interface DatosFichaSub {
 	especialidad: string;
@@ -883,7 +885,8 @@ export async function guardarSubcontratista(
 		email: vacioANull(p.email),
 		banco: vacioANull(p.banco),
 		cci: vacioANull(p.cci),
-		cuenta_banco: vacioANull(p.cuenta_banco)
+		cuenta_banco: vacioANull(p.cuenta_banco),
+		...(p.logo_url !== undefined ? { logo_url: p.logo_url } : {})
 	};
 	let idProveedor = args.idProveedor ?? null;
 	let vendedor: string = VENDEDOR_SUBCONTRATISTA;

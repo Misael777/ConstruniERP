@@ -211,7 +211,24 @@
 				{#if item.subItems && openMenus[item.path] && !effectiveCollapsed}
 					<ul class="mt-1 mb-2 relative before:content-[''] before:absolute before:left-6 before:top-0 before:bottom-0 before:w-px before:bg-white/10">
 						{#each item.subItems as sub}
-							{#if sub.children}
+							{#if sub.children && sub.pestanas}
+								<!-- Tickets #207/#211/#213: grupo con pestañas horizontales (PestanasModulo): un solo enlace al primer hijo visible. -->
+								{@const grupoActivo = sub.children.some((c) => page.url.pathname === c.path || page.url.pathname.startsWith(`${c.path}/`))}
+								<li class="relative">
+									<a
+										href={sub.children[0].path}
+										onclick={() => (mobileOpen = false)}
+										class={`flex items-center gap-2 pl-11 pr-4 py-2.5 text-xs transition-colors rounded-r-xl ${
+											grupoActivo
+												? 'text-white font-semibold relative before:content-[""] before:absolute before:left-6 before:top-1/2 before:-translate-y-1/2 before:w-1.5 before:h-1.5 before:rounded-full before:bg-blue-500'
+												: 'text-slate-400 hover:text-white'
+										}`}
+									>
+										{#if sub.icon}<i class={`${sub.icon} w-4 text-center opacity-80`}></i>{/if}
+										<span>{sub.label}</span>
+									</a>
+								</li>
+							{:else if sub.children}
 								<!-- Grupo de 3.er nivel (ej. Recursos Humanos → Asistencia → Horarios). -->
 								{@const grupoActivo = sub.children.some((c) => page.url.pathname.startsWith(c.path))}
 								<li class="relative">

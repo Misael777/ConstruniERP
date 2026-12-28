@@ -593,9 +593,11 @@
 			</ol>
 		</div>
 
+		<!-- Ticket #196: cada dato se pide en un solo paso (antes el paso 1 y los pasos 5–6 repetían los campos de 2, 3 y 4). -->
 		{#if paso === 1 || paso >= 5}
 		<div class="p-4 sm:p-6 flex flex-col gap-4">
 			<!-- Fila 1: [1] [2] [3 + 4] -->
+			{#if paso === 1}
 			<div class="nsc-fila1">
 				<!-- 1. Información del Subcontratista -->
 				<section id="sec-1" class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0 scroll-mt-20">
@@ -629,83 +631,20 @@
 						<div class={LB}><span>Obra / Proyecto *</span><SelectConSaldo options={opcionesObra} value={d.id_centro_costo ? String(d.id_centro_costo) : ''} onchange={elegirObra} placeholder="Seleccione obra / proyecto" /></div>
 						<label class={LB}>N° de Contrato<input class={IN} bind:value={d.numero} maxlength="30" placeholder="Ej. SC-2026-001" /></label>
 						<label class={LB}>Fecha de Contrato<input class={IN} type="date" bind:value={d.fecha_contrato} /></label>
-						<div class={LB}><span>Plazo de Ejecución</span>{@render calculado(plazoTexto)}</div>
-						<label class={LB}>Fecha Inicio *<input class={IN} type="date" bind:value={d.fecha_inicio} onchange={recalcularFin} /></label>
-						<label class={LB}>Fecha Fin *<input class={IN} type="date" bind:value={d.fecha_fin} min={d.fecha_inicio || undefined} onchange={finEditado} /></label>
-						<div class={`${LB} col-span-2`}><span>Supervisor Responsable</span><SelectConSaldo options={opcionesSupervisor} value={valorSupervisor} onchange={elegirSupervisor} placeholder="Seleccione supervisor" /></div>
+						<div class={LB}><span>Rubro del Subcontrato</span><SelectConSaldo options={TIPOS_CONTRATO} value={d.tipo_contrato} onchange={(v) => (d.tipo_contrato = v as DatosContrato['tipo_contrato'])} /></div>
 						<label class={LB}>Garantía Fiel Cumplimiento (%)<input class={IN} type="number" min="0" max="100" step="0.01" bind:value={d.garantia_pct} /></label>
 						<div class={LB}><span>Monto de Garantía</span>{@render calculado(fmt(t.garantia))}</div>
-						<label class={LB}>Penalidad ({d.penalidad_unidad === 'pct_diario' ? '% diario' : `${sim} por día`})<input class={IN} type="number" min="0" step="0.01" bind:value={d.penalidad_diaria} /></label>
-						<div class={LB}><span>Moneda *</span><SelectConSaldo options={[{ value: 'PEN', label: 'Soles (S/)' }, { value: 'USD', label: 'Dólares (US$)' }]} value={d.moneda} onchange={(v) => (d.moneda = v as 'PEN' | 'USD')} /></div>
+						<p class="col-span-2 rounded-lg bg-slate-50 text-slate-500 text-[11px] px-3 py-2"><i class="fas fa-circle-info mr-1"></i>Fechas, plazo, supervisor, moneda, montos y penalidades se completan en «Tipo y Condiciones»; el alcance, en «Alcance del Trabajo».</p>
 					</div>
 				</section>
 
-				<!-- 3 y 4 (columna ancha) -->
-				<div class="flex flex-col gap-4 min-w-0">
-					<section id="sec-3" class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0 scroll-mt-20">
-						{@render titulo('3', 'Tipo de Subcontrato y Modalidad de Pago')}
-						<div class="flex flex-col gap-3">
-							<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-								<div class={LB}>
-									<span>Modalidad de Pago *</span>
-									<div class="flex flex-wrap items-center gap-x-4 gap-y-1 h-10">
-										{#each MODALIDADES_FORM as m}
-											<label class="flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
-												<input type="radio" name="modalidad" value={m.value} checked={d.modalidad_pago === m.value} onchange={() => (d.modalidad_pago = m.value)} class="accent-blue-600 w-4 h-4" />{m.label}
-											</label>
-										{/each}
-									</div>
-								</div>
-								<div class={LB}><span>Rubro del Subcontrato</span><SelectConSaldo options={TIPOS_CONTRATO} value={d.tipo_contrato} onchange={(v) => (d.tipo_contrato = v as DatosContrato['tipo_contrato'])} /></div>
-							</div>
-							<p class="rounded-lg bg-blue-50 text-blue-800 text-[11px] px-3 py-2"><i class="fas fa-circle-info mr-1"></i><b>Por Partidas:</b> se paga según el avance de las partidas ejecutadas y valorizadas. <b>Por Planilla:</b> se paga según la planilla del personal asignado a la obra.</p>
-							<div class="grid grid-cols-2 gap-3">
-								{#each [
-									{ v: 'partidas', t: 'Por Partidas (Subcontrato)', s: 'Pago según avance de partidas ejecutadas y valorizadas.', i: 'fa-list-check' },
-									{ v: 'planilla', t: 'Por Planilla (Mano de Obra)', s: 'Pago según planilla del personal asignado a la obra.', i: 'fa-users-gear' }
-								] as c}
-									<button type="button" onclick={() => (d.modalidad_pago = c.v as DatosContrato['modalidad_pago'])} class={`rounded-xl border-2 p-3 flex items-center gap-3 text-left transition-colors min-w-0 ${d.modalidad_pago === c.v || d.modalidad_pago === 'mixto' ? 'border-blue-500 bg-blue-50/60' : 'border-slate-200 hover:bg-slate-50'}`}>
-										<span class={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${d.modalidad_pago === c.v || d.modalidad_pago === 'mixto' ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-500'}`}><i class={`fas ${c.i}`}></i></span>
-										<span class="min-w-0"><span class="block text-sm font-bold text-slate-800 leading-tight">{c.t}</span><span class="block text-[11px] text-slate-500 leading-tight mt-0.5">{c.s}</span></span>
-									</button>
-								{/each}
-							</div>
-						</div>
-					</section>
-
-					<section id="sec-4" class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0 scroll-mt-20">
-						{@render titulo('4', 'Recursos Financieros del Contrato')}
-						<div class="grid grid-cols-3 gap-3">
-							<label class={LB}>Valor Referencial ({sim})
-								{#if t.conDetalle}{@render calculado(fmt(t.referencial))}{:else}<input class={IN} type="number" min="0" step="0.01" bind:value={d.valor_referencial} />{/if}
-							</label>
-							<label class={LB}>IGV (%)<input class={IN} type="number" min="0" max="100" step="0.01" bind:value={d.igv_pct} /></label>
-							<div class={LB}><span>Valor Total del Contrato ({sim})</span>{@render calculado(fmt(t.total), true)}</div>
-						</div>
-						<div class="grid grid-cols-2 gap-3 mt-3">
-							<div class={LB}><span>Forma de Pago</span><SelectConSaldo options={opcionesFormaPago} value={d.forma_pago ?? ''} onchange={(v) => (d.forma_pago = v)} placeholder="Seleccione forma de pago" /></div>
-						</div>
-						<div class="grid grid-cols-4 gap-3 mt-3">
-							<label class={LB}>Adelanto (%)<input class={IN} type="number" min="0" max="100" step="0.01" bind:value={d.adelanto_pct} /></label>
-							<div class={LB}><span>Monto Adelanto</span>{@render calculado(fmt(t.adelanto))}</div>
-							<label class={LB}>Retención Garantía (%)<input class={IN} type="number" min="0" max="100" step="0.01" bind:value={d.retencion_pct} /></label>
-							<div class={LB}><span>Monto Retención</span>{@render calculado(fmt(t.retencion))}</div>
-						</div>
-					</section>
-				</div>
 			</div>
 
-			<!-- 5. Alcance (todo el ancho) -->
-			<section id="sec-5" class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0 scroll-mt-20">
-				{@render titulo('5', 'Alcance del Trabajo')}
-				<div class="grid grid-cols-1 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-3">
-					<label class={LB}>Descripción del Trabajo<textarea class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" rows="3" bind:value={d.alcance} placeholder="Describa el alcance del trabajo, actividades y responsabilidades del subcontratista…"></textarea></label>
-					<label class={LB}>Observaciones<textarea class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" rows="3" bind:value={d.observacion}></textarea></label>
-				</div>
-			</section>
+			{/if}
 
-			<!-- Fila 7: Documentos | Vista previa del resumen -->
+			<!-- Paso 5: Documentos · Paso 6: Resumen -->
 			<div class="nsc-fila7">
+				{#if paso === 5}
 				<section id="sec-7" class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0 scroll-mt-20">
 					{@render titulo('7', 'Documentos del Contrato')}
 					<div class="nsc-docs">
@@ -731,15 +670,27 @@
 					</div>
 				</section>
 
+				{/if}
+				{#if paso === 6}
 				<section id="sec-resumen" class={`bg-white border rounded-2xl shadow-sm p-4 min-w-0 scroll-mt-20 ${paso === 6 ? 'border-blue-300 ring-2 ring-blue-100' : 'border-slate-100'}`}>
-					<h3 class="text-sm font-bold text-slate-800 mb-3">Vista Previa del Resumen</h3>
+					<h3 class="text-sm font-bold text-slate-800 mb-3">Resumen del Subcontrato</h3>
 					<dl class="text-xs divide-y divide-slate-100">
 						{#each [
+							['Subcontratista', sub?.proveedor?.razon_social ?? '—'],
+							['Obra / Proyecto', opcionesObra.find((o) => o.value === String(d.id_centro_costo ?? ''))?.label ?? '—'],
+							['N° de Contrato', d.numero || '—'],
+							['Rubro', TIPOS_CONTRATO.find((x) => x.value === d.tipo_contrato)?.label ?? '—'],
 							['Modalidad de Pago', MODALIDADES.find((m) => m.value === d.modalidad_pago)?.label ?? '—'],
+							['Forma de Pago', d.forma_pago || '—'],
 							['Pago al Subcontratista', ESQUEMAS_PAGO.find((e) => e.value === d.esquema_pago)?.label ?? '—'],
+							['Moneda', d.moneda === 'USD' ? 'Dólares (US$)' : 'Soles (S/)'],
 							['Valor del Contrato', fmt(t.total)],
+							[`Adelanto (${d.adelanto_pct || 0}%)`, fmt(t.adelanto)],
+							[`Retención de garantía (${d.retencion_pct || 0}%)`, fmt(t.retencion)],
+							[`Garantía fiel cumplimiento (${d.garantia_pct || 0}%)`, fmt(t.garantia)],
 							['Plazo de Ejecución', plazoTexto],
-							['Fecha Inicio - Fin', `${fmtFecha(d.fecha_inicio)} - ${fmtFecha(d.fecha_fin)}`]
+							['Fecha Inicio - Fin', `${fmtFecha(d.fecha_inicio)} - ${fmtFecha(d.fecha_fin)}`],
+							['Documentos adjuntos', `${Object.values(docs).filter(Boolean).length} de ${DOCUMENTOS_CONTRATO.length}`]
 						] as [k, v]}
 							<div class="flex justify-between gap-3 py-2"><dt class="text-slate-500 shrink-0">{k}</dt><dd class="font-semibold text-slate-800 text-right min-w-0 truncate" title={v}>{v}</dd></div>
 						{/each}
@@ -748,6 +699,7 @@
 						<p class="mt-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-800"><b>Falta:</b> {faltantesContrato(d, t.total).join(', ')}.</p>
 					{/if}
 				</section>
+				{/if}
 			</div>
 		</div>
 		{:else if paso === 4}
@@ -1430,10 +1382,10 @@
 	}
 	@media (min-width: 1024px) {
 		.nsc-fila1 {
-			grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr);
+			grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 		}
 		.nsc-fila7 {
-			grid-template-columns: minmax(0, 3fr) minmax(16rem, 1fr);
+			grid-template-columns: minmax(0, 1fr);
 			align-items: stretch;
 		}
 		.nsc-docs {

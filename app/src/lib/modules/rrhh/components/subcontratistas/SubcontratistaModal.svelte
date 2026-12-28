@@ -8,6 +8,7 @@
 	import { BANCOS } from '$lib/modules/personal/services/personalDocumentos.service';
 	import { VENDEDOR_SUBCONTRATISTA } from '$lib/modules/centro-costos/services/centroCostos.service';
 	import ModalBase from './ModalBase.svelte';
+	import SubirImagenCuenta from '$lib/components/ui/SubirImagenCuenta.svelte';
 	import { ESPECIALIDADES_SUB, guardarSubcontratista, type ProveedorBase, type Subcontratista } from '$lib/modules/rrhh/services/subcontratistas.service';
 
 	let {
@@ -34,7 +35,9 @@
 	const vacioProv = () => ({ razon_social: '', ruc: '', contacto: '', telefono: '', email: '', banco: '', cci: '', cuenta_banco: '' });
 	let modo = $state<'existente' | 'nuevo'>('nuevo');
 	let idProveedor = $state('');
-	let prov = $state(vacioProv());
+	let prov = $state<ReturnType<typeof vacioProv> & { logo_url?: string | null }>(vacioProv());
+	// Ticket #197: imagen del subcontratista (es el logo de su proveedor, el mismo de Finanzas → Proveedores).
+	let logoUrl = $state<string | null>(null);
 	let ficha = $state({ especialidad: '', representante: '', representante_dni: '', direccion: '', observacion: '' });
 	let guardando = $state(false);
 	/** Cambiar el "Producto y Servicio" de un proveedor que ya tenía otro (por defecto se respeta). */
@@ -58,11 +61,13 @@
 			modo = 'existente';
 			idProveedor = String(sub.id_proveedor);
 			prov = sub.proveedor ? deProveedor(sub.proveedor) : vacioProv();
+			logoUrl = sub.proveedor?.logo_url ?? null;
 			ficha = { especialidad: sub.especialidad, representante: sub.representante ?? '', representante_dni: sub.representante_dni ?? '', direccion: sub.direccion ?? '', observacion: sub.observacion ?? '' };
 		} else {
 			modo = 'nuevo';
 			idProveedor = '';
 			prov = vacioProv();
+			logoUrl = null;
 			ficha = { especialidad: '', representante: '', representante_dni: '', direccion: '', observacion: '' };
 		}
 	});
@@ -96,6 +101,7 @@
 		idProveedor = v;
 		const p = proveedores.find((x) => String(x.id_proveedor) === v);
 		prov = p ? deProveedor(p) : vacioProv();
+		logoUrl = p?.logo_url ?? null;
 	}
 
 	async function guardar() {
@@ -128,6 +134,21 @@
 
 	<fieldset class="grid grid-cols-1 sm:grid-cols-2 gap-3" disabled={modo === 'existente' && !idProveedor}>
 		<div class="text-xs font-bold text-slate-800 mb-2 col-span-full">Datos de la empresa</div>
+		<div class="flex flex-col gap-1 text-xs font-semibold text-slate-600 sm:col-span-2">
+			<span>Imagen (logo o foto)</span>
+			<SubirImagenCuenta
+				imagen={logoUrl}
+				tipo="proveedor"
+				nombre={prov.razon_social || prov.ruc}
+				etiqueta="logo"
+				carpeta="Proveedores"
+				disabled={guardando}
+				onchange={(url) => {
+					logoUrl = url;
+					prov.logo_url = url;
+				}}
+			/>
+		</div>
 		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600 sm:col-span-2">Razón social *<input class={IN} bind:value={prov.razon_social} maxlength="200" required /></label>
 		<label class="flex flex-col gap-1 text-xs font-semibold text-slate-600">RUC<input class={IN} bind:value={prov.ruc} inputmode="numeric" maxlength="11" placeholder="11 dígitos" /></label>
 		{#if yaRegistrado}

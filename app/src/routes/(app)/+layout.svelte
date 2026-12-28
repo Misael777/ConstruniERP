@@ -5,6 +5,7 @@
 	import { page } from '$app/state';
 	import { supabase } from '$lib/supabaseClient';
 	import Sidebar from '$lib/components/layout/Sidebar.svelte';
+	import PestanasModulo from '$lib/components/layout/PestanasModulo.svelte';
 	import NotificacionesBell from '$lib/components/layout/NotificacionesBell.svelte';
 	import ActualizacionBell from '$lib/components/layout/ActualizacionBell.svelte';
 	import AlertasTareas from '$lib/components/layout/AlertasTareas.svelte';
@@ -301,7 +302,7 @@
 	     de WebView en Android descrito abajo, ahora también para el drawer en sí, no solo el botón
 	     que lo abre. -->
 	<Sidebar bind:collapsed={sidebarCollapsed} bind:mobileOpen={mobileMenuOpen} bind:autoOcultar={sidebarAuto} />
-	<!-- Cierre de sesión tras 10 minutos de inactividad, con aviso para continuar (ver InactividadGuard). -->
+	<!-- Cierre de sesión tras 30 minutos de inactividad, con aviso para continuar (ver InactividadGuard). -->
 	<InactividadGuard />
 	<DiagnosticoPanel />
 	<!-- Ticket #117: al entrar, quien marca desde el ERP (horario libre o mixto) confirma el inicio de su jornada. -->
@@ -362,6 +363,7 @@
 			
 			<div class="p-4 md:p-8">
 				{#key refreshKey}
+					<PestanasModulo />
 					{@render children()}
 				{/key}
 			</div>

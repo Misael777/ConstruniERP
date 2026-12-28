@@ -33,6 +33,10 @@
 	import Dona from '$lib/modules/evaluaciones/components/Dona.svelte';
 	import TarjetaKpi from '$lib/modules/evaluaciones/components/TarjetaKpi.svelte';
 	import Encabezado from '$lib/modules/evaluaciones/components/Encabezado.svelte';
+	import NuevaEvaluacionModal from '$lib/modules/evaluaciones/components/NuevaEvaluacionModal.svelte';
+	import { page as paginaActual } from '$app/state';
+	// Ticket #203: «Nueva evaluación» solo aquí (acceso directo). ?nueva=1 la abre (enlaces del dashboard de RR. HH.).
+	let nuevaAbierta = $state(paginaActual.url.searchParams.get('nueva') === '1');
 	import AccesosRapidos from '$lib/modules/evaluaciones/components/AccesosRapidos.svelte';
 	import { ESTADOS_OBJETIVO, estadoObjetivo, getPlanesLista, iconoObjetivo, nombrePersona, type PlanLista } from '$lib/modules/rrhh/services/planMejora.service';
 
@@ -155,7 +159,18 @@
 			.map((area) => ({ area, promedio: promedio(mensualFiltrado.filter((e) => (e.area || 'Sin área') === area))! }))
 			.sort((a, b) => b.promedio - a.promedio)
 	);
-	const top5 = $derived([...mensualFiltrado].sort((a, b) => b.puntaje_final! - a.puntaje_final!).slice(0, 5));
+	// Ticket #202: el ranking ya no es un submódulo; el ranking completo se despliega aquí y se suma el ranking por proyecto.
+	let rankingCompleto = $state(false);
+	const rankingMensual = $derived([...mensualFiltrado].sort((a, b) => b.puntaje_final! - a.puntaje_final!));
+	const top5 = $derived(rankingCompleto ? rankingMensual : rankingMensual.slice(0, 5));
+	const porProyecto = $derived(
+		[...new Set(mensualFiltrado.map((e) => nombreProyecto(e.centro_costo)))]
+			.map((p) => {
+				const l = mensualFiltrado.filter((e) => nombreProyecto(e.centro_costo) === p);
+				return { proyecto: p, n: l.length, promedio: promedio(l)! };
+			})
+			.sort((a, b) => b.promedio - a.promedio)
+	);
 
 	// ── Próximas evaluaciones: la siguiente fecha de la última evaluación de cada trabajador y tipo ──
 	const proximas = $derived.by(() => {
@@ -310,7 +325,7 @@
 				<i class="fas fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400"></i>
 				<input bind:value={busqueda} placeholder="Buscar colaborador, proyecto, evaluador…" class="h-10 w-56 sm:w-64 rounded-xl border border-slate-200 pl-8 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200" />
 			</form>
-			<a href="/rrhh/evaluaciones/nueva" class="h-10 px-4 rounded-xl bg-blue-600 text-white text-sm font-semibold flex items-center gap-2 hover:bg-blue-700 shadow-sm"><i class="fas fa-plus"></i> Nueva Evaluación</a>
+			<button type="button" onclick={() => (nuevaAbierta = true)} class="h-10 px-4 rounded-xl bg-blue-600 text-white text-sm font-semibold flex items-center gap-2 hover:bg-blue-700 shadow-sm"><i class="fas fa-plus"></i> Nueva Evaluación</button>
 		{/snippet}
 	</Encabezado>
 
@@ -362,7 +377,7 @@
 					</div>
 
 					<!-- Promedio por área + Top 5 -->
-					<div class="grid grid-cols-1 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-4">
+					<div class="grid grid-cols-1 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] 2xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)_minmax(0,2fr)] gap-4">
 						<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 flex flex-col gap-3">
 							<div class="flex items-center justify-between"><h3 class="text-sm font-bold text-slate-800">Promedio por Área (Mensual)</h3><a href="/rrhh/evaluaciones/reportes" class="text-xs text-blue-600 hover:underline">Ver reporte</a></div>
 							{#if !porArea.length}
@@ -378,7 +393,7 @@
 							{/if}
 						</div>
 						<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 flex flex-col gap-2 min-w-0">
-							<div class="flex items-center justify-between"><h3 class="text-sm font-bold text-slate-800">Top 5 Colaboradores (Evaluación Mensual)</h3><a href="/rrhh/evaluaciones/ranking" class="text-xs text-blue-600 hover:underline">Ver ranking</a></div>
+							<div class="flex items-center justify-between"><h3 class="text-sm font-bold text-slate-800">{rankingCompleto ? 'Ranking de Colaboradores (Mensual)' : 'Top 5 Colaboradores (Evaluación Mensual)'}</h3>{#if rankingMensual.length > 5}<button type="button" onclick={() => (rankingCompleto = !rankingCompleto)} class="text-xs text-blue-600 hover:underline">{rankingCompleto ? 'Ver solo top 5' : 'Ver ranking completo'}</button>{/if}</div>
 							{#if !top5.length}
 								<p class="text-xs text-slate-400 py-6 text-center">Todavía no hay evaluaciones con puntaje en este periodo.</p>
 							{:else}
@@ -400,6 +415,18 @@
 									</table>
 								</div>
 							{/if}
+						</div>
+						<!-- Ticket #202: ranking por proyecto (antes en el submódulo Ranking). -->
+						<div id="ranking" class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 flex flex-col gap-3 min-w-0 lg:col-span-2 2xl:col-span-1">
+							<h3 class="text-sm font-bold text-slate-800">Ranking por Proyecto (Mensual)</h3>
+							{#each porProyecto as p, i (p.proyecto)}
+								<div class="flex flex-col gap-1">
+									<div class="flex items-center justify-between gap-2 text-xs"><span class="font-medium text-slate-700 truncate" title={p.proyecto}><span class="text-slate-400 mr-1">{i + 1}°</span>{p.proyecto}</span><span class="text-slate-500 whitespace-nowrap">{p.n} eval. · <b class="text-slate-800">{p.promedio.toFixed(1)}</b></span></div>
+									<span class="h-2.5 rounded-full bg-slate-100 overflow-hidden"><span class="block h-full rounded-full" style:width={`${p.promedio}%`} style:background-color={nivelDe(p.promedio)?.color}></span></span>
+								</div>
+							{:else}
+								<p class="text-xs text-slate-400 py-6 text-center">Sin evaluaciones realizadas en {nombrePeriodo('mensual', periodoMensual)}.</p>
+							{/each}
 						</div>
 					</div>
 				</div>
@@ -522,3 +549,5 @@
 		</div>
 	{/if}
 </div>
+
+<NuevaEvaluacionModal open={nuevaAbierta} onClose={() => (nuevaAbierta = false)} />

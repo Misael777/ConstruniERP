@@ -302,13 +302,13 @@ export async function getPlanesTrabajador(client: SupabaseClient, idPersonal: nu
 	return (data ?? []).map(aPlan);
 }
 export interface PlanLista extends Plan {
-	personal: { id_personal: number; nombres: string | null; apellidos: string | null; nombre: string | null; cargo: string | null; foto_url: string | null } | null;
+	personal: { id_personal: number; nombres: string | null; apellidos: string | null; nombre: string | null; cargo: string | null; foto_url: string | null; id_centro_costo?: number | null } | null;
 }
 /** Todos los planes vigentes que el usuario puede ver (para Evaluaciones → Planes de mejora y el tablero). */
 export async function getPlanesLista(client: SupabaseClient): Promise<PlanLista[]> {
 	const { data, error } = await client
 		.from('rrhh_plan_mejora')
-		.select(`${SELECT_PLAN}, personal:id_personal(id_personal, nombres, apellidos, nombre, cargo, foto_url)`)
+		.select(`${SELECT_PLAN}, personal:id_personal(id_personal, nombres, apellidos, nombre, cargo, foto_url, id_centro_costo)`)
 		.neq('estado', 'baja')
 		.order('periodo', { ascending: false });
 	if (error) throw error;

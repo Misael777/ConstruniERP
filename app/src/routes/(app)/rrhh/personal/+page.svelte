@@ -115,7 +115,7 @@
 		void fetchPersonal().then(() => {
 			if (ver) enResumen = personal.find((p) => p.id_personal === ver) ?? null;
 			const p = ficha ? personal.find((x) => x.id_personal === ficha) : null;
-			if (p) abrirFicha(p, params.get('seccion'), params.get('periodo'));
+			if (p) abrirFicha(p, params.get('seccion'), params.get('periodo'), params.get('evaluar') === '1');
 			else if (ficha) toast.error('No se encontró al trabajador o no tienes acceso a su ficha.');
 		});
 		void getColoresCentrosCosto(supabase).then((m) => (colores = m));
@@ -375,13 +375,17 @@
 
 	let seccionFicha = $state<string | null>(null);
 	let periodoFicha = $state<string | null>(null);
-	function abrirFicha(p: Personal | null, seccion: string | null = null, periodo: string | null = null) {
+	function abrirFicha(p: Personal | null, seccion: string | null = null, periodo: string | null = null, evaluar = false) {
 		enResumen = null;
+		evaluarFicha = evaluar;
 		enEdicion = p;
 		seccionFicha = seccion;
 		periodoFicha = periodo;
 		fichaAbierta = true;
 	}
+
+	// Tickets #203/#204: ?evaluar=1 abre la evaluación del cargo vigente al entrar a la ficha.
+	let evaluarFicha = $state(false);
 
 	// ── ⓘ Resumen (solo lectura) ──
 	let enResumen = $state<Personal | null>(null);
@@ -950,6 +954,7 @@
 	{huelleros}
 	seccionInicial={seccionFicha}
 	periodoPlan={periodoFicha}
+	evaluarAlAbrir={evaluarFicha}
 	onClose={() => (fichaAbierta = false)}
 	onSaved={fetchPersonal}
 />

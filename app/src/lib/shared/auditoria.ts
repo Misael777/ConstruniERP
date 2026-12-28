@@ -281,7 +281,7 @@ export async function cerrarSesion(): Promise<void> {
  * un cierre inesperado. */
 export async function cerrarSesionPorInactividad(): Promise<void> {
 	cierreManualEnCurso = true;
-	await registrarCierre('sesion_expirada', 'Cierre automático por 10 minutos de inactividad');
+	await registrarCierre('sesion_expirada', 'Cierre automático por 30 minutos de inactividad');
 	await supabase.auth.signOut();
 }
 
