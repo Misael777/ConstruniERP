@@ -27,6 +27,16 @@
 	import EvaluacionSubModal from '$lib/modules/rrhh/components/subcontratistas/EvaluacionSubModal.svelte';
 	import IncidenciaModal from '$lib/modules/rrhh/components/subcontratistas/IncidenciaModal.svelte';
 	import DocumentoModal from '$lib/modules/rrhh/components/subcontratistas/DocumentoModal.svelte';
+	import TransaccionModal from '$lib/modules/transacciones/components/TransaccionModal.svelte';
+	import {
+		construirPayloadTransaccionPorPago,
+		getCentroCostoOptions,
+		getCentroCostoOptionsExternos,
+		getCentroCostoOptionsExternosOrigen
+	} from '$lib/modules/transacciones/services/transacciones.service';
+	import { getCuentaBancoOptions } from '$lib/modules/cuentas-bancarias/services/cuentaBanco.service';
+	import { registrarPagoDesdeTransaccion } from '$lib/modules/cuentas-pagar/services/cuentasPagar.service';
+	import type { FieldOption } from '$lib/shared/fieldConfig';
 	import {
 		DIAS_POR_VENCER,
 		ESPECIALIDADES_SUB,
@@ -54,6 +64,9 @@
 		fmtMonto,
 		getDatosSubcontratistas,
 		getObrasSub,
+		getPagosTransaccionesSub,
+		getTareoSub,
+		pagadoPorValorizacion,
 		getProveedoresParaSub,
 		getTrabajadoresPorRuc,
 		guardarIncidencia,
@@ -73,6 +86,8 @@
 		type DatosSubcontratistas,
 		type DocumentoSub,
 		type EvaluacionSub,
+		type PagoTransaccionSub,
+		type TareoSub,
 		type Incidencia,
 		type Moneda,
 		type ProveedorBase,
@@ -109,6 +124,7 @@
 		const t = new URLSearchParams(window.location.search).get('tab');
 		if (t && TABS.some((x) => x.id === t)) tab = t as Tab;
 		void cargar();
+		void cargarPagos();
 		void getProveedoresParaSub(supabase).then((p) => (proveedores = p)).catch(() => {});
 		void getObrasSub(supabase).then((o) => (obras = o)).catch(() => {});
 		void getTrabajadoresPorRuc(supabase, hoy).then((m) => (trabajadoresPorRuc = m));
@@ -163,7 +179,7 @@
 			vencidos: contratosDelArea.filter((c) => estadoVisible(c, hoy) === 'vencido').length,
 			porPagar: montos(porPagar),
 			porAprobar: valsActivas.filter((v) => v.estado === 'pendiente').length,
-			pagosMes: montos(valsActivas.filter((v) => v.estado === 'pagada' && v.fecha_pago?.startsWith(mesActual)))
+			pagosMes: textoMontos({ PEN: sumaSoles(pagosTx.filter((p) => p.fecha.startsWith(mesActual) && (!fArea || contratosDelArea.some((c) => c.id_centro_costo === p.id_centro_costo_origen)))), USD: 0 }) || 'S/ 0.00'
 		};
 	});
 
@@ -373,6 +389,83 @@
 		goto(args.contrato ? `/rrhh/subcontratistas/nuevo?id=${args.contrato.id_subcontrato}` : `/rrhh/subcontratistas/nuevo${args.idSub ? `?sub=${args.idSub}` : ''}`);
 	let mVal = $state<{ open: boolean; val: Valorizacion | null; idContrato: number | null }>({ open: false, val: null, idContrato: null });
 	let mPago = $state<{ open: boolean; val: Valorizacion | null }>({ open: false, val: null });
+
+	// ── Tickets #194/#190: pagos hechos en Transacciones y tareo enviado del personal de cada subcontratista ──
+	let pagosTx = $state<PagoTransaccionSub[]>([]);
+	let tareoSub = $state<TareoSub[]>([]);
+	async function cargarPagos() {
+		try {
+			[pagosTx, tareoSub] = await Promise.all([getPagosTransaccionesSub(supabase), getTareoSub(supabase)]);
+		} catch (err) {
+			toast.error(`No se pudieron cargar los pagos de Transacciones. ${describeError(err)}`);
+		}
+	}
+	/** Pagado (soles) de cada valorización con cuenta por pagar, según sus transacciones vinculadas. */
+	const pagadoVal = $derived(pagadoPorValorizacion(pagosTx));
+	const obraPorId = $derived(new Map(obras.map((o) => [o.id_centro_costo, o])));
+	const nombreObra = (id: number | null) => (id == null ? 'Sin obra' : (obraPorId.get(id)?.nombre ?? `Centro de costo N° ${id}`));
+	const subPorProveedor = $derived(new Map(datos.subcontratistas.map((s) => [s.id_proveedor, s])));
+	const valPorId = $derived(new Map(datos.valorizaciones.map((v) => [v.id_valorizacion, v])));
+	const pagosTxFiltrados = $derived(
+		pagosTx.filter((p) => {
+			const s = subPorProveedor.get(p.id_proveedor);
+			return !!s && idsSubsFiltrados.has(s.id_subcontratista) && (!fObra || String(p.id_centro_costo_origen) === fObra) && (!fDesde || p.fecha >= fDesde) && (!fHasta || p.fecha <= fHasta);
+		})
+	);
+	const tareoFiltrado = $derived(
+		tareoSub.filter((t) => idsSubsFiltrados.has(t.id_subcontratista) && (!fObra || String(t.id_centro_costo) === fObra) && (!fDesde || t.fin >= fDesde) && (!fHasta || t.inicio <= fHasta))
+	);
+	const sumaSoles = (xs: { monto_soles: number }[]) => Math.round(xs.reduce((t, x) => t + x.monto_soles, 0) * 100) / 100;
+
+	// ── Tickets #188/#189: el pago de una valorización con cuenta por pagar se registra en Transacciones ──
+	let mTx = $state<{ open: boolean; prefill: Record<string, unknown> | null; val: Valorizacion | null }>({ open: false, prefill: null, val: null });
+	let opcionesTx = $state<Record<string, FieldOption[]>>({});
+	const saldoVal = (v: Valorizacion) => Math.max(0, Math.round((v.monto_neto - (pagadoVal.get(v.id_valorizacion) ?? 0)) * 100) / 100);
+	async function pagarEnTransaccion(v: Valorizacion) {
+		menuFila = null;
+		mPago = { open: false, val: null };
+		const c = contratoPorId.get(v.id_subcontrato);
+		const s = c ? subPorId.get(c.id_subcontratista) : undefined;
+		if (!c || !s || !v.id_cuenta_pagar) return;
+		const texto = `Pago de la valorización N° ${String(v.numero).padStart(2, '0')} del subcontrato ${c.numero || `#${c.id_subcontrato}`}`;
+		try {
+			const [base, origen, externos, externosOrigen, cuentas] = await Promise.all([
+				construirPayloadTransaccionPorPago(
+					supabase,
+					{ id_cuenta_pagar: v.id_cuenta_pagar, id_centro_costo: c.id_centro_costo, id_proveedor: s.id_proveedor, proveedorNombre: nombreSub(s), tipo_documento: null, num_documento: null, fotma_pago: null },
+					{ monto: saldoVal(v), fecha_pago: hoy, medio_pago: null, referencia: null }
+				),
+				getCentroCostoOptions(supabase),
+				getCentroCostoOptionsExternos(supabase),
+				getCentroCostoOptionsExternosOrigen(supabase),
+				getCuentaBancoOptions(supabase)
+			]);
+			opcionesTx = { id_centro_costo_origen: origen, id_centro_costo_destino: origen, id_centro_costo_origen_externo: externosOrigen, id_centro_costo_destino_externo: externos, cuenta_banco: cuentas };
+			const prefill = base ?? { tipo: 'egreso', fecha: hoy, monto_total: saldoVal(v), estado: 'activo' };
+			mTx = { open: true, val: v, prefill: { ...prefill, tipo_moneda: 'soles', descripcion: `${texto} - cuenta por pagar #${v.id_cuenta_pagar}` } };
+		} catch (err) {
+			toast.error(`No se pudo abrir la transacción de pago. ${describeError(err)}`);
+		}
+	}
+	/** Tipo, obra y subcontratista los decide la cuenta por pagar; el monto queda editable (pagos parciales). */
+	const bloqueadosTx = $derived(['tipo', 'id_centro_costo_origen', 'id_centro_costo_destino'].filter((k) => mTx.prefill?.[k] != null && mTx.prefill?.[k] !== ''));
+	async function confirmarPagoTx(payload: Record<string, unknown>, idempotencyKey: string) {
+		const v = mTx.val;
+		if (!v?.id_cuenta_pagar) return { success: false, message: 'La valorización no tiene cuenta por pagar.' };
+		const { data: u } = await supabase.auth.getUser();
+		const r = await registrarPagoDesdeTransaccion(supabase, v.id_cuenta_pagar, payload, u?.user?.email ?? null, permisosState.userName || null, idempotencyKey);
+		if (r.success) toast.success('Pago registrado en Transacciones y vinculado a la valorización.');
+		return r;
+	}
+	function cerrarTx() {
+		mTx = { open: false, prefill: null, val: null };
+		void cargar();
+		void cargarPagos();
+	}
+	function pagarValorizacion(v: Valorizacion) {
+		if (v.id_cuenta_pagar) void pagarEnTransaccion(v);
+		else mPago = { open: true, val: v };
+	}
 	let observar = $state<Valorizacion | null>(null);
 	let mEval = $state<{ open: boolean; ev: EvaluacionSub | null; idSub: number | null }>({ open: false, ev: null, idSub: null });
 	let mInc = $state<{ open: boolean; inc: Incidencia | null }>({ open: false, inc: null });
@@ -462,7 +555,7 @@
 	const contratosBaja = $derived(datos.contratos.filter((c) => c.estado === 'baja'));
 
 	const TODAS_ACCIONES = [
-		{ icono: 'fa-user-plus', texto: 'Nuevo Subcontratista', fn: () => abrirContrato({ contrato: null, idSub: null }) },
+		{ icono: 'fa-user-plus', texto: 'Nuevo Subcontratista', fn: () => (mSub = { open: true, sub: null }) },
 		{ icono: 'fa-file-signature', texto: 'Nuevo Contrato', fn: () => abrirContrato({ contrato: null, idSub: null }) },
 		{ icono: 'fa-file-invoice-dollar', texto: 'Registrar Valorización', fn: () => (mVal = { open: true, val: null, idContrato: null }) },
 		{ icono: 'fa-money-bill-wave', texto: 'Registrar Pago', fn: () => (mPago = { open: true, val: null }) },
@@ -598,7 +691,7 @@
 					<i class="fas fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400"></i>
 					<input bind:value={busqueda} placeholder="Buscar subcontratista, RUC, contacto, obra…" class="h-10 w-60 sm:w-72 rounded-xl border border-slate-200 pl-8 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200" />
 				</div>
-				<button type="button" onclick={() => abrirContrato({ contrato: null, idSub: null })} disabled={sinMigracion} class="h-10 px-4 rounded-xl bg-blue-600 text-white text-sm font-semibold flex items-center gap-2 hover:bg-blue-700 shadow-sm disabled:opacity-50"><i class="fas fa-plus"></i> Nuevo Subcontratista</button>
+				<button type="button" onclick={() => (mSub = { open: true, sub: null })} disabled={sinMigracion} class="h-10 px-4 rounded-xl bg-blue-600 text-white text-sm font-semibold flex items-center gap-2 hover:bg-blue-700 shadow-sm disabled:opacity-50"><i class="fas fa-plus"></i> Nuevo Subcontratista</button>
 			{/if}
 			{#if esAdmin}
 				<button type="button" onclick={() => (verEliminados = !verEliminados)} class={`h-10 px-3 rounded-xl border text-sm font-semibold flex items-center gap-2 ${verEliminados ? 'border-blue-300 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
@@ -939,8 +1032,8 @@
 				{@const pg = paginar(valsFiltradas)}
 				<div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
 					{@render tarjeta('fa-file-invoice-dollar', 'bg-blue-50 text-blue-600', 'Total valorizado', montos(valsFiltradas.filter((v) => v.estado !== 'observada'), 'monto_bruto'), 'Monto bruto, sin observadas')}
-					{@render tarjeta('fa-circle-check', 'bg-emerald-50 text-emerald-600', 'Pagado', montos(valsFiltradas.filter((v) => v.estado === 'pagada')), 'Neto pagado')}
-					{@render tarjeta('fa-hourglass-half', 'bg-amber-50 text-amber-600', 'Por pagar', pagosResumen.pendiente, `Aprobadas · ${valsFiltradas.filter((v) => v.estado === 'pendiente').length} por aprobar`)}
+					{@render tarjeta('fa-circle-check', 'bg-emerald-50 text-emerald-600', 'Pagado', textoMontos({ PEN: sumaSoles(pagosTxFiltrados), USD: 0 }) || 'S/ 0.00', `${pagosTxFiltrados.length} egreso${pagosTxFiltrados.length === 1 ? '' : 's'} en Transacciones`)}
+					{@render tarjeta('fa-hourglass-half', 'bg-amber-50 text-amber-600', 'Por pagar', textoMontos(sumarPorMoneda(valsFiltradas.filter((v) => v.estado === 'aprobada'), monedaDe, (v) => (v.id_cuenta_pagar ? saldoVal(v) : v.monto_neto))) || 'S/ 0.00', `Saldo de aprobadas · ${valsFiltradas.filter((v) => v.estado === 'pendiente').length} por aprobar`)}
 					{@render tarjeta('fa-vault', 'bg-violet-50 text-violet-600', 'Retenciones acumuladas', montos(valsFiltradas.filter((v) => v.estado !== 'observada'), 'retencion'), 'Garantía retenida')}
 				</div>
 				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
@@ -969,16 +1062,20 @@
 											{@render badge(ESTADOS_VALORIZACION[v.estado].texto, ESTADOS_VALORIZACION[v.estado].clase)}
 											{#if v.estado === 'observada' && v.comentario_revision}<div class="text-[10px] text-rose-600 mt-0.5 max-w-[11rem] line-clamp-2" title={v.comentario_revision}>{v.comentario_revision}</div>
 											{:else if v.revisado_por && v.estado !== 'pendiente'}<div class="text-[10px] text-slate-400 mt-0.5 truncate max-w-[11rem]" title={`Aprobó ${v.revisado_por}`}>Aprobó {v.revisado_por}</div>{/if}
+											{#if v.estado === 'aprobada' && v.id_cuenta_pagar}
+												{@const pagadoV = pagadoVal.get(v.id_valorizacion) ?? 0}
+												<div class="text-[10px] mt-0.5 font-semibold {pagadoV > 0 ? 'text-emerald-700' : 'text-amber-700'}" title="Cuenta por pagar N° {v.id_cuenta_pagar}. Se paga en Finanzas → Transacciones.">{pagadoV > 0 ? `Pagado ${fmt(pagadoV, 'PEN')} · saldo ${fmt(saldoVal(v), 'PEN')}` : `En Cuentas por Pagar N° ${v.id_cuenta_pagar}`}</div>
+											{/if}
 										</td>
 										<td class="whitespace-nowrap">{fmtFecha(v.fecha_pago)}{#if v.referencia_pago}<div class="text-[10px] text-slate-400">{v.referencia_pago}</div>{/if}</td>
 										<td class="text-center">
 											{@render menu(`v${v.id_valorizacion}`, [
 												...(puedeAprobar && v.estado === 'pendiente' ? [{ texto: 'Aprobar', icono: 'fa-circle-check', fn: () => aprobar(v) }] : []),
-												...(puedeAprobar && v.estado === 'aprobada' ? [{ texto: 'Registrar pago', icono: 'fa-money-bill-wave', fn: () => (mPago = { open: true, val: v }) }] : []),
+												...(puedeAprobar && v.estado === 'aprobada' ? [{ texto: v.id_cuenta_pagar ? 'Registrar pago (transacción)' : 'Registrar pago', icono: 'fa-money-bill-wave', fn: () => pagarValorizacion(v) }] : []),
 												...(puedeAprobar && (v.estado === 'pendiente' || v.estado === 'aprobada') ? [{ texto: 'Observar', icono: 'fa-comment-dots', fn: () => (observar = v) }] : []),
 												...(valorizacionEditable(v) ? [{ texto: v.estado === 'observada' ? 'Corregir' : 'Editar', icono: 'fa-pen', fn: () => (mVal = { open: true, val: v, idContrato: null }) }] : []),
 												{ texto: 'Ver sustento', icono: 'fa-paperclip', fn: () => {}, href: v.archivo_url },
-												...(puedeAprobar && v.estado === 'pagada' ? [{ texto: 'Anular pago', icono: 'fa-rotate-left', fn: () => deshacerPago(v), peligro: true }] : []),
+												...(puedeAprobar && v.estado === 'pagada' && !v.id_cuenta_pagar ? [{ texto: 'Anular pago', icono: 'fa-rotate-left', fn: () => deshacerPago(v), peligro: true }] : []),
 												...(puedeAprobar && v.estado !== 'pagada' ? [{ texto: 'Eliminar', icono: 'fa-trash-can', fn: () => borrarDetalle('rrhh_valorizacion', v.id_valorizacion, `la valorización N° ${v.numero}`), peligro: true }] : [])
 											])}
 										</td>
@@ -990,6 +1087,63 @@
 						</table>
 					</div>
 					{@render paginacion(pg, 'valorizaciones')}
+				</div>
+				<!-- Ticket #194: lo que de verdad se le pagó, registrado en Finanzas → Transacciones (cualquier obra). -->
+				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<h3 class="text-sm font-bold text-slate-800">Pagos registrados en Transacciones</h3>
+						<span class="text-xs font-bold text-emerald-700 tabular-nums">{fmt(sumaSoles(pagosTxFiltrados), 'PEN')}</span>
+					</div>
+					<p class="text-[11px] text-slate-500 mt-0.5 mb-2">Egresos hechos a los subcontratistas en Finanzas → Transacciones, de cualquier obra. Respetan los filtros de arriba (subcontratista, obra y fechas).</p>
+					<div class="overflow-x-auto max-h-[26rem] overflow-y-auto">
+						<table class="w-full text-xs">
+							<thead class="sticky top-0"><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th>Fecha</th><th>Transacción</th><th>Subcontratista</th><th>Obra (de dónde sale)</th><th>Categoría</th><th class="text-right">Monto</th><th>Valorización</th></tr></thead>
+							<tbody>
+								{#each pagosTxFiltrados as p (p.id_transaccion)}
+									{@const val = p.id_valorizacion ? valPorId.get(p.id_valorizacion) : undefined}
+									<tr class="border-t border-slate-100 hover:bg-slate-50/60 [&_td]:px-2 [&_td]:py-2">
+										<td class="whitespace-nowrap">{fmtFecha(p.fecha)}</td>
+										<td class="whitespace-nowrap font-semibold text-blue-700">N° {p.id_transaccion}</td>
+										<td class="font-semibold text-slate-700 min-w-[9rem]">{nombreSub(subPorProveedor.get(p.id_proveedor))}{#if p.descripcion}<div class="text-[10px] text-slate-400 font-normal line-clamp-1" title={p.descripcion}>{p.descripcion}</div>{/if}</td>
+										<td class="min-w-[9rem]">{nombreObra(p.id_centro_costo_origen)}</td>
+										<td class="whitespace-nowrap">{p.categoria ?? '—'}</td>
+										<td class="text-right tabular-nums whitespace-nowrap font-bold text-slate-800" title={p.tipo_moneda === 'dolares' ? `US$ ${p.monto_total.toLocaleString('es-PE', { minimumFractionDigits: 2 })}` : undefined}>{fmt(p.monto_soles, 'PEN')}</td>
+										<td class="whitespace-nowrap">{#if val}{@render badge(`Val. N° ${val.numero}`, 'bg-blue-50 text-blue-700 border-blue-200')}{:else}<span class="text-slate-400">—</span>{/if}</td>
+									</tr>
+								{:else}
+									<tr><td colspan="7" class="py-8 text-center text-slate-400">No hay egresos a subcontratistas{hayFiltros ? ' con los filtros elegidos' : ''}.</td></tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+				</div>
+				<!-- Ticket #190: lo aprobado y enviado del tareo de los trabajadores de cada subcontratista (por días asistidos). -->
+				<div class="bg-white border border-slate-100 rounded-2xl shadow-sm p-4 min-w-0">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<h3 class="text-sm font-bold text-slate-800">Tareo enviado del personal del subcontratista</h3>
+						<span class="text-xs font-bold text-slate-700 tabular-nums">{fmt(Math.round(tareoFiltrado.reduce((t, x) => t + x.enviado, 0) * 100) / 100, 'PEN')}</span>
+					</div>
+					<p class="text-[11px] text-slate-500 mt-0.5 mb-2">Trabajadores cuyo empleador (ficha de Personal → Vínculo) es el subcontratista. Es lo enviado desde Asistencia → Tareo semanal, por obra y periodo; se paga en Cuentas por Pagar como planilla.</p>
+					<div class="overflow-x-auto max-h-[26rem] overflow-y-auto">
+						<table class="w-full text-xs">
+							<thead class="sticky top-0"><tr class="text-left text-slate-500 bg-slate-50 [&_th]:font-semibold [&_th]:py-2 [&_th]:px-2 [&_th]:whitespace-nowrap"><th>Subcontratista</th><th>Obra</th><th>Periodo</th><th class="text-center">Trabajadores</th><th class="text-right">Enviado</th><th class="text-right">Pagado</th><th>Estado</th></tr></thead>
+							<tbody>
+								{#each tareoFiltrado as t (`${t.id_subcontratista}-${t.id_centro_costo}-${t.inicio}`)}
+									<tr class="border-t border-slate-100 hover:bg-slate-50/60 [&_td]:px-2 [&_td]:py-2">
+										<td class="font-semibold text-slate-700 min-w-[9rem]">{nombreSub(subPorId.get(t.id_subcontratista))}</td>
+										<td class="min-w-[9rem]">{nombreObra(t.id_centro_costo)}</td>
+										<td class="whitespace-nowrap">{fmtFecha(t.inicio)} – {fmtFecha(t.fin)}</td>
+										<td class="text-center">{t.trabajadores}</td>
+										<td class="text-right tabular-nums whitespace-nowrap font-bold text-slate-800">{fmt(t.enviado, 'PEN')}</td>
+										<td class="text-right tabular-nums whitespace-nowrap">{fmt(t.pagado, 'PEN')}</td>
+										<td>{@render badge(t.pagado >= t.enviado - 0.005 ? 'Pagado' : t.pagado > 0 ? 'Pago parcial' : 'Por pagar', t.pagado >= t.enviado - 0.005 ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : t.pagado > 0 ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-slate-50 text-slate-600 border-slate-200')}</td>
+									</tr>
+								{:else}
+									<tr><td colspan="7" class="py-8 text-center text-slate-400">No hay tareo enviado de personal de subcontratistas{hayFiltros ? ' con los filtros elegidos' : ''}. Para que aparezca, en la ficha del trabajador indica como empleador el RUC del subcontratista.</td></tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
 				</div>
 			{:else if tab === 'evaluaciones'}
 				{@const pg = paginar(evalFiltradas)}
@@ -1121,7 +1275,19 @@
 
 <SubcontratistaModal open={mSub.open} sub={mSub.sub} {proveedores} {ocupados} usuario={usuario()} onClose={() => (mSub = { open: false, sub: null })} onSaved={() => guardado(() => (mSub = { open: false, sub: null }))} />
 <ValorizacionModal open={mVal.open} valorizacion={mVal.val} idContrato={mVal.idContrato} contratos={contratosOperativos} valorizaciones={datos.valorizaciones} {etiquetaContrato} {rucDeContrato} {hoy} usuario={usuario()} onClose={() => (mVal = { open: false, val: null, idContrato: null })} onSaved={() => guardado(() => (mVal = { open: false, val: null, idContrato: null }))} />
-<PagoModal open={mPago.open} valorizacion={mPago.val} pendientes={porPagar} etiqueta={etiquetaValorizacion} {monedaDe} {hoy} onClose={() => (mPago = { open: false, val: null })} onSaved={() => guardado(() => (mPago = { open: false, val: null }))} />
+<PagoModal open={mPago.open} valorizacion={mPago.val} pendientes={porPagar} etiqueta={etiquetaValorizacion} {monedaDe} {hoy} pagado={pagadoVal} onPagarEnTransaccion={(v) => void pagarEnTransaccion(v)} onClose={() => (mPago = { open: false, val: null })} onSaved={() => guardado(() => (mPago = { open: false, val: null }))} />
+<TransaccionModal
+	open={mTx.open}
+	mode="create"
+	transaccion={mTx.prefill as any}
+	dynamicOptions={opcionesTx}
+	onClose={cerrarTx}
+	onSaved={cerrarTx}
+	onConfirm={confirmarPagoTx}
+	confirmTitle={mTx.val ? `Pago de la valorización N° ${String(mTx.val.numero).padStart(2, '0')}` : null}
+	confirmButtonLabel="Registrar pago"
+	lockedFields={bloqueadosTx}
+/>
 <ObservarModal valorizacion={observar} etiqueta={etiquetaValorizacion} onClose={() => (observar = null)} onSaved={() => guardado(() => (observar = null))} />
 <EvaluacionSubModal open={mEval.open} evaluacion={mEval.ev} idSubcontratista={mEval.idSub} subcontratistas={subsActivos} contratos={contratosActivos} {etiquetaContrato} {hoy} usuario={usuario()} onClose={() => (mEval = { open: false, ev: null, idSub: null })} onSaved={() => guardado(() => (mEval = { open: false, ev: null, idSub: null }))} />
 <IncidenciaModal open={mInc.open} incidencia={mInc.inc} contratos={contratosOperativos} {etiquetaContrato} {hoy} usuario={usuario()} onClose={() => (mInc = { open: false, inc: null })} onSaved={() => guardado(() => (mInc = { open: false, inc: null }))} />

@@ -229,7 +229,36 @@ export interface Valorizacion {
 	fecha_revision?: string | null;
 	comentario_revision?: string | null;
 	pagado_por?: string | null;
+	/** Ticket #191: cuenta por pagar que nace al aprobarla (contratos en soles). Con ella, el pago se registra en
+	 * Transacciones y la base la marca "pagada" sola al quedar en saldo 0. */
+	id_cuenta_pagar?: number | null;
 	created_at: string;
+}
+
+/** Ticket #194: egreso de Transacciones hecho a un subcontratista (fn_rrhh_subcontratista_pagos). */
+export interface PagoTransaccionSub {
+	id_transaccion: number;
+	fecha: string;
+	id_proveedor: number;
+	id_centro_costo_origen: number | null;
+	categoria: string | null;
+	descripcion: string | null;
+	tipo_moneda: string;
+	monto_total: number;
+	monto_soles: number;
+	/** Valorización que paga (si la transacción está vinculada a su cuenta por pagar). */
+	id_valorizacion: number | null;
+}
+
+/** Ticket #190: lo enviado del tareo de los trabajadores de un subcontratista, por obra y periodo. */
+export interface TareoSub {
+	id_subcontratista: number;
+	id_centro_costo: number;
+	inicio: string;
+	fin: string;
+	trabajadores: number;
+	enviado: number;
+	pagado: number;
 }
 
 export interface EvaluacionSub {
@@ -739,6 +768,52 @@ export async function getObrasSub(client: SupabaseClient): Promise<CentroSub[]> 
 		.order('codigo');
 	if (error) throw error;
 	return (data ?? []).map(aCentro).filter((c): c is CentroSub => !!c);
+}
+
+/** Ticket #194: egresos de Transacciones hechos a los subcontratistas (cualquier obra). Vacío si falta la migración. */
+export async function getPagosTransaccionesSub(client: SupabaseClient): Promise<PagoTransaccionSub[]> {
+	const { data, error } = await client.rpc('fn_rrhh_subcontratista_pagos');
+	if (error) {
+		if (faltaMigracion(error)) return [];
+		throw error;
+	}
+	return ((data ?? []) as any[]).map((r) => ({
+		id_transaccion: Number(r.id_transaccion),
+		fecha: r.fecha,
+		id_proveedor: Number(r.id_proveedor),
+		id_centro_costo_origen: r.id_centro_costo_origen == null ? null : Number(r.id_centro_costo_origen),
+		categoria: r.categoria ?? null,
+		descripcion: r.descripcion ?? null,
+		tipo_moneda: r.tipo_moneda ?? 'soles',
+		monto_total: Number(r.monto_total ?? 0),
+		monto_soles: Number(r.monto_soles ?? 0),
+		id_valorizacion: r.id_valorizacion == null ? null : Number(r.id_valorizacion)
+	}));
+}
+
+/** Ticket #190: tareo enviado del personal de cada subcontratista (Personal con su RUC como empleador). */
+export async function getTareoSub(client: SupabaseClient): Promise<TareoSub[]> {
+	const { data, error } = await client.rpc('fn_rrhh_subcontratista_tareo');
+	if (error) {
+		if (faltaMigracion(error)) return [];
+		throw error;
+	}
+	return ((data ?? []) as any[]).map((r) => ({
+		id_subcontratista: Number(r.id_subcontratista),
+		id_centro_costo: Number(r.id_centro_costo),
+		inicio: r.inicio,
+		fin: r.fin,
+		trabajadores: Number(r.trabajadores ?? 0),
+		enviado: Number(r.enviado ?? 0),
+		pagado: Number(r.pagado ?? 0)
+	}));
+}
+
+/** Pagado (soles) por valorización, según las transacciones vinculadas a su cuenta por pagar. */
+export function pagadoPorValorizacion(pagos: Pick<PagoTransaccionSub, 'id_valorizacion' | 'monto_soles'>[]): Map<number, number> {
+	const m = new Map<number, number>();
+	for (const p of pagos) if (p.id_valorizacion != null) m.set(p.id_valorizacion, Math.round(((m.get(p.id_valorizacion) ?? 0) + p.monto_soles) * 100) / 100);
+	return m;
 }
 
 /** Trabajadores activos de Personal por RUC del empleador (vínculo subcontratista). */

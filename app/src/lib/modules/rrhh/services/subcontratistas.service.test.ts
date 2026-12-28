@@ -18,6 +18,7 @@ import {
 	textoMontos,
 	valorizacionEditable,
 	registrarPago,
+	pagadoPorValorizacion,
 	observarValorizacion,
 	type DatosContrato
 } from './subcontratistas.service';
@@ -212,5 +213,19 @@ describe('Evaluación por ámbito', () => {
 		const corp = criteriosIniciales('corporativo', obra);
 		expect(corp.find((x) => x.clave === 'plazo')!.puntaje).toBe(55);
 		expect(corp.find((x) => x.clave === 'soporte')!.puntaje).toBe(80);
+	});
+});
+
+describe('pagadoPorValorizacion (tickets #188/#194)', () => {
+	it('suma por valorización lo pagado en transacciones vinculadas e ignora los egresos sueltos', () => {
+		const m = pagadoPorValorizacion([
+			{ id_valorizacion: 1, monto_soles: 500 },
+			{ id_valorizacion: 1, monto_soles: 680.1 },
+			{ id_valorizacion: null, monto_soles: 9975 },
+			{ id_valorizacion: 2, monto_soles: 0.2 }
+		]);
+		expect(m.get(1)).toBe(1180.1);
+		expect(m.get(2)).toBe(0.2);
+		expect(m.size).toBe(2);
 	});
 });

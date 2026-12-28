@@ -2122,8 +2122,9 @@
 		const abriendo = open && !listasAbiertoAnterior;
 		listasAbiertoAnterior = open;
 		if (abriendo) {
-			centroCostoClientesCargado = true;
-			void cargarListasCentros();
+			// Se marca como cargado recién cuando llegan las listas: antes se marcaba al abrir y, si el tipo de cada
+			// centro ya estaba en memoria, la Clase del pago a confirmar se deducía con las listas vacías ("Otro").
+			void cargarListasCentros().finally(() => (centroCostoClientesCargado = true));
 		}
 	});
 
@@ -2955,6 +2956,29 @@
 	 * la decisión anterior de reiniciarlo a oculto en cada cambio: obligaba a hacer clic en "mostrar
 	 * saldo" una y otra vez mientras se prueban distintas cuentas/centros de costo en el mismo campo. */
 	let saldosRevelados = $state<Record<string, boolean>>({});
+
+	/** Ticket #195: a un proveedor/subcontratista (cuenta externa) no se le "suma" saldo con los egresos — su "Saldo
+	 * actual" siempre daba S/ 0.00. Para ellos se muestra lo pagado a la fecha (egresos activos hacia ese centro) y lo
+	 * que falta pagar (saldo de sus cuentas por pagar). Solo informativo, mismo "clic para ver" que el saldo. */
+	let resumenPagosDestino = $state<{ id: string; pagado: number; porPagar: number } | null>(null);
+	const destinoEsAcreedor = $derived(
+		formValues.tipo === 'egreso' && !!formValues.id_centro_costo_destino && ['proveedor', 'subcontratista'].includes(centroCostoTipoMap[String(formValues.id_centro_costo_destino)] ?? '')
+	);
+	$effect(() => {
+		const id = String(formValues.id_centro_costo_destino ?? '');
+		if (!open || !destinoEsAcreedor || !isAdmin()) {
+			resumenPagosDestino = null;
+			return;
+		}
+		if (resumenPagosDestino?.id === id) return;
+		supabase
+			.rpc('fn_resumen_pagos_centro', { p_id_centro_costo: Number(id) })
+			.then(({ data, error }) => {
+				if (error || String(formValues.id_centro_costo_destino ?? '') !== id) return;
+				const fila = (Array.isArray(data) ? data[0] : data) as { pagado?: number; por_pagar?: number } | null;
+				resumenPagosDestino = { id, pagado: Number(fila?.pagado ?? 0), porPagar: Number(fila?.por_pagar ?? 0) };
+			});
+	});
 
 	/** Etiqueta del campo — normalmente `field.label` tal cual, salvo Origen/Destino en Ingreso+Externa:
 	 * como ahí muestran clientes/proyectos (ver optionsFor), a pedido explícito del usuario la etiqueta
@@ -3851,7 +3875,17 @@
 				hasError={!!fieldErrors[field.key]}
 				onchange={(v) => handleInput(field.key, v)}
 			/>
-			{#if saldoElegido !== undefined}
+			{#if field.key === 'id_centro_costo_destino' && resumenPagosDestino && resumenPagosDestino.id === String(formValues[field.key])}
+				<button
+					type="button"
+					onclick={() => (saldosRevelados = { ...saldosRevelados, [field.key]: !saldosRevelados[field.key] })}
+					class="mt-1 text-xs font-semibold text-left hover:underline w-fit text-emerald-600"
+					title={saldosRevelados[field.key] ? 'Clic para ocultar' : 'Clic para ver lo pagado y lo pendiente'}
+				>
+					Pagado a la fecha: {saldosRevelados[field.key] ? formatCurrency(resumenPagosDestino.pagado) : '••••••••'}
+					<span class="text-amber-700"> · Por pagar: {saldosRevelados[field.key] ? formatCurrency(resumenPagosDestino.porPagar) : '••••••••'}</span>
+				</button>
+			{:else if saldoElegido !== undefined}
 				<button
 					type="button"
 					onclick={() => (saldosRevelados = { ...saldosRevelados, [field.key]: !saldosRevelados[field.key] })}
