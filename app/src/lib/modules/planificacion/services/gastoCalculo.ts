@@ -7,7 +7,7 @@
  *    esos %; si no, va entero al área de su centro de costo.
  *  - Gastos fijos a mano: llevados a mes según su frecuencia y a soles con su tipo de cambio.
  *  - Real del mes (regla C-07): egresos activos del mes por área del centro que paga, sin planillas, préstamos ni cuotas
- *    de deuda, inversiones ni reparto de utilidades, y sin los pagos a proveedores que ya están como gasto fijo
+ *    de deuda ni pagos de inversiones (categoría o Cuenta por Pagar de un paso), ni reparto de utilidades, y sin los pagos a proveedores que ya están como gasto fijo
  *    (así ningún gasto se cuenta dos veces).
  */
 import { montoMensual } from '$lib/modules/rrhh/services/dashboardRrhh.service';
@@ -139,7 +139,7 @@ export interface EgresoMes {
 	ambito: Ambito | null;
 	/** Centro de costo que recibe el pago (el del proveedor). */
 	destino: number | null;
-	/** ¿Pagó una cuota de deuda (Cuenta por Pagar con id_deuda)? */
+	/** ¿Pagó una cuota de deuda o un pago de inversión (Cuenta por Pagar con id_deuda o id_inversion_paso)? */
 	pagoDeuda: boolean;
 }
 

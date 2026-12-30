@@ -99,7 +99,7 @@ export async function getDatosGastos(client: SupabaseClient, mes: string): Promi
 	}));
 	const idsProv = [...new Set(fijos.map((g) => g.id_proveedor).filter((x): x is number => !!x))];
 
-	const [personal, txs, pagos, centrosProv, centros] = await Promise.all([
+	const [personal, txs, pagos, pagosInv, centrosProv, centros] = await Promise.all([
 		leerTodo<any>((a, b) =>
 			client
 				.from('personal')
@@ -120,12 +120,15 @@ export async function getDatosGastos(client: SupabaseClient, mes: string): Promi
 				.range(a, b)
 		),
 		client.from('pagos').select('id_transaccion, cuentas_pagar!inner(id_deuda)').not('cuentas_pagar.id_deuda', 'is', null).not('id_transaccion', 'is', null),
+		// Sin la migración de inversiones (20261231130000) esta consulta falla y simplemente no excluye nada.
+		client.from('pagos').select('id_transaccion, cuentas_pagar!inner(id_inversion_paso)').not('cuentas_pagar.id_inversion_paso', 'is', null).not('id_transaccion', 'is', null),
 		idsProv.length ? client.from('centro_costo').select('id_centro_costo').in('id_proveedor', idsProv) : Promise.resolve({ data: [], error: null }),
 		leerTodo<any>((a, b) => client.from('centro_costo').select('id_centro_costo, tipo, proyecto(tipo_venta)').order('id_centro_costo').range(a, b))
 	]);
 	const ambitoCentro = new Map(centros.map((c) => [c.id_centro_costo, ambitoDe(c)]));
 	if (centrosProv.error) throw centrosProv.error;
-	const pagosDeuda = new Set<number>(pagos.error ? [] : (pagos.data ?? []).map((p: any) => p.id_transaccion));
+	// Pagos de cuotas de deuda y de inversiones: no son gasto variable (regla C-07).
+	const pagosDeuda = new Set<number>([pagos, pagosInv].flatMap((r) => (r.error ? [] : (r.data ?? []).map((p: any) => p.id_transaccion))));
 
 	return {
 		personas: personal.map((p) => ({
