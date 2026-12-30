@@ -241,7 +241,8 @@
 						{ href: '/finanzas/planificacion/deudas', icono: 'fa-building-columns', titulo: 'Deudas', texto: `Cuotas del mes ${soles(r.deudas)}` },
 						{ href: '/finanzas/planificacion/gastos', icono: 'fa-wallet', titulo: 'Gastos', texto: `Fijos ${soles(r.fijos)} · Variables ${soles(r.variables)}` },
 						{ href: '/finanzas/planificacion/inversiones', icono: 'fa-seedling', titulo: 'Inversiones', texto: `Pagos del mes ${soles(r.inversiones)}` },
-						{ href: '/finanzas/planificacion/metas', icono: 'fa-bullseye', titulo: 'Metas de ingresos', texto: 'Meta vs real de Obras y Consultoría' }
+						{ href: '/finanzas/planificacion/metas', icono: 'fa-bullseye', titulo: 'Metas de ingresos', texto: 'Meta vs real de Obras y Consultoría' },
+						{ href: '/finanzas/planificacion/proyecciones', icono: 'fa-chart-area', titulo: 'Proyecciones e inversiones', texto: 'Plan del año, escenarios y financiamiento' }
 					] as a (a.href)}
 						<a href={a.href} class="flex items-center gap-3 rounded-xl border border-slate-100 px-3 py-2.5 hover:bg-slate-50">
 							<span class="w-9 h-9 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center"><i class={`fas ${a.icono}`}></i></span>

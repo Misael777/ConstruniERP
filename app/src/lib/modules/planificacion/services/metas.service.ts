@@ -20,7 +20,7 @@ export interface DatosMetas {
 const faltaTabla = (e: { code?: string; message?: string } | null) =>
 	!!e && (e.code === '42P01' || e.code === 'PGRST205' || e.code === '42703' || /fin_meta_ingreso|fecha_entrega/.test(e.message ?? ''));
 
-async function leerTodo<T>(consulta: (desde: number, hasta: number) => PromiseLike<{ data: unknown; error: any }>): Promise<T[]> {
+export async function leerTodo<T>(consulta: (desde: number, hasta: number) => PromiseLike<{ data: unknown; error: any }>): Promise<T[]> {
 	const filas: T[] = [];
 	for (let desde = 0; ; desde += 1000) {
 		const { data, error } = await consulta(desde, desde + 999);

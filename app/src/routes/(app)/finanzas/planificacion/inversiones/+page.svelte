@@ -190,6 +190,9 @@
 					<i class={`fas ${verEliminados ? 'fa-arrow-left' : 'fa-trash-can'} mr-1`}></i>{verEliminados ? 'Volver' : 'Ver eliminados'}
 				</button>
 			{/if}
+			{#if !verEliminados}
+				<a href="/finanzas/planificacion/proyecciones" class="px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-600 hover:bg-slate-50"><i class="fas fa-chart-area mr-1"></i>Ver plan anual</a>
+			{/if}
 			{#if puedeEditar && !verEliminados && datos && !datos.sinMigracion}
 				<button type="button" onclick={() => (editando = null)} class="px-4 py-2 rounded-lg bg-orange-500 text-white text-sm font-semibold hover:bg-orange-600"><i class="fas fa-plus mr-1"></i>Nueva inversión</button>
 			{/if}
