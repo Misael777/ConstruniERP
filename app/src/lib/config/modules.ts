@@ -87,6 +87,7 @@ export const MODULE_REGISTRY: ModuleItem[] = [
         label: 'Planificación Financiera',
         icon: 'fas fa-compass-drafting',
         children: [
+          { path: '/finanzas/planificacion', label: 'Resumen', permiso: 'ver_finanzas_planificacion' },
           { path: '/finanzas/planificacion/deudas', label: 'Deudas', permiso: 'ver_finanzas_planificacion' },
           { path: '/finanzas/planificacion/gastos', label: 'Gastos', permiso: 'ver_finanzas_planificacion' },
           { path: '/finanzas/planificacion/inversiones', label: 'Inversiones', permiso: 'ver_finanzas_planificacion' }
