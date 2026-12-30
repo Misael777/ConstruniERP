@@ -87,7 +87,8 @@ export const MODULE_REGISTRY: ModuleItem[] = [
         label: 'Planificación Financiera',
         icon: 'fas fa-compass-drafting',
         children: [
-          { path: '/finanzas/planificacion/deudas', label: 'Deudas', permiso: 'ver_finanzas_planificacion' }
+          { path: '/finanzas/planificacion/deudas', label: 'Deudas', permiso: 'ver_finanzas_planificacion' },
+          { path: '/finanzas/planificacion/gastos', label: 'Gastos', permiso: 'ver_finanzas_planificacion' }
         ]
       },
       { path: '/finanzas/centros-de-costos', label: 'Centro de Costos y Cuentas Internas', permiso: 'ver_finanzas_centros_costos' },
