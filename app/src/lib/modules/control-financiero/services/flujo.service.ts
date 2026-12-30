@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { COLUMNAS_MONEDA, montoSoles } from '$lib/shared/moneda';
 import { normalizar, type Configuracion, type TransaccionFlujo } from './flujoCalculo';
 import type { Ambito, Concepto } from './flujoCatalogo';
+import { ambitoDeCentro } from '$lib/modules/planificacion/services/ambito';
 
 export interface CentroFlujo {
 	id: number;
@@ -52,6 +53,11 @@ export async function getDatosFlujo(client: SupabaseClient): Promise<DatosFlujo>
 				.range(a, b)
 		)
 	]);
+	// Planificación Financiera → Deudas: el pago de una cuota de deuda va a «Pagos de préstamos y tarjetas» aunque se
+	// haya registrado con otra categoría (se clasifica como Préstamo). Sin la migración 20261231110000 no hay cuotas.
+	const pagosDeuda = new Set<number>();
+	const { data: pd, error: ePd } = await client.from('pagos').select('id_transaccion, cuentas_pagar!inner(id_deuda)').not('cuentas_pagar.id_deuda', 'is', null).not('id_transaccion', 'is', null);
+	if (!ePd) for (const p of (pd ?? []) as { id_transaccion: number }[]) pagosDeuda.add(p.id_transaccion);
 	const corte = new Map<number, { fecha: string; monto: number }>();
 	for (const x of cortes) if (!corte.has(x.id_centro_costo)) corte.set(x.id_centro_costo, { fecha: x.fecha_corte, monto: Number(x.monto) || 0 });
 	return {
@@ -59,18 +65,17 @@ export async function getDatosFlujo(client: SupabaseClient): Promise<DatosFlujo>
 			id_transaccion: t.id_transaccion,
 			fecha: t.fecha,
 			tipo: t.tipo ?? '',
-			categoria: t.categoria,
+			categoria: pagosDeuda.has(t.id_transaccion) && t.tipo === 'egreso' ? 'Préstamo' : t.categoria,
 			descripcion: t.descripcion,
 			monto: montoSoles(t),
 			origen: t.id_centro_costo_origen,
 			destino: t.id_centro_costo_destino
 		})),
 		centros: centros.map((x) => {
-			const consultoria = x.tipo === 'consultoria' || (x.tipo === 'proyecto' && x.proyecto?.tipo_venta === 'consultoria');
 			return {
 				id: x.id_centro_costo,
 				nombre: x.nombre,
-				ambito: consultoria ? 'consultoria' : x.tipo === 'proyecto' || x.tipo === 'obra' ? 'obra' : x.tipo === 'bolsa general' ? 'corporativo' : null,
+				ambito: ambitoDeCentro(x.tipo, x.proyecto?.tipo_venta),
 				activo: x.estado === 'activo',
 				inicio: x.proyecto?.fecha_inicio_plan ?? null,
 				corte: corte.get(x.id_centro_costo) ?? null

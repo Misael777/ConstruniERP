@@ -46,6 +46,9 @@
 			submodules: [
 				{ key: 'ver_finanzas', label: 'General Finanzas' },
 				{ key: 'ver_finanzas_dashboard', label: 'Control Financiero' },
+				// 31/12/2026: migración 20261231100000_fin_planificacion_base.sql.
+				{ key: 'ver_finanzas_planificacion', label: 'Planificación Financiera (ver deudas, gastos, inversiones, liquidez, metas y proyecciones)' },
+				{ key: 'editar_finanzas_planificacion', label: 'Planificación Financiera: registrar, editar, generar cuotas y dar de baja' },
 				{ key: 'ver_finanzas_centros_costos', label: 'Centros de Costos' },
 				{ key: 'ver_finanzas_cuentas_pendientes', label: 'Cuentas Pendientes' },
 				{ key: 'ver_finanzas_facturacion', label: 'Facturación' },

@@ -79,6 +79,17 @@ export const MODULE_REGISTRY: ModuleItem[] = [
     subItems: [
       // 17/11/2026: el usuario quitó la regla de "solo superusuario" — vuelve a asignarse por rol.
       { path: '/finanzas/control-financiero', label: 'Control Financiero', permiso: 'ver_finanzas_dashboard' },
+      // 31/12/2026: Planificación Financiera (diseños de Miro): deudas, gastos, inversiones, liquidez, metas y proyecciones.
+      // Cada pestaña se agrega en su fase; con una sola no se muestran pestañas arriba.
+      {
+        path: '/finanzas/grupo-planificacion',
+        pestanas: true,
+        label: 'Planificación Financiera',
+        icon: 'fas fa-compass-drafting',
+        children: [
+          { path: '/finanzas/planificacion/deudas', label: 'Deudas', permiso: 'ver_finanzas_planificacion' }
+        ]
+      },
       { path: '/finanzas/centros-de-costos', label: 'Centro de Costos y Cuentas Internas', permiso: 'ver_finanzas_centros_costos' },
       { path: '/finanzas/cuentas-cobrar', label: 'Cuentas por Cobrar', permiso: 'ver_finanzas_cuentas_pendientes' },
       { path: '/finanzas/cuentas-pagar', label: 'Cuentas por Pagar', permiso: 'ver_finanzas_cuentas_pendientes' },

@@ -29,7 +29,7 @@
 	import Encabezado from '$lib/modules/evaluaciones/components/Encabezado.svelte';
 	import AccesosRapidos from '$lib/modules/evaluaciones/components/AccesosRapidos.svelte';
 	import ResumenEvaluacionModal from '$lib/modules/evaluaciones/components/ResumenEvaluacionModal.svelte';
-	import FranjaResumen from '$lib/modules/evaluaciones/components/FranjaResumen.svelte';
+	import FranjaResumen from '$lib/shared/components/FranjaResumen.svelte';
 	import LineaEvolucion from '$lib/modules/evaluaciones/components/LineaEvolucion.svelte';
 	import Dona from '$lib/modules/evaluaciones/components/Dona.svelte';
 

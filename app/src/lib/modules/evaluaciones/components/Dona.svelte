@@ -6,7 +6,8 @@
 		subtitulo = '',
 		size = 150,
 		grosor = 14,
-		claseCentro = 'text-slate-800'
+		claseCentro = 'text-slate-800',
+		escalaCentro = 0.18
 	}: {
 		segmentos: { valor: number; color: string }[];
 		centro?: string;
@@ -14,6 +15,8 @@
 		size?: number;
 		grosor?: number;
 		claseCentro?: string;
+		/** Tamaño del texto central relativo al diámetro (bajar para montos largos). */
+		escalaCentro?: number;
 	} = $props();
 	const R = $derived(50 - grosor / 2);
 	const C = $derived(2 * Math.PI * R);
@@ -39,7 +42,7 @@
 		{/each}
 	</svg>
 	<div class="absolute inset-0 flex flex-col items-center justify-center text-center px-3">
-		<span class={`font-extrabold leading-none ${claseCentro}`} style:font-size={`${Math.round(size * 0.18)}px`}>{centro}</span>
+		<span class={`font-extrabold leading-none ${claseCentro}`} style:font-size={`${Math.round(size * escalaCentro)}px`}>{centro}</span>
 		{#if subtitulo}<span class="text-[10px] text-slate-500 mt-1 leading-tight">{subtitulo}</span>{/if}
 	</div>
 </div>

@@ -42,7 +42,7 @@
 	} from '$lib/modules/rrhh/services/resumenPersonal.service';
 	import { calcularAsistencia, getMarcasVarios } from '$lib/modules/asistencia/services/asistencia.service';
 	import type { Horario } from '$lib/modules/personal/services/horarios.service';
-	import FranjaResumen from '$lib/modules/evaluaciones/components/FranjaResumen.svelte';
+	import FranjaResumen from '$lib/shared/components/FranjaResumen.svelte';
 	import Dona from '$lib/modules/evaluaciones/components/Dona.svelte';
 	import Encabezado from '$lib/modules/evaluaciones/components/Encabezado.svelte';
 

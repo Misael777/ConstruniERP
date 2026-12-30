@@ -362,6 +362,9 @@
 		abrirEdicionPrecargadaDesdeTransaccion();
 		// Planilla proyectada del periodo actual de cada obra (tareo semanal, RRHH → Asistencia); idempotente.
 		await proyectarPlanillas(supabase);
+		// Planificación Financiera → Deudas: «Ver en Cuentas por Pagar» llega con ?q=DEU-001 (busca por N.º de documento).
+		const q = page.url.searchParams.get('q');
+		if (q) search = searchInput = q;
 		await Promise.all([fetchList(), fetchMontoFiltrado(), fetchKpis()]);
 	});
 
