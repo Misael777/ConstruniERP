@@ -4,6 +4,10 @@
 	import { goto } from '$app/navigation';
 	import { isAdmin } from '$lib/stores/permisos.svelte';
 	import PresupuestoModule from '$lib/components/proyecto/PresupuestoModule.svelte';
+	import { toast } from '$lib/stores/toast';
+	import { describeError } from '$lib/shared/describeError';
+	import { hoyLima } from '$lib/modules/personal/services/personal.service';
+	import { marcarEntrega } from '$lib/modules/planificacion/services/metas.service';
 
 	// A pedido explícito del usuario: Gestión ahora tiene dos pestañas — "Proyectos" (la lista de
 	// siempre, sin tocar) y "Presupuesto" (el submódulo que antes vivía en su propia ruta del menú).
@@ -17,6 +21,8 @@
 		fecha_fin_plan: string;
 		estado_proyecto: string;
 		costo_estima: number;
+		/** Planificación Financiera → Metas (migración 20261231140000_fin_metas.sql): fecha de entrega o null. */
+		fecha_entrega?: string | null;
 	};
 
 	let proyectos = $state<Proyecto[]>([]);
@@ -64,6 +70,28 @@
 			case 'completado': return 'bg-blue-100 text-blue-700 border-blue-200';
 			case 'venta_cerrada': return 'bg-emerald-100 text-emerald-700 border-emerald-300';
 			default: return 'bg-slate-100 text-slate-700 border-slate-200';
+		}
+	}
+
+	// «Entregado»: fecha de entrega del proyecto (lo cobrado desde ese día cuenta como ingreso por entregados en
+	// Finanzas → Planificación → Metas). No cambia estado_proyecto: el proyecto sigue en esta lista.
+	let entrega = $state<{ proyecto: Proyecto; fecha: string } | null>(null);
+	let guardandoEntrega = $state(false);
+	const fechaCorta = (f: string) => `${f.slice(8, 10)}/${f.slice(5, 7)}/${f.slice(0, 4)}`;
+	async function guardarEntrega(fecha: string | null) {
+		if (!entrega) return;
+		if (fecha !== null && !fecha) return toast.error('Elige la fecha de entrega.');
+		guardandoEntrega = true;
+		try {
+			await marcarEntrega(supabase, entrega.proyecto.id_proyecto, fecha);
+			const id = entrega.proyecto.id_proyecto;
+			proyectos = proyectos.map((p) => (p.id_proyecto === id ? { ...p, fecha_entrega: fecha } : p));
+			toast.success(fecha ? 'Proyecto marcado como entregado' : 'Se quitó la entrega del proyecto');
+			entrega = null;
+		} catch (err) {
+			toast.error(`No se pudo guardar la entrega. ${describeError(err)}`);
+		} finally {
+			guardandoEntrega = false;
 		}
 	}
 
@@ -143,8 +171,13 @@
 							<div class="w-12 h-12 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center shrink-0 border border-orange-100">
 								<i class="fas fa-building text-xl"></i>
 							</div>
-							<span class={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase border tracking-wider ${getStatusColor(proyecto.estado_proyecto)}`}>
-								{getStatusLabel(proyecto.estado_proyecto)}
+							<span class="flex flex-col items-end gap-1">
+								<span class={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase border tracking-wider ${getStatusColor(proyecto.estado_proyecto)}`}>
+									{getStatusLabel(proyecto.estado_proyecto)}
+								</span>
+								{#if proyecto.fecha_entrega}
+									<span class="px-2.5 py-1 rounded-md text-[10px] font-bold uppercase border tracking-wider bg-blue-50 text-blue-700 border-blue-200">Entregado {fechaCorta(proyecto.fecha_entrega)}</span>
+								{/if}
 							</span>
 						</div>
 
@@ -171,6 +204,17 @@
 					</div>
 					<div class="px-6 py-4 bg-slate-50 border-t border-slate-100 flex justify-between items-center group-hover:bg-orange-50 transition-colors">
 						<span class="text-xs font-semibold text-slate-500 group-hover:text-orange-700">Ver Gestión Integral</span>
+						<button
+							type="button"
+							onclick={(e) => {
+								e.stopPropagation();
+								entrega = { proyecto, fecha: proyecto.fecha_entrega ?? hoyLima() };
+							}}
+							class="ml-auto mr-3 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-slate-200 bg-white text-slate-600 hover:border-blue-300 hover:text-blue-700"
+							aria-label={`${proyecto.fecha_entrega ? 'Cambiar entrega' : 'Marcar entregado'}: ${proyecto.nombre_proyecto}`}
+						>
+							<i class="fas fa-key mr-1"></i>{proyecto.fecha_entrega ? 'Entrega' : 'Marcar entregado'}
+						</button>
 						<i class="fas fa-arrow-right text-slate-400 group-hover:text-orange-600 group-hover:translate-x-1 transition-all"></i>
 					</div>
 				</div>
@@ -179,4 +223,28 @@
 	{/if}
 {:else}
 	<PresupuestoModule />
+{/if}
+
+{#if entrega}
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+		<button type="button" class="absolute inset-0 bg-slate-900/40" aria-label="Cerrar" onclick={() => !guardandoEntrega && (entrega = null)}></button>
+		<div role="dialog" aria-modal="true" aria-labelledby="entrega-titulo" class="relative w-full max-w-md bg-white rounded-2xl shadow-xl p-6 flex flex-col gap-4">
+			<div>
+				<h2 id="entrega-titulo" class="text-lg font-bold text-slate-800">Entrega del proyecto</h2>
+				<p class="text-sm text-slate-500">{entrega.proyecto.nombre_proyecto}</p>
+			</div>
+			<label class="flex flex-col gap-1 text-xs font-semibold text-slate-700">
+				Fecha de entrega
+				<input id="entrega-fecha" type="date" bind:value={entrega.fecha} max={hoyLima()} class="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+			</label>
+			<p class="text-xs text-slate-500">Desde esta fecha, lo que se cobre del proyecto cuenta como «ingresos por entregados» en Planificación Financiera → Metas.</p>
+			<div class="flex justify-end gap-2">
+				{#if entrega.proyecto.fecha_entrega}
+					<button type="button" disabled={guardandoEntrega} onclick={() => guardarEntrega(null)} class="mr-auto px-3 py-2 rounded-lg text-sm font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50">Quitar entrega</button>
+				{/if}
+				<button type="button" disabled={guardandoEntrega} onclick={() => (entrega = null)} class="px-4 py-2 rounded-lg text-sm font-semibold text-slate-600 hover:bg-slate-100">Cancelar</button>
+				<button type="button" disabled={guardandoEntrega} onclick={() => guardarEntrega(entrega!.fecha)} class="px-4 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50">Guardar entrega</button>
+			</div>
+		</div>
+	</div>
 {/if}

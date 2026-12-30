@@ -90,7 +90,8 @@ export const MODULE_REGISTRY: ModuleItem[] = [
           { path: '/finanzas/planificacion', label: 'Resumen', permiso: 'ver_finanzas_planificacion' },
           { path: '/finanzas/planificacion/deudas', label: 'Deudas', permiso: 'ver_finanzas_planificacion' },
           { path: '/finanzas/planificacion/gastos', label: 'Gastos', permiso: 'ver_finanzas_planificacion' },
-          { path: '/finanzas/planificacion/inversiones', label: 'Inversiones', permiso: 'ver_finanzas_planificacion' }
+          { path: '/finanzas/planificacion/inversiones', label: 'Inversiones', permiso: 'ver_finanzas_planificacion' },
+          { path: '/finanzas/planificacion/metas', label: 'Metas', permiso: 'ver_finanzas_planificacion' }
         ]
       },
       { path: '/finanzas/centros-de-costos', label: 'Centro de Costos y Cuentas Internas', permiso: 'ver_finanzas_centros_costos' },
